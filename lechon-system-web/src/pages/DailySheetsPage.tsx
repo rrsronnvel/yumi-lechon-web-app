@@ -28,6 +28,9 @@ import {
 } from "lucide-react";
 
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const EXPORT_WIDTH = 1920;
+const EXPORT_MIN_HEIGHT = 1080;
+const EXPORT_PIXEL_RATIO = 2;
 
 function isValidIsoDate(value: string | null): value is string {
   if (!value || !ISO_DATE_PATTERN.test(value)) return false;
@@ -111,29 +114,23 @@ export default function DailySheetsPage() {
 
     try {
       await document.fonts?.ready;
-      const elementWidth = exportNode.offsetWidth || 1920;
-      const dynamicPixelRatio = Math.max(3.5, 3840 / elementWidth);
-
       const dataUrl = await toPng(exportNode, {
-        width: 1920,
-        pixelRatio: dynamicPixelRatio,
-        quality: 1.0,
+        width: EXPORT_WIDTH,
+        height: Math.max(EXPORT_MIN_HEIGHT, exportNode.scrollHeight),
+        pixelRatio: EXPORT_PIXEL_RATIO,
         backgroundColor: "#ffffff",
         cacheBust: true,
         style: {
-          width: "1920px",
-          minWidth: "1920px",
+          width: `${EXPORT_WIDTH}px`,
+          minWidth: `${EXPORT_WIDTH}px`,
           maxWidth: "none",
-          height: "auto",
           maxHeight: "none",
           overflow: "visible",
           padding: "32px",
           paddingBottom: "48px",
           backgroundColor: "#ffffff",
-          WebkitFontSmoothing: "antialiased",
-          MozOsxFontSmoothing: "grayscale",
           textRendering: "optimizeLegibility",
-        } as any,
+        },
       });
       const blob = await (await fetch(dataUrl)).blob();
       const blobUrl = URL.createObjectURL(blob);
@@ -439,13 +436,13 @@ export default function DailySheetsPage() {
 
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed left-[-10000px] top-0 z-[-1] bg-white overflow-visible"
-        style={{ width: 1920, minWidth: 1920, maxWidth: 1920, height: "auto", maxHeight: "none", overflow: "visible" }}
+        className="pointer-events-none fixed left-[-10000px] top-0 z-[-1] bg-white overflow-visible print:hidden"
+        style={{ width: EXPORT_WIDTH, minWidth: EXPORT_WIDTH, maxWidth: EXPORT_WIDTH, height: "auto", maxHeight: "none", overflow: "visible" }}
       >
         <div
           ref={exportSheetRef}
           className="bg-white p-8 pb-12 text-black no-scrollbar"
-          style={{ width: 1920, minWidth: 1920, maxWidth: 1920, height: "auto", maxHeight: "none", overflow: "visible" }}
+          style={{ width: EXPORT_WIDTH, minWidth: EXPORT_WIDTH, maxWidth: EXPORT_WIDTH, height: "auto", maxHeight: "none", overflow: "visible" }}
         >
           <div className="mb-4 flex items-end justify-between gap-2 border-b-2 border-black pb-3">
             <div>
@@ -474,7 +471,10 @@ export default function DailySheetsPage() {
             </span>
           </div>
           {activeTab === "kitchen" ? (
-            <KitchenViewTab mode="clean" selectedDate={selectedDate} canEdit={false} branch={kitchenBranch} />
+            <>
+              <KitchenCapacityMonitor day={capacity.data} isError={capacity.isError} forExport />
+              <KitchenViewTab mode="clean" selectedDate={selectedDate} canEdit={false} branch={kitchenBranch} />
+            </>
           ) : activeTab === "rider" ? (
             <RiderViewTab mode="clean" selectedDate={selectedDate} canEdit={false} />
           ) : (

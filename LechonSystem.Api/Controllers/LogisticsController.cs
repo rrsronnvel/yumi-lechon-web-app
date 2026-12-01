@@ -197,6 +197,10 @@ namespace LechonSystem.Api.Controllers
             {
                 return NotFound(new { message = ex.Message });
             }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, new { message = "Error generating QR session.", error = ex.Message });
@@ -225,6 +229,10 @@ namespace LechonSystem.Api.Controllers
             {
                 var session = await _logisticsService.RiderSignQrSessionAsync(token, request);
                 return Ok(session);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
             }
             catch (ArgumentException ex)
             {
@@ -278,9 +286,13 @@ namespace LechonSystem.Api.Controllers
                 var session = await _logisticsService.StaffValidateQrSessionAsync(token, request, staffUsername);
                 return Ok(session);
             }
-            catch (ArgumentException ex)
+            catch (KeyNotFoundException ex)
             {
                 return NotFound(new { message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
             }
             catch (InvalidOperationException ex)
             {
@@ -336,9 +348,13 @@ namespace LechonSystem.Api.Controllers
                 var session = await _logisticsService.CounterCollectQrSessionAsync(token, staffUsername, logSupportRiderExpense);
                 return Ok(session);
             }
-            catch (ArgumentException ex)
+            catch (KeyNotFoundException ex)
             {
                 return NotFound(new { message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
             }
             catch (Exception ex)
             {
@@ -431,6 +447,10 @@ namespace LechonSystem.Api.Controllers
             {
                 return NotFound(new { message = ex.Message });
             }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, new { message = "Failed to settle Direct Store GCash.", error = ex.Message });
@@ -458,6 +478,45 @@ namespace LechonSystem.Api.Controllers
             catch (InvalidOperationException ex)
             {
                 return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpGet("rider-shortages")]
+        public async Task<IActionResult> GetOpenRiderShortages()
+        {
+            var shortages = await _logisticsService.GetOpenRiderShortagesAsync();
+            return Ok(shortages);
+        }
+
+        [HttpPost("rider-shortages/{orderId:int}/collect")]
+        public async Task<IActionResult> CollectRiderShortage(int orderId, [FromBody] CollectRiderShortageRequest? request)
+        {
+            if (request == null)
+            {
+                return BadRequest(new { message = "Request body is required." });
+            }
+
+            try
+            {
+                var currentUser = UserIdentityHelper.ResolveDisplayName(User);
+                var result = await _logisticsService.CollectRiderShortageAsync(orderId, request, currentUser);
+                return Ok(result);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (InvalidOperationException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { message = "Failed to record rider shortage collection.", error = ex.Message });
             }
         }
     }

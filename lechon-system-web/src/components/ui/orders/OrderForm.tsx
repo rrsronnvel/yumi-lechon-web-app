@@ -60,10 +60,12 @@ import PaymentChannelPills, {
   PaymentChannel,
 } from "./PaymentChannelPills";
 import {
+  applyPromoCustomCounts,
+  applyPromoToFreebiesConfig,
+  arePromoCountsEqual,
   createDefaultFreebiesConfig,
   createPromoPackageCounts,
   FreebiesConfig,
-  FREEBIE_ITEMS,
   getBellySignature,
   getPigsWithFreebies,
   hydrateBellyFreebiesFromOverrides,
@@ -544,41 +546,63 @@ export default function OrderForm({
     setSelectedPromo(promo);
     form.setValue("promoPackageCode", promo.code, { shouldDirty: true });
     form.setValue("promoPackageLabel", promo.name, { shouldDirty: true });
-    setFreebiesConfig((current) => {
-      const next = createDefaultFreebiesConfig(wholePigCount, bellyItems);
-      next.bellyCounts = current.bellyCounts;
-      next.bellyCustomizationNote = current.bellyCustomizationNote;
-      next.bellySignature = current.bellySignature;
-      next.promoCustomized = false;
-      next.promoCounts = createPromoPackageCounts(
-        parsePromoIncludedItems(promo.includedItemsJson),
-        wholePigCount,
-      );
-      if (promo.discountAmount > 0) {
-        next.optOut = true;
-        next.pigsWithFreebies = 0;
-        next.counts = Object.fromEntries(
-          Object.keys(next.counts).map((key) => [key, 0]),
-        );
-      }
-      return next;
-    });
+    setFreebiesConfig((current) =>
+      applyPromoToFreebiesConfig(current, promo, wholePigCount, bellyItems),
+    );
   }, [bellyItems, form, wholePigCount]);
 
   const handlePromoCustomizationChange = useCallback((
     customized: boolean,
     counts: Record<string, number>,
   ) => {
-    setFreebiesConfig((current) => ({
-      ...current,
-      promoCustomized: customized,
-      promoCounts: counts,
-      counts: {
-        ...current.counts,
-        ...Object.fromEntries(FREEBIE_ITEMS.map((item) => [item, counts[item] ?? 0])),
-      },
-    }));
-  }, []);
+    setFreebiesConfig((current) => {
+      const next = applyPromoCustomCounts(
+        current,
+        counts,
+        wholePigCount,
+        selectedPromo,
+        bellyItems,
+      );
+      if (customized !== next.promoCustomized && !selectedPromo) {
+        return { ...next, promoCustomized: customized };
+      }
+      return next;
+    });
+  }, [bellyItems, selectedPromo, wholePigCount]);
+
+  useEffect(() => {
+    if (
+      !selectedPromo ||
+      pendingParsedFreebies.current ||
+      getPromoDateKind(watchedTargetTime) === "regular"
+    ) {
+      return;
+    }
+    setFreebiesConfig((current) => {
+      if (current.promoCustomized && selectedPromo.discountAmount <= 0) {
+        return normalizeFreebiesConfig(current, wholePigCount, bellyItems);
+      }
+      const expected = createPromoPackageCounts(
+        parsePromoIncludedItems(selectedPromo.includedItemsJson),
+        wholePigCount,
+      );
+      if (current.rawInnards && selectedPromo.discountAmount <= 0) {
+        expected.Dinuguan = 0;
+      }
+      const expectedOptOut = wholePigCount > 0 && selectedPromo.discountAmount > 0;
+      if (
+        current.optOut === expectedOptOut &&
+        arePromoCountsEqual(current.promoCounts ?? {}, expected) &&
+        arePromoCountsEqual(
+          current.counts ?? {},
+          expectedOptOut ? {} : expected,
+        )
+      ) {
+        return current;
+      }
+      return applyPromoToFreebiesConfig(current, selectedPromo, wholePigCount, bellyItems);
+    });
+  }, [bellyItems, selectedPromo, watchedTargetTime, wholePigCount]);
 
   const handleFreebiesConfigChange = useCallback((next: FreebiesConfig) => {
     setFreebiesConfig(next);
@@ -704,6 +728,7 @@ export default function OrderForm({
         deliveryAddress: variables.deliveryAddress || variables.address,
         landmark: variables.landmark,
         items: templateItems,
+        freebiesSummary: variables.freebiesSummary || null,
         subtotal: variables.price || cartSubtotal,
         deliveryFee: variables.deliveryFee || 0,
         grandTotal: variables.grandTotal || grandTotal,
@@ -993,6 +1018,8 @@ export default function OrderForm({
             wholePigCount,
             noFreebiesDiscountPerPig,
             bellyItems,
+            selectedPromo?.includedItemsJson,
+            selectedPromo?.seasonScope,
           ),
       freebiesConfigJson:
         !isNonLechonMode && (wholePigCount > 0 || bellyItems.length > 0)

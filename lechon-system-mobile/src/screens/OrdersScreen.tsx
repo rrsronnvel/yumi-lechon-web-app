@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -10,8 +10,10 @@ import {
   RefreshControl,
   ActivityIndicator,
   Platform,
+  type ListRenderItemInfo,
 } from 'react-native';
 import { useOrdersDirectory, OrderDirectoryDto } from '../hooks/useOrders';
+import { useDebouncedSearch } from '../hooks/useDebouncedSearch';
 import OrderDossierModal from '../components/orders/OrderDossierModal';
 import {
   useDefrostRosterQuery,
@@ -20,6 +22,8 @@ import {
 } from '../hooks/useFloorAction';
 import FloorActionView from '../components/orders/FloorActionView';
 import WalkInBadge from '../components/orders/WalkInBadge';
+import { getHeavyweightSize } from '../utils/kitchenCapacity';
+import { getVisibleOrders, ORDER_PAGE_SIZE } from '../utils/orderListWindow';
 
 type SmartPillKey =
   | 'upcoming'
@@ -37,6 +41,16 @@ interface FilterPillConfig {
   label: string;
   serverTab: string;
 }
+
+type BalanceSubFilter = 'due-today' | 'drawer' | 'future' | 'all';
+
+const EMPTY_ORDERS: OrderDirectoryDto[] = [];
+const EMPTY_BALANCE_GROUPS: Record<BalanceSubFilter, OrderDirectoryDto[]> = {
+  'due-today': EMPTY_ORDERS,
+  drawer: EMPTY_ORDERS,
+  future: EMPTY_ORDERS,
+  all: EMPTY_ORDERS,
+};
 
 const FILTER_PILLS: FilterPillConfig[] = [
   { key: 'upcoming', label: '📅 Upcoming', serverTab: 'upcoming' },
@@ -58,18 +72,20 @@ const isSameLocalDay = (dateA: Date, dateB: Date): boolean => {
   );
 };
 
+const philippineDateFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Manila',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 const formatPhilippineDateKey = (value: Date | string): string => {
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(value)) {
     return value.slice(0, 10);
   }
   const parsed = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(parsed.getTime())) return '';
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Manila',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(parsed);
+  const parts = philippineDateFormatter.formatToParts(parsed);
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((entry) => entry.type === type)?.value || '';
   return `${part('year')}-${part('month')}-${part('day')}`;
@@ -78,12 +94,14 @@ const formatPhilippineDateKey = (value: Date | string): string => {
 const philippineDateFromNow = (days = 0): string =>
   formatPhilippineDateKey(new Date(Date.now() + days * 86_400_000));
 
-const hasValidTargetDate = (order: Pick<OrderDirectoryDto, 'targetDeliveryTime'>): boolean => {
-  if (!order.targetDeliveryTime) return false;
+const getValidTargetDateKey = (order: Pick<OrderDirectoryDto, 'targetDeliveryTime'>): string => {
+  if (!order.targetDeliveryTime) return '';
   const dateKey = formatPhilippineDateKey(order.targetDeliveryTime);
-  const year = Number(dateKey.slice(0, 4));
-  return Boolean(dateKey) && Number.isFinite(year) && year >= 2025;
+  return Number(dateKey.slice(0, 4)) >= 2025 ? dateKey : '';
 };
+
+const hasValidTargetDate = (order: Pick<OrderDirectoryDto, 'targetDeliveryTime'>): boolean =>
+  Boolean(getValidTargetDateKey(order));
 
 const getDaysUntilDelivery = (targetDeliveryTime?: string | Date | null): number => {
   if (!targetDeliveryTime) return 999;
@@ -105,25 +123,451 @@ const shiftDate = (date: string, days: number): string => {
   return formatLocalDate(anchor);
 };
 
+const formatCardSchedule = (dateStr?: string | null) => {
+  if (!dateStr) {
+    return { formatted: '📅 Date Pending', isToday: false, isTomorrow: false, isPending: true };
+  }
+  const target = new Date(dateStr);
+  if (isNaN(target.getTime())) {
+    return { formatted: '📅 Date Pending', isToday: false, isTomorrow: false, isPending: true };
+  }
+  const now = new Date();
+  const tomorrow = new Date(now);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+
+  const datePart = target.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+  const timePart = target.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  return {
+    formatted: `${datePart} • ${timePart}`,
+    isToday: isSameLocalDay(target, now),
+    isTomorrow: isSameLocalDay(target, tomorrow),
+    isPending: false,
+  };
+};
+
+const renderFulfillmentLocation = (order: OrderDirectoryDto) => {
+  const fulfillment = Number(order.fulfillment);
+  const rawAddress = (order.deliveryAddress || '').trim();
+  const truncated =
+    rawAddress.length > 28 ? `${rawAddress.substring(0, 28)}...` : rawAddress;
+
+  if (fulfillment === 0) {
+    return '🏪 Store Pickup';
+  }
+  if (!rawAddress) {
+    return '📍 Venue TBD / Unset';
+  }
+  if (fulfillment === 2) {
+    return `📦 Lalamove • ${truncated}`;
+  }
+  return `🚗 ${truncated}`;
+};
+
+const renderRoutingBadge = (order: OrderDirectoryDto) => {
+  if (order.isDraft) {
+    const isDatedDraft = hasValidTargetDate(order);
+    return (
+      <View style={[styles.routingBadge, isDatedDraft ? styles.routingDatedDraft : styles.routingDraft]}>
+        <Text style={isDatedDraft ? styles.routingDatedDraftText : styles.routingDraftText}>⚠️ Incomplete Draft</Text>
+      </View>
+    );
+  }
+  if (order.isCancelled) {
+    return (
+      <View style={[styles.routingBadge, styles.routingCancelled]}>
+        <Text style={styles.routingCancelledText}>🛑 Cancelled</Text>
+      </View>
+    );
+  }
+  if (order.settlementCustodyStatus === 'InStaffDrawer') {
+    return (
+      <View style={[styles.routingBadge, styles.routingDelivered]}>
+        <Text style={styles.routingDeliveredText}>
+          {Number(order.fulfillment) === 0 ? 'Picked Up' : 'Delivered'}
+        </Text>
+      </View>
+    );
+  }
+  const status = (order.routingStatus || '').trim();
+  if (status === 'Delivered') {
+    return (
+      <View style={[styles.routingBadge, styles.routingDelivered]}>
+        <Text style={styles.routingDeliveredText}>🟢 Delivered</Text>
+      </View>
+    );
+  }
+  if (status === 'Assigned') {
+    return (
+      <View style={[styles.routingBadge, styles.routingAssigned]}>
+        <Text style={styles.routingAssignedText}>🛵 Assigned</Text>
+      </View>
+    );
+  }
+  return (
+    <View style={[styles.routingBadge, styles.routingUnassigned]}>
+      <Text style={styles.routingUnassignedText}>⚪ Unassigned</Text>
+    </View>
+  );
+};
+
+const renderCustodyPill = (order: OrderDirectoryDto) => {
+  if (order.isDraft) {
+    return null;
+  }
+  if (order.settlementCustodyStatus === 'InStaffDrawer') {
+    return (
+      <View style={[styles.custodyPill, styles.custodyPillDrawer]}>
+        <Text style={styles.custodyPillDrawerText}>🟡 In Drawer</Text>
+      </View>
+    );
+  }
+  if (
+    Number(order.fulfillment) === 1 &&
+    (order.routingStatus === 'Assigned' || order.routingStatus === 'OutForDelivery')
+  ) {
+    return (
+      <View style={[styles.custodyPill, styles.custodyPillRider]}>
+        <Text style={styles.custodyPillRiderText}>🛵 Road Cash</Text>
+      </View>
+    );
+  }
+  const targetMidnight = order.targetDeliveryTime
+    ? new Date(order.targetDeliveryTime).setHours(0, 0, 0, 0)
+    : 0;
+  const todayMidnight = new Date().setHours(0, 0, 0, 0);
+  if (targetMidnight > todayMidnight) {
+    return (
+      <View style={[styles.custodyPill, styles.custodyPillFuture]}>
+        <Text style={styles.custodyPillFutureText}>📅 Advance</Text>
+      </View>
+    );
+  }
+  if (Number(order.fulfillment) === 0) {
+    return (
+      <View style={[styles.custodyPill, styles.custodyPillPickup]}>
+        <Text style={styles.custodyPillPickupText}>🏪 Store Pickup</Text>
+      </View>
+    );
+  }
+  return null;
+};
+
+const OrderListCard = React.memo(function OrderListCard({
+  item,
+  onSelect,
+}: {
+  item: OrderDirectoryDto;
+  onSelect: (order: OrderDirectoryDto) => void;
+}) {
+  const handlePress = useCallback(() => onSelect(item), [item, onSelect]);
+  const schedule = formatCardSchedule(item.targetDeliveryTime);
+  const balanceDue = Number(item.balanceDue || 0);
+  const isPaid = balanceDue <= 0;
+  const isDraft = Boolean(item.isDraft);
+  const isDatedDraft = isDraft && hasValidTargetDate(item);
+  const isTimeAlert = Boolean(
+    item.isTimeTbd ||
+    !item.targetDeliveryTime ||
+    (Number(item.fulfillment) === 1 && !item.deliveryAddress?.trim())
+  );
+  const daysUntilDelivery = getDaysUntilDelivery(item.targetDeliveryTime);
+  const isNoDp =
+    Number(item.downpayment || 0) === 0 &&
+    !item.isTrustedCustomer &&
+    balanceDue > 0 &&
+    !['InStaffDrawer', 'Settled'].includes(
+      item.settlementCustodyStatus || 'Uncollected'
+    );
+  const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
+  const isAdvanceNoDp = isNoDp && daysUntilDelivery > 2;
+
+  const phones = (item.contactNumber || '')
+    .split(',')
+    .map((phone) => phone.trim())
+    .filter(Boolean);
+
+  return (
+    <Pressable
+      style={({ pressed }) => [
+        styles.orderCard,
+        isCriticalNoDp
+          ? styles.criticalNoDpCard
+          : isAdvanceNoDp
+          ? styles.advanceNoDpCard
+          : isTimeAlert
+          ? styles.timeTbdOrderCard
+          : isDatedDraft
+          ? styles.datedDraftCard
+          : null,
+        pressed && styles.orderCardPressed,
+      ]}
+      onPress={handlePress}
+    >
+      {/* Top Row: #ID + Edited Pill + Customer Name + VIP Badge | Grand Total */}
+      <View style={styles.cardTopRow}>
+        <View style={styles.cardTopLeft}>
+          <Text style={styles.monoOrderId}>#{item.orderReference || item.id}</Text>
+          {item.hasRecentEdits && (
+            <View style={styles.editedPill}>
+              <Text style={styles.editedPillText}>✏️ Edited</Text>
+            </View>
+          )}
+          {!isDraft && !item.isOwnerConfirmed && (
+            <View style={styles.ownerReviewPill}>
+              <Text style={styles.ownerReviewPillText}>⏳ Owner Review</Text>
+            </View>
+          )}
+          <Text style={styles.customerName} numberOfLines={1}>
+            {item.customerName}
+          </Text>
+          <WalkInBadge
+            source={item.source}
+            customerName={item.customerName}
+            facebookName={item.facebookName}
+          />
+          {item.isTrustedCustomer && (
+            <View style={styles.vipBadge}>
+              <Text style={styles.vipBadgeText}>👑 VIP</Text>
+            </View>
+          )}
+        </View>
+
+        <Text style={styles.grandTotalText}>
+          {isDraft
+            ? `Est. ₱${Number(item.grandTotal || 0).toLocaleString()}`
+            : `₱${Number(item.grandTotal || 0).toLocaleString()}`}
+        </Text>
+      </View>
+
+      {!!item.items?.length && (
+        <View style={styles.itemSizes}>
+          <Text style={styles.itemSizesLabel}>ITEMS / SIZES</Text>
+          <View style={styles.itemPills}>
+            {item.items.map((line, index) => {
+              const category = line.categoryName.trim();
+              const fulfilled = line.fulfilledCategoryName?.trim();
+              const heavyweight = getHeavyweightSize(fulfilled || category);
+              const effective = heavyweight ?? (fulfilled || category);
+              const upgraded = !!fulfilled && fulfilled.toLowerCase() !== category.toLowerCase();
+              return (
+                <View
+                  key={`${category}-${index}`}
+                  style={[
+                    styles.itemPill,
+                    heavyweight === 'Jumbo' && styles.jumboPill,
+                    heavyweight === 'S. Jumbo' && styles.superJumboPill,
+                  ]}
+                >
+                  <Text style={[styles.itemPillText, heavyweight && styles.heavyweightPillText]}>
+                    {heavyweight ? '🔥 ' : ''}{line.quantity}x {upgraded ? `${category} → ${effective}` : effective}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      )}
+
+      {(isTimeAlert || isNoDp) && (
+        <View style={styles.alertBadgesRow}>
+          {isTimeAlert && (
+            <View style={styles.timeTbdBadge}>
+              <Text style={styles.timeTbdBadgeText}>⏳ TIME TBD</Text>
+            </View>
+          )}
+          {isAdvanceNoDp && (
+            <View style={styles.advanceNoDpBadge}>
+              <Text style={styles.advanceNoDpBadgeText}>⚠️ NO DP • PENDING DEPOSIT</Text>
+            </View>
+          )}
+          {isCriticalNoDp && (
+            <View style={styles.criticalNoDpBadge}>
+              <Text style={styles.criticalNoDpBadgeText}>🚨 URGENT: NO DP (CONFIRM OR CANCEL)</Text>
+            </View>
+          )}
+        </View>
+      )}
+
+      {phones.length > 0 && (
+        <View style={styles.contactNumbersStack}>
+          {phones.map((phone, index) => (
+            <Text key={`${phone}-${index}`} style={styles.contactNumberLine}>
+              📞 {phone}
+            </Text>
+          ))}
+        </View>
+      )}
+
+      {/* Middle Row: Date & Time + Relative Day Badge | Payment Status */}
+      <View style={styles.cardMiddleRow}>
+        <View>
+          <View style={styles.scheduleRow}>
+            <Text style={styles.scheduleText}>
+              {item.isTimeTbd && item.targetDeliveryTime
+                ? new Date(item.targetDeliveryTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                : schedule.formatted}
+            </Text>
+            {schedule.isToday && (
+              <View style={styles.todayBadge}>
+                <Text style={styles.todayBadgeText}>Today</Text>
+              </View>
+            )}
+            {schedule.isTomorrow && (
+              <View style={styles.tomorrowBadge}>
+                <Text style={styles.tomorrowBadgeText}>Tomorrow</Text>
+              </View>
+            )}
+          </View>
+          {item.isTimeTbd && item.targetDeliveryTime ? (
+            <View style={styles.timeTbdPill}>
+              <Text style={styles.timeTbdPillText}>🕒 Time TBD</Text>
+            </View>
+          ) : null}
+          {schedule.isPending && item.remarks ? (
+            <Text style={styles.schedulePendingRemarks} numberOfLines={1}>
+              {item.remarks}
+            </Text>
+          ) : null}
+        </View>
+
+        <View>
+          {isDraft ? (
+            <Text style={styles.draftDpText}>
+              ₱{Number(item.downpayment || 0).toLocaleString()} DP
+            </Text>
+          ) : item.settlementCustodyStatus === 'InStaffDrawer' ? (
+            <Text style={styles.custodyPillDrawerText}>
+              🟡 ₱{Number(item.heldByStaffAmount ?? balanceDue).toLocaleString()} In Drawer ({item.heldPaymentMethod || 'Cash'})
+            </Text>
+          ) : isPaid ? (
+            <Text style={styles.paidFullText}>🟢 Paid in Full</Text>
+          ) : (
+            <View style={styles.balanceWithPillRow}>
+              <Text style={styles.balanceDueText}>
+                🔴 ₱{balanceDue.toLocaleString()} Due
+              </Text>
+              {renderCustodyPill(item)}
+            </View>
+          )}
+        </View>
+      </View>
+
+      {/* Bottom Row: Fulfillment & Location | Semantic Routing Status Badge */}
+      <View style={styles.cardBottomRow}>
+        <Text style={styles.locationText} numberOfLines={1}>
+          {renderFulfillmentLocation(item)}
+        </Text>
+        {renderRoutingBadge(item)}
+      </View>
+      {isDatedDraft && (
+        <View style={styles.missingTagsRow}>
+          {item.isTimeTbd && <Text style={styles.missingTag}>⚠️ Time TBD</Text>}
+          {Number(item.fulfillment) === 1 && !item.deliveryAddress?.trim() && (
+            <Text style={styles.missingTag}>⚠️ Venue TBD</Text>
+          )}
+          {(item.itemsCount ?? 0) === 0 && <Text style={styles.missingTag}>⚠️ Size TBD</Text>}
+        </View>
+      )}
+    </Pressable>
+  );
+});
+
+interface OrderDirectoryListProps {
+  orders: OrderDirectoryDto[];
+  isRefreshing: boolean;
+  onRefresh: () => void;
+  onSelect: (order: OrderDirectoryDto) => void;
+}
+
+const orderKey = (order: OrderDirectoryDto) => String(order.id);
+
+const OrderDirectoryList = React.memo(function OrderDirectoryList({
+  orders,
+  isRefreshing,
+  onRefresh,
+  onSelect,
+}: OrderDirectoryListProps) {
+  const [page, setPage] = useState(1);
+  const visibleOrders = useMemo(() => getVisibleOrders(orders, page), [orders, page]);
+  const loadMore = useCallback(() => setPage((current) => current + 1), []);
+  const renderOrder = useCallback(
+    ({ item }: ListRenderItemInfo<OrderDirectoryDto>) => (
+      <OrderListCard item={item} onSelect={onSelect} />
+    ),
+    [onSelect],
+  );
+
+  return (
+    <FlatList
+      data={visibleOrders}
+      keyExtractor={orderKey}
+      renderItem={renderOrder}
+      initialNumToRender={15}
+      maxToRenderPerBatch={15}
+      windowSize={5}
+      removeClippedSubviews={Platform.OS === 'android'}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={styles.listContent}
+      refreshControl={
+        <RefreshControl
+          refreshing={isRefreshing}
+          onRefresh={onRefresh}
+          tintColor="#C81E1E"
+          colors={['#C81E1E']}
+        />
+      }
+      ListEmptyComponent={
+        <View style={styles.emptyBox}>
+          <Text style={styles.emptyEmoji}>📭</Text>
+          <Text style={styles.emptyTitle}>No matching orders found</Text>
+          <Text style={styles.emptySubtitle}>
+            Try adjusting your search keywords or selecting a different filter pill above.
+          </Text>
+        </View>
+      }
+      ListFooterComponent={
+        visibleOrders.length < orders.length ? (
+          <View style={styles.loadMoreFooter}>
+            <Text style={styles.counterText}>Showing {visibleOrders.length} of {orders.length}</Text>
+            <Pressable accessibilityRole="button" style={styles.retryButton} onPress={loadMore}>
+              <Text style={styles.retryButtonText}>Load Next {ORDER_PAGE_SIZE}</Text>
+            </Pressable>
+          </View>
+        ) : undefined
+      }
+    />
+  );
+});
+
 interface OrdersScreenProps {
+  isActive: boolean;
   alertsActive: boolean;
   usesInAppFallback: boolean;
   sendTestNotification: () => Promise<void>;
 }
 
 export default function OrdersScreen({
+  isActive,
   alertsActive,
   usesInAppFallback,
   sendTestNotification,
 }: OrdersScreenProps) {
   const [activeView, setActiveView] = useState<'directory' | 'floor-action'>('directory');
-  const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null);
   const [rawSearch, setRawSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const debouncedSearch = useDebouncedSearch(rawSearch);
   const [activePill, setActivePill] = useState<SmartPillKey>('upcoming');
+  const [heavyweightsOnly, setHeavyweightsOnly] = useState(false);
   const [selectedDate, setSelectedDate] = useState('');
-  const [balanceSubFilter, setBalanceSubFilter] = useState<'due-today' | 'drawer' | 'future' | 'all'>('due-today');
-  const [selectedOrder, setSelectedOrder] = useState<OrderDirectoryDto | null>(null);
+  const [balanceSubFilter, setBalanceSubFilter] = useState<BalanceSubFilter>('due-today');
+  const [selection, setSelection] = useState<{ id: number; order: OrderDirectoryDto | null } | null>(null);
 
   const { data: defrostRoster } = useDefrostRosterQuery();
   const { data: pendingConfirmations } = usePendingConfirmationsQuery();
@@ -134,452 +578,87 @@ export default function OrdersScreen({
     (pendingOwnerConfirmations?.length ?? 0) +
     (defrostRoster?.length ?? 0);
 
-  // 300ms debounce
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(rawSearch.trim());
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [rawSearch]);
-
-  // Reset balanceSubFilter when activePill is not balance-due
-  useEffect(() => {
-    if (activePill !== 'balance-due') {
-      setBalanceSubFilter('due-today');
-    }
-  }, [activePill]);
-
-  const currentServerTab = useMemo(() => {
-    const found = FILTER_PILLS.find((p) => p.key === activePill);
-    return found ? found.serverTab : 'upcoming';
-  }, [activePill]);
+  const currentServerTab = FILTER_PILLS.find((pill) => pill.key === activePill)?.serverTab ?? 'upcoming';
   const activeDateFilter = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate)
     ? selectedDate
     : '';
 
   const {
-    data: rawOrders,
+    data: directoryOrders,
     isLoading,
     isRefetching,
     isError,
     refetch,
-  } = useOrdersDirectory(debouncedSearch, currentServerTab, activeDateFilter);
+  } = useOrdersDirectory(
+    debouncedSearch,
+    currentServerTab,
+    activeDateFilter,
+    isActive && activeView === 'directory',
+  );
+  const rawOrders = useMemo(() => {
+    if (activeView !== 'directory' || !directoryOrders) return EMPTY_ORDERS;
+    if (!heavyweightsOnly) return directoryOrders;
 
-  // Dynamic custody counts for balance-due sub-pills
-  const custodyCounts = useMemo(() => {
-    if (!rawOrders) return { all: 0, dueToday: 0, drawer: 0, future: 0 };
-    const unpaid = rawOrders.filter(
-      (o) =>
-        (Number(o.balanceDue || 0) > 0 ||
-          o.settlementCustodyStatus === 'InStaffDrawer') &&
-        !o.isCancelled
-    );
+    return directoryOrders.filter((order) => order.items?.some((item) =>
+      getHeavyweightSize(item.fulfilledCategoryName?.trim() || item.categoryName)));
+  }, [activeView, directoryOrders, heavyweightsOnly]);
+
+  const balanceGroups = useMemo(() => {
+    if (activePill !== 'balance-due' || rawOrders.length === 0) return EMPTY_BALANCE_GROUPS;
+
+    const groups: Record<BalanceSubFilter, OrderDirectoryDto[]> = {
+      'due-today': [],
+      drawer: [],
+      future: [],
+      all: [],
+    };
     const todayDatePh = philippineDateFromNow();
-    let dueToday = 0;
-    let drawer = 0;
-    let future = 0;
+    for (const order of rawOrders) {
+      const isDrawer = order.settlementCustodyStatus === 'InStaffDrawer';
+      const hasBalance = Number(order.balanceDue || 0) > 0;
+      if (order.isCancelled || (!isDrawer && !hasBalance)) continue;
 
-    unpaid.forEach((o) => {
-      const isDrawer =
-        o.settlementCustodyStatus === 'InStaffDrawer' && !o.isRemittedToOwner;
-      if (isDrawer) {
-        drawer++;
-        return;
-      }
-
-      const orderDatePh = o.targetDeliveryTime
-        ? formatPhilippineDateKey(o.targetDeliveryTime)
-        : '';
-
-      if (!orderDatePh || orderDatePh <= todayDatePh) {
-        dueToday++;
+      groups.all.push(order);
+      if (isDrawer && !order.isRemittedToOwner) {
+        groups.drawer.push(order);
       } else {
-        future++;
+        const orderDatePh = order.targetDeliveryTime
+          ? formatPhilippineDateKey(order.targetDeliveryTime)
+          : '';
+        groups[orderDatePh > todayDatePh ? 'future' : 'due-today'].push(order);
       }
-    });
-
-    return { all: unpaid.length, dueToday, drawer, future };
-  }, [rawOrders]);
-
-  // Apply client-side Today Only / Tomorrow and Balance Due Sub-filtering
-  const filteredOrders = useMemo(() => {
-    if (!rawOrders) return [];
-    if (activePill === 'today') {
-      const todayDatePh = philippineDateFromNow();
-      return rawOrders.filter((order) => {
-        if (!order.targetDeliveryTime) return false;
-        return formatPhilippineDateKey(order.targetDeliveryTime) === todayDatePh;
-      });
     }
-    if (activePill === 'tomorrow') {
-      const tomorrowDatePh = philippineDateFromNow(1);
-      return rawOrders.filter((order) => {
-        if (!order.targetDeliveryTime) return false;
-        return formatPhilippineDateKey(order.targetDeliveryTime) === tomorrowDatePh;
-      });
+
+    return groups;
+  }, [activePill, rawOrders]);
+
+  const filteredOrders = useMemo(() => {
+    if (rawOrders.length === 0) return rawOrders;
+    if (activePill === 'balance-due') return balanceGroups[balanceSubFilter];
+
+    if (activePill === 'today' || activePill === 'tomorrow') {
+      const date = philippineDateFromNow(activePill === 'tomorrow' ? 1 : 0);
+      return rawOrders.filter((order) =>
+        order.targetDeliveryTime && formatPhilippineDateKey(order.targetDeliveryTime) === date);
     }
     if (activePill === 'upcoming') {
       const todayDatePh = philippineDateFromNow();
       return rawOrders.filter(
-        (order) =>
-          !order.isCancelled &&
-          hasValidTargetDate(order) &&
-          formatPhilippineDateKey(order.targetDeliveryTime!) >= todayDatePh
+        (order) => !order.isCancelled && getValidTargetDateKey(order) >= todayDatePh,
       );
-    }
-    if (activePill === 'balance-due') {
-      const unpaid = rawOrders.filter(
-        (o) =>
-          (Number(o.balanceDue || 0) > 0 ||
-            o.settlementCustodyStatus === 'InStaffDrawer') &&
-          !o.isCancelled
-      );
-      const todayDatePh = philippineDateFromNow();
-      if (balanceSubFilter === 'all') return unpaid;
-
-      return unpaid.filter((o) => {
-        const isDrawer =
-          o.settlementCustodyStatus === 'InStaffDrawer' && !o.isRemittedToOwner;
-        if (balanceSubFilter === 'drawer') {
-          return isDrawer;
-        }
-        const orderDatePh = o.targetDeliveryTime
-          ? formatPhilippineDateKey(o.targetDeliveryTime)
-          : '';
-        if (balanceSubFilter === 'due-today') {
-          return !isDrawer && (!orderDatePh || orderDatePh <= todayDatePh);
-        }
-        if (balanceSubFilter === 'future') {
-          return !isDrawer && orderDatePh > todayDatePh;
-        }
-        return true;
-      });
     }
     return rawOrders;
-  }, [rawOrders, activePill, balanceSubFilter]);
+  }, [rawOrders, activePill, balanceGroups, balanceSubFilter]);
 
-  const formatCardSchedule = (dateStr?: string | null) => {
-    if (!dateStr) {
-      return { formatted: '📅 Date Pending', isToday: false, isTomorrow: false, isPending: true };
-    }
-    const target = new Date(dateStr);
-    if (isNaN(target.getTime())) {
-      return { formatted: '📅 Date Pending', isToday: false, isTomorrow: false, isPending: true };
-    }
-    const now = new Date();
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-
-    const datePart = target.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    });
-    const timePart = target.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-      hour12: true,
-    });
-
-    return {
-      formatted: `${datePart} • ${timePart}`,
-      isToday: isSameLocalDay(target, now),
-      isTomorrow: isSameLocalDay(target, tomorrow),
-      isPending: false,
-    };
-  };
-
-  const renderFulfillmentLocation = (order: OrderDirectoryDto) => {
-    const fulfillment = Number(order.fulfillment);
-    const rawAddress = (order.deliveryAddress || '').trim();
-    const truncated =
-      rawAddress.length > 28 ? `${rawAddress.substring(0, 28)}...` : rawAddress;
-
-    if (fulfillment === 0) {
-      return '🏪 Store Pickup';
-    }
-    if (!rawAddress) {
-      return '📍 Venue TBD / Unset';
-    }
-    if (fulfillment === 2) {
-      return `📦 Lalamove • ${truncated}`;
-    }
-    return `🚗 ${truncated}`;
-  };
-
-  const renderRoutingBadge = (order: OrderDirectoryDto) => {
-    if (order.isDraft) {
-      const isDatedDraft = hasValidTargetDate(order);
-      return (
-        <View style={[styles.routingBadge, isDatedDraft ? styles.routingDatedDraft : styles.routingDraft]}>
-          <Text style={isDatedDraft ? styles.routingDatedDraftText : styles.routingDraftText}>⚠️ Incomplete Draft</Text>
-        </View>
-      );
-    }
-    if (order.isCancelled) {
-      return (
-        <View style={[styles.routingBadge, styles.routingCancelled]}>
-          <Text style={styles.routingCancelledText}>🛑 Cancelled</Text>
-        </View>
-      );
-    }
-    if (order.settlementCustodyStatus === 'InStaffDrawer') {
-      return (
-        <View style={[styles.routingBadge, styles.routingDelivered]}>
-          <Text style={styles.routingDeliveredText}>
-            {Number(order.fulfillment) === 0 ? 'Picked Up' : 'Delivered'}
-          </Text>
-        </View>
-      );
-    }
-    const status = (order.routingStatus || '').trim();
-    if (status === 'Delivered') {
-      return (
-        <View style={[styles.routingBadge, styles.routingDelivered]}>
-          <Text style={styles.routingDeliveredText}>🟢 Delivered</Text>
-        </View>
-      );
-    }
-    if (status === 'Assigned') {
-      return (
-        <View style={[styles.routingBadge, styles.routingAssigned]}>
-          <Text style={styles.routingAssignedText}>🛵 Assigned</Text>
-        </View>
-      );
-    }
-    return (
-      <View style={[styles.routingBadge, styles.routingUnassigned]}>
-        <Text style={styles.routingUnassignedText}>⚪ Unassigned</Text>
-      </View>
-    );
-  };
-
-  const renderCustodyPill = (order: OrderDirectoryDto) => {
-    if (order.isDraft) {
-      return null;
-    }
-    if (order.settlementCustodyStatus === 'InStaffDrawer') {
-      return (
-        <View style={[styles.custodyPill, styles.custodyPillDrawer]}>
-          <Text style={styles.custodyPillDrawerText}>🟡 In Drawer</Text>
-        </View>
-      );
-    }
-    if (
-      Number(order.fulfillment) === 1 &&
-      (order.routingStatus === 'Assigned' || order.routingStatus === 'OutForDelivery')
-    ) {
-      return (
-        <View style={[styles.custodyPill, styles.custodyPillRider]}>
-          <Text style={styles.custodyPillRiderText}>🛵 Road Cash</Text>
-        </View>
-      );
-    }
-    const targetMidnight = order.targetDeliveryTime
-      ? new Date(order.targetDeliveryTime).setHours(0, 0, 0, 0)
-      : 0;
-    const todayMidnight = new Date().setHours(0, 0, 0, 0);
-    if (targetMidnight > todayMidnight) {
-      return (
-        <View style={[styles.custodyPill, styles.custodyPillFuture]}>
-          <Text style={styles.custodyPillFutureText}>📅 Advance</Text>
-        </View>
-      );
-    }
-    if (Number(order.fulfillment) === 0) {
-      return (
-        <View style={[styles.custodyPill, styles.custodyPillPickup]}>
-          <Text style={styles.custodyPillPickupText}>🏪 Store Pickup</Text>
-        </View>
-      );
-    }
-    return null;
-  };
-
-  const renderOrderCard = ({ item }: { item: OrderDirectoryDto }) => {
-    const schedule = formatCardSchedule(item.targetDeliveryTime);
-    const balanceDue = Number(item.balanceDue || 0);
-    const isPaid = balanceDue <= 0;
-    const isDraft = Boolean(item.isDraft);
-    const isDatedDraft = isDraft && hasValidTargetDate(item);
-    const isTimeAlert = Boolean(
-      item.isTimeTbd ||
-      !item.targetDeliveryTime ||
-      (Number(item.fulfillment) === 1 && !item.deliveryAddress?.trim())
-    );
-    const daysUntilDelivery = getDaysUntilDelivery(item.targetDeliveryTime);
-    const isNoDp =
-      Number(item.downpayment || 0) === 0 &&
-      !item.isTrustedCustomer &&
-      balanceDue > 0 &&
-      !['InStaffDrawer', 'Settled'].includes(
-        item.settlementCustodyStatus || 'Uncollected'
-      );
-    const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
-    const isAdvanceNoDp = isNoDp && daysUntilDelivery > 2;
-
-    const phones = (item.contactNumber || '')
-      .split(',')
-      .map((phone) => phone.trim())
-      .filter(Boolean);
-
-    return (
-      <Pressable
-        style={({ pressed }) => [
-          styles.orderCard,
-          isCriticalNoDp
-            ? styles.criticalNoDpCard
-            : isAdvanceNoDp
-            ? styles.advanceNoDpCard
-            : isTimeAlert
-            ? styles.timeTbdOrderCard
-            : isDatedDraft
-            ? styles.datedDraftCard
-            : null,
-          pressed && styles.orderCardPressed,
-        ]}
-        onPress={() => {
-          setSelectedOrder(item);
-          setSelectedOrderId(item.id);
-        }}
-      >
-        {/* Top Row: #ID + Edited Pill + Customer Name + VIP Badge | Grand Total */}
-        <View style={styles.cardTopRow}>
-          <View style={styles.cardTopLeft}>
-            <Text style={styles.monoOrderId}>#{item.orderReference || item.id}</Text>
-            {item.hasRecentEdits && (
-              <View style={styles.editedPill}>
-                <Text style={styles.editedPillText}>✏️ Edited</Text>
-              </View>
-            )}
-            {!isDraft && !item.isOwnerConfirmed && (
-              <View style={styles.ownerReviewPill}>
-                <Text style={styles.ownerReviewPillText}>⏳ Owner Review</Text>
-              </View>
-            )}
-            <Text style={styles.customerName} numberOfLines={1}>
-              {item.customerName}
-            </Text>
-            <WalkInBadge
-              source={item.source}
-              customerName={item.customerName}
-              facebookName={item.facebookName}
-            />
-            {item.isTrustedCustomer && (
-              <View style={styles.vipBadge}>
-                <Text style={styles.vipBadgeText}>👑 VIP</Text>
-              </View>
-            )}
-          </View>
-
-          <Text style={styles.grandTotalText}>
-            {isDraft
-              ? `Est. ₱${Number(item.grandTotal || 0).toLocaleString()}`
-              : `₱${Number(item.grandTotal || 0).toLocaleString()}`}
-          </Text>
-        </View>
-
-        {(isTimeAlert || isNoDp) && (
-          <View style={styles.alertBadgesRow}>
-            {isTimeAlert && (
-              <View style={styles.timeTbdBadge}>
-                <Text style={styles.timeTbdBadgeText}>⏳ TIME TBD</Text>
-              </View>
-            )}
-            {isAdvanceNoDp && (
-              <View style={styles.advanceNoDpBadge}>
-                <Text style={styles.advanceNoDpBadgeText}>⚠️ NO DP • PENDING DEPOSIT</Text>
-              </View>
-            )}
-            {isCriticalNoDp && (
-              <View style={styles.criticalNoDpBadge}>
-                <Text style={styles.criticalNoDpBadgeText}>🚨 URGENT: NO DP (CONFIRM OR CANCEL)</Text>
-              </View>
-            )}
-          </View>
-        )}
-
-        {phones.length > 0 && (
-          <View style={styles.contactNumbersStack}>
-            {phones.map((phone, index) => (
-              <Text key={`${phone}-${index}`} style={styles.contactNumberLine}>
-                📞 {phone}
-              </Text>
-            ))}
-          </View>
-        )}
-
-        {/* Middle Row: Date & Time + Relative Day Badge | Payment Status */}
-        <View style={styles.cardMiddleRow}>
-          <View>
-            <View style={styles.scheduleRow}>
-              <Text style={styles.scheduleText}>
-                {item.isTimeTbd && item.targetDeliveryTime
-                  ? new Date(item.targetDeliveryTime).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-                  : schedule.formatted}
-              </Text>
-              {schedule.isToday && (
-                <View style={styles.todayBadge}>
-                  <Text style={styles.todayBadgeText}>Today</Text>
-                </View>
-              )}
-              {schedule.isTomorrow && (
-                <View style={styles.tomorrowBadge}>
-                  <Text style={styles.tomorrowBadgeText}>Tomorrow</Text>
-                </View>
-              )}
-            </View>
-            {item.isTimeTbd && item.targetDeliveryTime ? (
-              <View style={styles.timeTbdPill}>
-                <Text style={styles.timeTbdPillText}>🕒 Time TBD</Text>
-              </View>
-            ) : null}
-            {schedule.isPending && item.remarks ? (
-              <Text style={styles.schedulePendingRemarks} numberOfLines={1}>
-                {item.remarks}
-              </Text>
-            ) : null}
-          </View>
-
-          <View>
-            {isDraft ? (
-              <Text style={styles.draftDpText}>
-                ₱{Number(item.downpayment || 0).toLocaleString()} DP
-              </Text>
-            ) : item.settlementCustodyStatus === 'InStaffDrawer' ? (
-              <Text style={styles.custodyPillDrawerText}>
-                🟡 ₱{Number(item.heldByStaffAmount || balanceDue).toLocaleString()} In Drawer ({item.heldPaymentMethod || 'Cash'})
-              </Text>
-            ) : isPaid ? (
-              <Text style={styles.paidFullText}>🟢 Paid in Full</Text>
-            ) : (
-              <View style={styles.balanceWithPillRow}>
-                <Text style={styles.balanceDueText}>
-                  🔴 ₱{balanceDue.toLocaleString()} Due
-                </Text>
-                {renderCustodyPill(item)}
-              </View>
-            )}
-          </View>
-        </View>
-
-        {/* Bottom Row: Fulfillment & Location | Semantic Routing Status Badge */}
-        <View style={styles.cardBottomRow}>
-          <Text style={styles.locationText} numberOfLines={1}>
-            {renderFulfillmentLocation(item)}
-          </Text>
-          {renderRoutingBadge(item)}
-        </View>
-        {isDatedDraft && (
-          <View style={styles.missingTagsRow}>
-            {item.isTimeTbd && <Text style={styles.missingTag}>⚠️ Time TBD</Text>}
-            {Number(item.fulfillment) === 1 && !item.deliveryAddress?.trim() && (
-              <Text style={styles.missingTag}>⚠️ Venue TBD</Text>
-            )}
-            {(item.itemsCount ?? 0) === 0 && <Text style={styles.missingTag}>⚠️ Size TBD</Text>}
-          </View>
-        )}
-      </Pressable>
-    );
+  const selectOrder = useCallback((order: OrderDirectoryDto) => setSelection({ id: order.id, order }), []);
+  const selectOrderForDeposit = useCallback((id: number) => {
+    setSelection({ id, order: directoryOrders?.find((order) => order.id === id) ?? null });
+  }, [directoryOrders]);
+  const closeOrder = useCallback(() => setSelection(null), []);
+  const refreshDirectory = useCallback(() => refetch({ cancelRefetch: false }), [refetch]);
+  const selectPill = (pill: SmartPillKey) => {
+    setActivePill(pill);
+    if (pill !== 'balance-due') setBalanceSubFilter('due-today');
   };
 
   return (
@@ -626,14 +705,8 @@ export default function OrdersScreen({
           alertsActive={alertsActive}
           usesInAppFallback={usesInAppFallback}
           sendTestNotification={sendTestNotification}
-          onSelectOrderForDeposit={(orderId) => {
-            const match = rawOrders?.find((o) => o.id === orderId) ?? null;
-            setSelectedOrder(match);
-            setSelectedOrderId(orderId);
-          }}
-          onRefresh={async () => {
-            await refetch();
-          }}
+          onSelectOrderForDeposit={selectOrderForDeposit}
+          onRefresh={refreshDirectory}
           isRefreshing={isRefetching}
         />
       ) : (
@@ -703,13 +776,23 @@ export default function OrdersScreen({
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.pillsContent}
             >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: heavyweightsOnly }}
+                style={[styles.filterPill, heavyweightsOnly && styles.filterPillActive]}
+                onPress={() => setHeavyweightsOnly((current) => !current)}
+              >
+                <Text style={[styles.filterPillText, heavyweightsOnly && styles.filterPillTextActive]}>
+                  🔥 Jumbo / S. Jumbo
+                </Text>
+              </Pressable>
               {FILTER_PILLS.map((pill) => {
                 const isActive = activePill === pill.key;
                 return (
                   <Pressable
                     key={pill.key}
                     style={[styles.filterPill, isActive && styles.filterPillActive]}
-                    onPress={() => setActivePill(pill.key)}
+                    onPress={() => selectPill(pill.key)}
                   >
                     <Text
                       style={[
@@ -746,7 +829,7 @@ export default function OrdersScreen({
                       balanceSubFilter === 'due-today' && styles.subFilterPillTextActive,
                     ]}
                   >
-                    ⚡ Due Today / Overdue ({custodyCounts.dueToday})
+                    ⚡ Due Today / Overdue ({balanceGroups['due-today'].length})
                   </Text>
                 </Pressable>
 
@@ -763,7 +846,7 @@ export default function OrdersScreen({
                       balanceSubFilter === 'drawer' && styles.subFilterPillTextActive,
                     ]}
                   >
-                    🟡 In Staff Drawer ({custodyCounts.drawer})
+                    🟡 In Staff Drawer ({balanceGroups.drawer.length})
                   </Text>
                 </Pressable>
 
@@ -780,7 +863,7 @@ export default function OrdersScreen({
                       balanceSubFilter === 'future' && styles.subFilterPillTextActive,
                     ]}
                   >
-                    📅 Future Receivables ({custodyCounts.future})
+                    📅 Future Receivables ({balanceGroups.future.length})
                   </Text>
                 </Pressable>
 
@@ -797,7 +880,7 @@ export default function OrdersScreen({
                       balanceSubFilter === 'all' && styles.subFilterPillTextActive,
                     ]}
                   >
-                    📋 All Unpaid ({custodyCounts.all})
+                    📋 All Unpaid ({balanceGroups.all.length})
                   </Text>
                 </Pressable>
               </ScrollView>
@@ -807,10 +890,10 @@ export default function OrdersScreen({
           {/* Result Counter Bar */}
           <View style={styles.counterBar}>
             <Text style={styles.counterText}>
-              Showing <Text style={styles.counterStrong}>{filteredOrders.length}</Text>{' '}
-              {filteredOrders.length === 1 ? 'order' : 'orders'}
+              <Text style={styles.counterStrong}>{filteredOrders.length}</Text>{' '}
+              {filteredOrders.length === 1 ? 'order' : 'orders'} found
             </Text>
-            <Pressable onPress={() => refetch()}>
+            <Pressable onPress={refreshDirectory}>
               <Text style={styles.refreshActionText}>
                 {isRefetching ? 'Syncing...' : '↻ Refresh'}
               </Text>
@@ -823,41 +906,23 @@ export default function OrdersScreen({
               <ActivityIndicator size="large" color="#C81E1E" />
               <Text style={styles.loadingHint}>Loading order directory...</Text>
             </View>
-          ) : isError ? (
+          ) : isError && !directoryOrders ? (
             <View style={styles.centerBox}>
               <Text style={styles.errorTitle}>⚠️ Could not fetch orders</Text>
               <Text style={styles.errorSub}>
                 Verify your internet connection or API target environment.
               </Text>
-              <Pressable style={styles.retryButton} onPress={() => refetch()}>
+              <Pressable style={styles.retryButton} onPress={refreshDirectory}>
                 <Text style={styles.retryButtonText}>Retry Now</Text>
               </Pressable>
             </View>
           ) : (
-            <FlatList
-              data={filteredOrders}
-              keyExtractor={(item) => String(item.id)}
-              renderItem={renderOrderCard}
-              contentContainerStyle={styles.listContent}
-              refreshControl={
-                <RefreshControl
-                  refreshing={isRefetching}
-                  onRefresh={() => {
-                    void refetch();
-                  }}
-                  tintColor="#C81E1E"
-                  colors={['#C81E1E']}
-                />
-              }
-              ListEmptyComponent={
-                <View style={styles.emptyBox}>
-                  <Text style={styles.emptyEmoji}>📭</Text>
-                  <Text style={styles.emptyTitle}>No matching orders found</Text>
-                  <Text style={styles.emptySubtitle}>
-                    Try adjusting your search keywords or selecting a different filter pill above.
-                  </Text>
-                </View>
-              }
+            <OrderDirectoryList
+              key={JSON.stringify([debouncedSearch, activePill, activeDateFilter, heavyweightsOnly, balanceSubFilter])}
+              orders={filteredOrders}
+              isRefreshing={isRefetching}
+              onRefresh={refreshDirectory}
+              onSelect={selectOrder}
             />
           )}
         </>
@@ -865,12 +930,9 @@ export default function OrdersScreen({
 
       {/* Slide-Up Customer Dossier Modal */}
       <OrderDossierModal
-        orderId={selectedOrderId ?? selectedOrder?.id ?? null}
-        fallbackOrder={selectedOrder}
-        onClose={() => {
-          setSelectedOrder(null);
-          setSelectedOrderId(null);
-        }}
+        orderId={selection?.id ?? null}
+        fallbackOrder={selection?.order ?? null}
+        onClose={closeOrder}
       />
     </View>
   );
@@ -1116,6 +1178,14 @@ const styles = StyleSheet.create({
     borderColor: '#E7E5E4',
     gap: 8,
   },
+  itemSizes: { gap: 4 },
+  itemSizesLabel: { color: '#57534E', fontSize: 10, fontWeight: '700' },
+  itemPills: { flexDirection: 'row', flexWrap: 'wrap', gap: 5 },
+  itemPill: { backgroundColor: '#F5F5F4', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 4, maxWidth: '100%' },
+  jumboPill: { backgroundColor: '#9A3412' },
+  superJumboPill: { backgroundColor: '#701A3A' },
+  itemPillText: { color: '#44403C', fontSize: 12, fontWeight: '600' },
+  heavyweightPillText: { color: '#FFFFFF', fontWeight: '800' },
   orderCardPressed: {
     backgroundColor: '#FFFBEB',
     borderColor: '#FCD34D',
@@ -1538,6 +1608,11 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontWeight: '700',
     fontSize: 13,
+  },
+  loadMoreFooter: {
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 12,
   },
   emptyBox: {
     alignItems: 'center',

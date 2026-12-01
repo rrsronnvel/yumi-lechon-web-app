@@ -4,6 +4,7 @@ import { useRidersQuery } from "@/hooks/useRiders";
 import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { InlineScheduleEditorModal } from "./InlineScheduleEditorModal";
 import { InlineRiderSelect, SplitRiderButton } from "./InlineRiderSelect";
+import { DispatchHeadPill, DispatchSizeBadge } from "./DispatchSizeBadge";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
 import { Pencil, Copy } from "lucide-react";
 import { toast } from "sonner";
@@ -11,11 +12,16 @@ import {
   generateDispatchNotification,
   TemplateOrderData,
 } from "@/utils/messengerTemplates";
-import { sanitizeFreebiesSummary } from "@/utils/freebiesHelper";
+import {
+  formatPromoBadge,
+  parsePromoCustomization,
+  sanitizeFreebiesSummary,
+} from "@/utils/freebiesHelper";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { groupRiderRoster } from "@/utils/dispatchRoster";
+import { getHeavyweightSize } from "@/utils/heavyweightSizes";
 import { backupRiderLabel, namedRider } from "@/utils/splitMoto";
 
 interface RiderViewTabProps {
@@ -157,13 +163,13 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
           {/* Proportional Column Allocation: Total = 100%, No Horizontal Overflow */}
           <colgroup>
             <col className="w-[8%] min-w-[115px]" />{/* 1. No. */}
-            <col className="w-[4.5%]" />{/* 2. Size (Compact: fits "S. Jumbo") */}
+            <col className="w-[8%]" />{/* 2. Size and head badges */}
             <col className="w-[4.5%]" />{/* 3. Weight */}
             <col className="w-[10%] min-w-[104px]" />{/* 4. Departure / Pickup Time */}
             <col className="w-[9.5%]" />{/* 5. Customer Name */}
-            <col className="w-[13%]" />{/* 6. Location */}
-            <col className="w-[14%]" />{/* 7. Rider Name */}
-            <col className="w-[12.5%]" />{/* 8. Remarks */}
+            <col className="w-[11.5%]" />{/* 6. Location */}
+            <col className="w-[13.5%]" />{/* 7. Rider Name */}
+            <col className="w-[10.5%]" />{/* 8. Remarks */}
             <col className="w-[4.5%]" />{/* 9. Price */}
             <col className="w-[3.5%]" />{/* 10. Add-ons */}
             <col className="w-[4%]" />{/* 11. Delivery Fee */}
@@ -196,6 +202,12 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
           <tbody className="divide-y divide-slate-300 bg-white">
             {sortedByDelivery.map((item) => {
               const freebiesSummary = sanitizeFreebiesSummary(item.freebiesSummary);
+              const promoCustomization = parsePromoCustomization(item.freebiesConfigJson);
+              const promoBadge = formatPromoBadge(
+                item.promoPackageCode,
+                item.promoPackageLabel,
+                promoCustomization.customized,
+              );
               const sanitizedRemarks = sanitizeMojibake(item.remarks);
               const price = Number(item.lechonPrice ?? item.price) || 0;
               const addOns = Number(item.addOnsTotal) || 0;
@@ -245,14 +257,23 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
                     #{item.orderReference || item.orderId || item.id}
                   </td>
 
-                  {/* 2. Size (Compact & Centered: fits "S. Jumbo" without wrapping) */}
-                  <td className="px-1.5 py-2 text-center font-bold text-slate-800 border-r border-slate-300 max-w-[85px] overflow-hidden break-words whitespace-normal leading-tight text-xs">
+                  {/* 2. Size */}
+                  <td className="space-y-1 px-1.5 py-2 text-center font-bold text-slate-800 border-r border-slate-300 break-words whitespace-normal leading-tight text-xs">
                     {item.lines.map((line, index) => (
-                      <div key={index}>
-                        {line.quantity > 1 && <span className="font-black">{line.quantity}x </span>}
-                        {/lamang-loob|raw innards/i.test(line.categoryName) ? (
-                          <>Raw Innards<span className="block text-[10px] font-normal text-stone-500">(Lamang-Loob)</span></>
-                        ) : line.categoryName}
+                      <div key={index} className="flex flex-col items-center gap-0.5">
+                        {getHeavyweightSize(line.categoryName) ? (
+                          <DispatchSizeBadge name={line.categoryName} quantity={line.quantity} />
+                        ) : (
+                          <div>
+                            {line.quantity > 1 && <span className="font-black">{line.quantity}x </span>}
+                            {/lamang-loob|raw innards/i.test(line.categoryName) ? (
+                              <>Raw Innards<span className="block text-[10px] font-normal text-stone-500">(Lamang-Loob)</span></>
+                            ) : line.categoryName}
+                          </div>
+                        )}
+                        {line.headTotal > 1 && Array.from({ length: line.headTotal }, (_, head) => (
+                          <DispatchHeadPill key={head} index={head + 1} total={line.headTotal} />
+                        ))}
                       </div>
                     ))}
                   </td>
@@ -345,14 +366,25 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
                   <td
                     onClick={() => handleCellClick(item)}
                     className={`px-1.5 py-2 text-slate-800 border-r border-slate-300 text-[10.5px] sm:text-[11px] font-medium leading-tight break-words ${editableCellClass}`}
-                    title={[freebiesSummary, sanitizedRemarks].filter(Boolean).join(" • ") || undefined}
+                    title={[promoBadge, freebiesSummary && freebiesSummary !== promoBadge ? freebiesSummary : null, sanitizedRemarks].filter(Boolean).join(" • ") || undefined}
                   >
                     <div className="flex items-start justify-between gap-1">
                       <div className="space-y-1">
-                        {freebiesSummary && (
+                        {promoBadge && (
+                          <span
+                            className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
+                              item.promoPackageCode === "DEC_OPT3_LESS_2K"
+                                ? "bg-rose-100 text-rose-800 border-rose-300"
+                                : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                            }`}
+                          >
+                            {promoBadge}
+                          </span>
+                        )}
+                        {freebiesSummary && freebiesSummary !== promoBadge && (
                           <span
                             className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${
-                              freebiesSummary === "🚫 No Freebies"
+                              freebiesSummary.includes("🚫 No")
                                 ? "bg-rose-100 text-rose-800 border-rose-300"
                                 : freebiesSummary.includes("Raw Innards") ||
                                     freebiesSummary.includes(":")

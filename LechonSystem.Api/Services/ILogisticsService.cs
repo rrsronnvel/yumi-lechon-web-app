@@ -34,5 +34,7 @@ namespace LechonSystem.Api.Services
         Task<QrSessionStatusDto> OwnerApproveQrSessionAsync(string token, OwnerApproveRequest? request, string? currentUsername, bool isOwnerRole);
         Task<bool> SettleDirectStoreGcashAsync(int orderId, decimal amount, string referenceNumber, string staffUsername, bool? logSupportRiderExpense = null);
         Task<bool> VerifyDigitalSettlementAsync(int orderId, string ownerUsername);
+        Task<IEnumerable<RiderShortageDto>> GetOpenRiderShortagesAsync();
+        Task<CollectRiderShortageResultDto> CollectRiderShortageAsync(int orderId, CollectRiderShortageRequest request, string currentUser);
     }
 }

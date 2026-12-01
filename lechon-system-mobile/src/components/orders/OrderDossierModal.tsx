@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   StyleSheet,
   Modal,
@@ -31,9 +31,14 @@ import EditOrderModal from './EditOrderModal';
 import { useAuth } from '../../context/AuthContext';
 import { formatManifestFreebiesSummary } from '../../utils/freebiesHelper';
 import { sanitizeMojibake } from '../../utils/sanitizeDisplayText';
-import { describeSupportRider } from '../../utils/riderAssignment';
+import { describeSupportRider, supportRiderExpenseLabel } from '../../utils/riderAssignment';
+import { getPhilippineDateString } from '../../utils/dateNormalizer';
+import { formatPeso } from '../../utils/riderRemittance';
 import WalkInBadge from './WalkInBadge';
 import RiderAssignmentPanel from './RiderAssignmentPanel';
+import RiderCashSettlementForm from './RiderCashSettlementForm';
+import { RiderVariancePill } from './RiderRemittanceFields';
+import RiderShortageCollectionForm from './RiderShortageCollectionForm';
 import { getPaymentChannelBadgeText } from '../../utils/paymentChannelHelper';
 
 export { getPaymentChannelBadgeText };
@@ -86,6 +91,8 @@ export default function OrderDossierModal({
   // Edit Order Modal state
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isRiderAssignmentOpen, setIsRiderAssignmentOpen] = useState(false);
+  const [isRiderCashFormOpen, setIsRiderCashFormOpen] = useState(false);
+  const [isCollectShortageOpen, setIsCollectShortageOpen] = useState(false);
 
   // Customer Notes Editor state
   const [isNotesExpanded, setIsNotesExpanded] = useState(false);
@@ -118,6 +125,8 @@ export default function OrderDossierModal({
     setCopiedBannerVisible(false);
     setIsEditModalOpen(false);
     setIsRiderAssignmentOpen(false);
+    setIsRiderCashFormOpen(false);
+    setIsCollectShortageOpen(false);
     setIsNotesExpanded(false);
     setDraftPreferences('');
     setDraftComplaints('');
@@ -142,16 +151,32 @@ export default function OrderDossierModal({
   const supportRider = activeOrder && describeSupportRider(activeOrder);
   const promoCode = activeOrder?.promoPackageCode;
   const { data: promoCatalog } = usePromoCatalog(orderId !== null && Boolean(promoCode));
-  const promo = promoCatalog?.find((entry) => entry.code.toUpperCase() === promoCode?.toUpperCase());
+  const promoPackage = promoCatalog?.find((entry) => entry.code.toUpperCase() === promoCode?.toUpperCase());
   const wholePigCount = orderDetails?.orderItems?.reduce((count, item) =>
     (item.itemCategory?.minimumWeightKg ?? 0) >= 13 ? count + item.quantity : count, 0) ?? 0;
+  const bellyItems = useMemo(() => {
+    const grouped = new Map<number, number>();
+    (orderDetails?.orderItems || []).forEach((item) => {
+      const catName = item.itemCategory?.name || '';
+      const minW = Number(item.itemCategory?.minimumWeightKg || 0);
+      if (!/belly/i.test(catName) && !(minW >= 2 && minW <= 5)) return;
+      const nameWeight = Number(catName.match(/([2-5])\s*kg/i)?.[1]);
+      const kg = nameWeight || Math.round(minW);
+      if (kg < 2 || kg > 5) return;
+      grouped.set(kg, (grouped.get(kg) || 0) + Number(item.quantity || 0));
+    });
+    return Array.from(grouped, ([kg, quantity]) => ({ kg, quantity }));
+  }, [orderDetails?.orderItems]);
   const sanitizedRemarks = sanitizeMojibake(orderDetails?.remarks || fallbackOrder?.remarks);
   const sanitizedFreebiesSummary = sanitizeMojibake(formatManifestFreebiesSummary({
     summary: activeOrder?.freebiesSummary,
     promoCode,
-    promoLabel: activeOrder?.promoPackageLabel || promo?.name,
+    promoLabel: activeOrder?.promoPackageLabel || promoPackage?.name,
     configJson: activeOrder?.freebiesConfigJson,
-    includedItems: parsePromoItems(promo),
+    includedItems: parsePromoItems(promoPackage),
+    seasonScope: promoPackage?.seasonScope,
+    discountAmount: promoPackage ? Number(promoPackage.discountAmount) : undefined,
+    bellyItems,
     wholePigCount,
   }));
   const isVisible = orderId !== null;
@@ -202,13 +227,26 @@ export default function OrderDossierModal({
   const isPhysicalCashMethod =
     heldPaymentMethod === '' || heldPaymentMethod === 'cash';
   const isPhysicalCustodyActive =
-    custodyStatus === 'InStaffDrawer' &&
-    heldByStaffAmount > 0 &&
+    (custodyStatus === 'InStaffDrawer' || custodyStatus === 'PendingOwnerVerification') &&
     isPhysicalCashMethod;
   const showOwnerRiderFeePayout =
     isDigitalCustodyActive &&
     heldByStaffAmount <= 0 &&
     Number(orderDetails?.deliveryFee ?? fallbackOrder?.deliveryFee ?? 0) > 0;
+  const expectedNetRemittance = activeOrder?.expectedNetRemittance ?? Math.max(
+    0,
+    Number(activeOrder?.grandTotal ?? 0) - Number(activeOrder?.downpayment ?? 0) - Number(activeOrder?.deliveryFee ?? 0)
+  );
+  const riderRemittanceVariance = activeOrder?.remittanceVariance ?? 0;
+  const riderShortageCollected = activeOrder?.riderShortageCollected ?? false;
+  const riderNameAtRemittance = orderDetails?.riderSignedBy ||
+    orderDetails?.assignedRiderName || fallbackOrder?.riderName || 'Freelance Rider';
+  const recordedRiderRemittance = orderDetails?.riderRemittedAmount ??
+    Math.max(0, expectedNetRemittance + riderRemittanceVariance);
+  const canReceiveRiderCash = orderDetails?.fulfillment === 1 &&
+    !isDraft && !isCancelled && custodyStatus === 'Uncollected' && computedBalanceDue > 0 &&
+    Boolean(orderDetails.targetDeliveryTime &&
+      orderDetails.targetDeliveryTime.slice(0, 10) <= getPhilippineDateString());
 
   const dialNumber = async (phone: string) => {
     const cleanPhone = phone.replace(/[^\d+]/g, '');
@@ -266,6 +304,7 @@ export default function OrderDossierModal({
         categoryName: item.itemCategory?.name || 'Lechon Size',
         quantity: item.quantity || 1,
       })),
+      freebiesSummary: sanitizedFreebiesSummary || null,
       subtotal: Number(target?.price ?? fallbackOrder?.grandTotal ?? 0),
       deliveryFee: Number(target?.deliveryFee ?? 0),
       grandTotal: Number(target?.grandTotal ?? fallbackOrder?.grandTotal ?? 0),
@@ -739,10 +778,76 @@ export default function OrderDossierModal({
                     In Staff Drawer — Awaiting Owner Turnover
                   </Text>
                   <Text style={styles.physicalCustodyBannerSubtitle}>
-                    Physical cash custody is active. Settle via Owner Drawer tab.
+                    {formatPeso(heldByStaffAmount)} actual cash held. Settle in Drawer Handover.
                   </Text>
                 </View>
               </View>
+            )}
+
+            {riderRemittanceVariance !== 0 && (
+              <View style={styles.riderRemittancePanel}>
+                <RiderVariancePill
+                  expected={expectedNetRemittance}
+                  variance={riderRemittanceVariance}
+                  collected={riderShortageCollected}
+                />
+                <Text style={styles.physicalCustodyBannerSubtitle}>
+                  {riderNameAtRemittance} remitted {formatPeso(recordedRiderRemittance)}.
+                  {riderRemittanceVariance < 0 && !riderShortageCollected
+                    ? ' Rider shortage is tracked for next remittance.'
+                    : ''}
+                </Text>
+                {activeOrder?.remittanceVarianceNote && (
+                  <Text style={styles.physicalCustodyBannerSubtitle}>{activeOrder.remittanceVarianceNote}</Text>
+                )}
+                {orderDetails?.riderShortageCollectedBy && (
+                  <Text style={styles.physicalCustodyBannerSubtitle}>
+                    Collected by {orderDetails.riderShortageCollectedBy}
+                  </Text>
+                )}
+                {orderId != null && riderRemittanceVariance < 0 && !riderShortageCollected && !isCancelled && (
+                  isCollectShortageOpen ? (
+                    <RiderShortageCollectionForm
+                      key={orderId}
+                      orderId={orderId}
+                      riderName={riderNameAtRemittance}
+                      shortageAmount={-riderRemittanceVariance}
+                      onClose={() => setIsCollectShortageOpen(false)}
+                      onCollected={() => setIsCollectShortageOpen(false)}
+                    />
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      style={styles.assignRiderButton}
+                      onPress={() => setIsCollectShortageOpen(true)}
+                    >
+                      <Text style={styles.assignRiderButtonText}>✓ Collect Shortage</Text>
+                    </Pressable>
+                  )
+                )}
+              </View>
+            )}
+
+            {canReceiveRiderCash && orderId != null && orderDetails && (
+              isRiderCashFormOpen ? (
+                <RiderCashSettlementForm
+                  key={orderId}
+                  orderId={orderId}
+                  expectedAmount={expectedNetRemittance}
+                  assignedRiderName={orderDetails.assignedRiderName}
+                  supportExpenseLabel={supportRiderExpenseLabel(orderDetails)}
+                  onClose={() => setIsRiderCashFormOpen(false)}
+                  onSaved={() => setIsRiderCashFormOpen(false)}
+                />
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.assignRiderButton}
+                  onPress={() => setIsRiderCashFormOpen(true)}
+                >
+                  <Text style={styles.assignRiderButtonText}>Receive Rider Cash (Hop 1)</Text>
+                </Pressable>
+              )
             )}
 
             {isDigitalCustodyActive && (
@@ -1817,6 +1922,14 @@ export default function OrderDossierModal({
 }
 
 const styles = StyleSheet.create({
+  riderRemittancePanel: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+    borderRadius: 10,
+    borderWidth: 1,
+    gap: 8,
+    padding: 10,
+  },
   ownerReviewBadge: {
     backgroundColor: '#FEF3C7',
     borderWidth: 1,

@@ -13,7 +13,7 @@ import {
 import { formatCapacityTime } from "@/utils/kitchenCapacity";
 
 const selectClass = "h-9 w-full rounded-md border border-stone-300 bg-white px-2 text-sm";
-const types = { PeakHoliday: "Dec 24 & 31 Peak Batches", Weekend: "Weekend Slots" };
+const types = { PeakHoliday: "Dec 24 & 31 Peak Batches", Weekend: "Monday–Sunday Slots" };
 
 export default function KitchenCapacityCms() {
   const config = useKitchenCapacityConfig();
@@ -45,7 +45,9 @@ export default function KitchenCapacityCms() {
       totalPits: Number(values.get("totalPits")),
       safeBelliesPerPit: Number(values.get("safeBelliesPerPit")),
       maxSqueezeBelliesPerPit: Number(values.get("maxSqueezeBelliesPerPit")),
-      postDepartureBufferMinutes: Number(values.get("postDepartureBufferMinutes")),
+      postDepartureBufferMinutes: 0,
+      allowBellyPiggybackOnSmallMedium: values.has("allowBellyPiggybackOnSmallMedium"),
+      earliestSalangTime: String(values.get("earliestSalangTime")),
       isActive: values.has("isActive"),
       isDefault: values.has("isDefault"),
     } });
@@ -101,8 +103,12 @@ export default function KitchenCapacityCms() {
                 <label className="space-y-1 text-xs font-semibold">Total pits<Input name="totalPits" type="number" min={1} defaultValue={branch.totalPits} required /></label>
                 <label className="space-y-1 text-xs font-semibold">Safe bellies per pit<Input name="safeBelliesPerPit" type="number" min={1} defaultValue={branch.safeBelliesPerPit} required /></label>
                 <label className="space-y-1 text-xs font-semibold">Max squeeze bellies per pit<Input name="maxSqueezeBelliesPerPit" type="number" min={1} defaultValue={branch.maxSqueezeBelliesPerPit} required /></label>
-                <label className="space-y-1 text-xs font-semibold">Post-departure buffer (min)<Input name="postDepartureBufferMinutes" type="number" min={0} defaultValue={branch.postDepartureBufferMinutes} required /></label>
+                <label className="space-y-1 text-xs font-semibold">Earliest Salang<Input name="earliestSalangTime" type="time" defaultValue={branch.earliestSalangTime.slice(0, 5)} required /></label>
               </div>
+              <label className="flex items-center gap-2 text-xs font-semibold">
+                <input type="checkbox" name="allowBellyPiggybackOnSmallMedium" defaultChecked={branch.allowBellyPiggybackOnSmallMedium} />
+                Share one pit with a belly per XXS, XS, S, or M whole lechon
+              </label>
               <Button type="submit" size="sm" disabled={change.isPending}>Save {branch.name}</Button>
             </form>
           ))}

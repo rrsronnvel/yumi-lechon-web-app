@@ -1,5 +1,11 @@
 export type CapacityStatus = 'Open' | 'LastSlot' | 'Full' | 'Overbooked';
 
+export function getHeavyweightSize(categoryName: string): 'Jumbo' | 'S. Jumbo' | null {
+  const size = categoryName.trim();
+  if (/^(?:super|s\.?)\s*jumbo$/i.test(size)) return 'S. Jumbo';
+  return /^jumbo$/i.test(size) ? 'Jumbo' : null;
+}
+
 export interface CapacityTiming {
   targetTime: string;
   riderDepartureTime: string;
@@ -9,6 +15,18 @@ export interface CapacitySlot extends CapacityTiming {
   date: string;
   batchCode: string | null;
   label: string;
+}
+
+interface CrossBatchCollision {
+  collidingBatchCode: string;
+  collidingBatchLabel: string;
+  overlapMinutes: number;
+  incomingSalangTime: string;
+  collidingBatchCurrentPits: number;
+  collidingBatchProjectedPits: number;
+  collidingBatchMaxPits: number;
+  recommendedFitSizes: string[];
+  incomingSizes: string[];
 }
 
 export interface CapacityEvaluation {
@@ -24,6 +42,13 @@ export interface CapacityEvaluation {
   squeezedProjectedPits: number;
   suggestedNextSlot: CapacitySlot | null;
   requiresOwnerOverride: boolean;
+  piggybackedBellies?: number;
+  overflowBellies?: number;
+  violatesEarliestSalang?: boolean;
+  computedSalangTime?: string | null;
+  earliestAllowedSalangTime?: string | null;
+  suggestedEarliestDeliveryOrDepartureTime?: string | null;
+  crossBatchCollisions?: CrossBatchCollision[];
 }
 
 export const isKitchenDate = (value: string): boolean => {
@@ -59,16 +84,43 @@ export const getKitchenTiming = (
   return { targetTime, riderDepartureTime: `${departureDate}T${departure}:00` };
 };
 
+const travelMilliseconds = ({ targetTime, riderDepartureTime }: CapacityTiming) =>
+  Date.parse(`${targetTime}Z`) - Date.parse(`${riderDepartureTime}Z`);
+
+export function getRoastingDate(date: string, timing: CapacityTiming | null, fulfillment: number): string {
+  if (timing && (fulfillment === 2 || (fulfillment === 1 && travelMilliseconds(timing) <= 3 * 60 * 60 * 1000))) {
+    return timing.riderDepartureTime.slice(0, 10);
+  }
+  return date;
+}
+
+export function getKitchenBatchSlot(
+  date: string,
+  batch: { batchCode: string; label: string; anchorTime: string },
+  timing: CapacityTiming | null,
+  fulfillment: number,
+): CapacitySlot {
+  const clock = batch.anchorTime.slice(0, 5);
+  const riderDepartureTime = `${date}T${clock}:00`;
+  const currentTiming = timing ?? getKitchenTiming(date, clock, null, fulfillment);
+  const travel = currentTiming ? travelMilliseconds(currentTiming) : 0;
+  const targetTime = new Date(Date.parse(`${riderDepartureTime}Z`) + travel).toISOString().slice(0, 19);
+  return { date: targetTime.slice(0, 10), targetTime, riderDepartureTime, label: batch.label, batchCode: batch.batchCode };
+}
+
+export const needsCapacityApproval = (evaluation: CapacityEvaluation | undefined): boolean =>
+  Boolean(evaluation?.requiresOwnerOverride || evaluation?.violatesEarliestSalang);
+
 export const isCapacityBlocked = (
   evaluation: CapacityEvaluation | undefined,
   isOwner: boolean,
   approved: boolean,
-): boolean => Boolean(evaluation?.requiresOwnerOverride && !(isOwner && approved));
+): boolean => needsCapacityApproval(evaluation) && !(isOwner && approved);
 
 export function getCapacityMessage(evaluation: CapacityEvaluation, isOwner: boolean): string {
   const { projectedPits, maxPits, remainingAfter, status, requiresOwnerOverride } = evaluation;
   const used = `${projectedPits}/${maxPits} pits`;
-  if (requiresOwnerOverride) {
+  if (requiresOwnerOverride && projectedPits > maxPits) {
     return isOwner
       ? `🚫 Batch/Slot Full (${used} projected)`
       : `🚫 Batch/Slot Full (${maxPits}/${maxPits} pits) — Pick another time or ask Owner`;
@@ -76,6 +128,24 @@ export function getCapacityMessage(evaluation: CapacityEvaluation, isOwner: bool
   if (status === 'Full') return `🚫 FULL (${used})`;
   if (status === 'LastSlot') return `🔥 LAST 1 SLOT LEFT (${used})`;
   return `✅ ${used} used (${remainingAfter} left)`;
+}
+
+export function formatKitchenClock(time: string): string {
+  const [hours, minutes] = (time.includes('T') ? time.slice(11, 16) : time).split(':').map(Number);
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, '0')} ${hours >= 12 ? 'PM' : 'AM'}`;
+}
+
+export function getEarlySalangMessage(salangTime: string, earliestAllowed: string): string {
+  return `⚠️ Earliest Salang is ${formatKitchenClock(salangTime)} (before ${formatKitchenClock(earliestAllowed)} kitchen open). Adjust delivery/departure time, offer a faster-cooking size, or ask Owner for a VIP override.`;
+}
+
+export function getCrossBatchMessage(collision: CrossBatchCollision): string {
+  const hours = Math.floor(collision.overlapMinutes / 60);
+  const minutes = collision.overlapMinutes % 60;
+  const overlap = [hours ? `${hours}h` : '', minutes ? `${minutes}m` : ''].filter(Boolean).join(' ');
+  const sizes = collision.incomingSizes.join(', ') || 'Incoming roast';
+  const fits = collision.recommendedFitSizes.join(', ') || 'None at this departure time';
+  return `⚠️ Cross-Batch Pit Overlap: ${sizes} starts Salang at ${formatKitchenClock(collision.incomingSalangTime)}, overlapping ${collision.collidingBatchLabel} by ${overlap} (${collision.collidingBatchCurrentPits} → ${collision.collidingBatchProjectedPits}/${collision.collidingBatchMaxPits} pits). Sizes that fit without colliding: ${fits}.`;
 }
 
 export function formatBatchAnchor(time: string): string {

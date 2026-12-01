@@ -54,7 +54,7 @@ import PaymentChannelPills from '../components/orders/PaymentChannelPills';
 import KitchenCapacityField from '../components/orders/KitchenCapacityField';
 import { useAuth } from '../context/AuthContext';
 import { useKitchenCapacity, type KitchenBatch } from '../hooks/useKitchenCapacity';
-import { getKitchenTiming, type CapacitySlot } from '../utils/kitchenCapacity';
+import { getKitchenBatchSlot, getKitchenTiming, type CapacitySlot } from '../utils/kitchenCapacity';
 import {
   FreebiesConfig,
   arePromoCountsEqual,
@@ -62,7 +62,7 @@ import {
   applyPromoToFreebiesConfig,
   createPromoPackageCounts,
   createDefaultFreebiesConfig,
-  formatFreebiesSummary,
+  formatPromoOrderFreebiesSummary,
   getBellySignature,
   getPromoSlotsUsed,
   getPigsWithFreebies,
@@ -240,12 +240,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
   };
 
   const pickCapacityBatch = (batch: KitchenBatch) => {
-    const targetTime = `${capacityDate}T${batch.anchorTime}`;
-    const departure = calculateRiderDepartureTime(new Date(targetTime), parseFloat(distanceKm) || 0, fulfillment);
-    applyCapacitySlot({
-      date: capacityDate, targetTime, label: batch.label, batchCode: batch.batchCode,
-      riderDepartureTime: `${formatLocalYMD(departure)}T${formatLocalHM(departure)}:00`,
-    });
+    applyCapacitySlot(getKitchenBatchSlot(capacity.kitchenDate, batch, capacityTiming, fulfillment));
   };
 
   // Auto-compute riderDepartureTime whenever targetDate, targetTime, distanceKm, or fulfillment changes
@@ -632,9 +627,25 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     const currentPromo = availablePromos.find((promo) => promo.code === promoPackageCode);
     if (currentPromo) {
       const signature = `${currentPromo.code}:${wholeLechonCount}`;
-      if (lastAppliedPromoSignature.current !== signature) {
+      const expectedCounts = createPromoPackageCounts(
+        parsePromoItems(currentPromo),
+        wholeLechonCount,
+      );
+      const isOptOut = Number(currentPromo.discountAmount) > 0;
+      if (freebiesConfig.rawInnards && !isOptOut) {
+        expectedCounts.Dinuguan = 0;
+      }
+      const needsSync =
+        lastAppliedPromoSignature.current !== signature ||
+        (!freebiesConfig.promoCustomized &&
+          (!arePromoCountsEqual(freebiesConfig.promoCounts ?? {}, expectedCounts) ||
+            !arePromoCountsEqual(
+              freebiesConfig.counts ?? {},
+              isOptOut ? {} : expectedCounts,
+            )));
+      if (needsSync) {
         lastAppliedPromoSignature.current = signature;
-        if (freebiesConfig.promoCustomized && freebiesConfig.promoCounts) {
+        if (freebiesConfig.promoCustomized && freebiesConfig.promoCounts && !isOptOut) {
           setPromoPackageLabel(`${currentPromo.name} (Customized)`);
         } else {
           setPromoPackageLabel(currentPromo.name);
@@ -1421,11 +1432,16 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
         downpaymentMethod,
         freebiesSummary: isNonLechonMode
           ? null
-          : formatFreebiesSummary(
+          : formatPromoOrderFreebiesSummary(
+              promoPackageCode,
+              promoPackageLabel,
               freebiesConfig,
               wholeLechonCount,
               noFreebiesDiscountPerPig,
-              bellyItems
+              bellyItems,
+              selectedPromo?.includedItemsJson,
+              selectedPromo?.seasonScope,
+              selectedPromo ? Number(selectedPromo.discountAmount) : undefined,
             ),
         freebiesConfigJson:
           !isNonLechonMode && (wholeLechonCount > 0 || bellyItems.length > 0)
@@ -1455,6 +1471,19 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
           categoryName: item.name,
           quantity: item.quantity,
         })),
+        freebiesSummary: isNonLechonMode
+          ? null
+          : formatPromoOrderFreebiesSummary(
+              promoPackageCode,
+              promoPackageLabel,
+              freebiesConfig,
+              wholeLechonCount,
+              noFreebiesDiscountPerPig,
+              bellyItems,
+              selectedPromo?.includedItemsJson,
+              selectedPromo?.seasonScope,
+              selectedPromo ? Number(selectedPromo.discountAmount) : undefined,
+            ),
         subtotal: roastSubtotal > 0 ? roastSubtotal : cartSubtotal,
         deliveryFee: effectiveDeliveryFee,
         grandTotal,

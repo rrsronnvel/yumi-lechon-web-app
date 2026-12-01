@@ -72,7 +72,6 @@ namespace LechonSystem.Api.Services
 
             int tahiDuration = profile?.TahiDurationMinutes ?? 60;
             int salangDuration = profile?.SalangDurationMinutes ?? 180;
-            int packagingDuration = profile?.PackagingDurationMinutes ?? 30;
 
             var target = NormalizeToLocalStoreTime(targetDeliveryTime);
             DateTime anchorTime;
@@ -98,7 +97,7 @@ namespace LechonSystem.Api.Services
 
             anchorTime = NormalizeToLocalStoreTime(anchorTime);
 
-            DateTime packagingStart = anchorTime.AddMinutes(-packagingDuration);
+            DateTime packagingStart = anchorTime.AddMinutes(-KitchenCapacityService.PackagingMinutes);
             DateTime salangStart = packagingStart.AddMinutes(-salangDuration);
             DateTime tahiStart = salangStart.AddMinutes(-tahiDuration);
 
@@ -717,6 +716,71 @@ namespace LechonSystem.Api.Services
                 }
             }
 
+            var sheetOrderIds = result
+                .Select(item => item.OrderId)
+                .Distinct()
+                .ToList();
+
+            if (sheetOrderIds.Count > 0)
+            {
+                var sheetOrders = await _context.Orders
+                    .AsNoTracking()
+                    .Include(o => o.OrderItems)
+                        .ThenInclude(oi => oi.ItemCategory)
+                    .Where(o => sheetOrderIds.Contains(o.Id))
+                    .ToListAsync();
+
+                var promoCodes = sheetOrders
+                    .Where(o => !string.IsNullOrWhiteSpace(o.PromoPackageCode))
+                    .Select(o => o.PromoPackageCode!)
+                    .Distinct()
+                    .ToList();
+
+                var promosByCode = await _context.PromoPackages
+                    .AsNoTracking()
+                    .Where(p => promoCodes.Contains(p.Code) || p.Code == "REGULAR_LESS_2K")
+                    .ToDictionaryAsync(p => p.Code, StringComparer.OrdinalIgnoreCase);
+
+                decimal noFreebiesDiscount = promosByCode.TryGetValue("REGULAR_LESS_2K", out var regLess2k) &&
+                                             regLess2k.DiscountAmount > 0m
+                    ? regLess2k.DiscountAmount
+                    : 2000m;
+
+                var normalizedByOrderId = new Dictionary<int, (string? Summary, string? ConfigJson)>(sheetOrders.Count);
+                foreach (var order in sheetOrders)
+                {
+                    PromoPackage? promo = null;
+                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode))
+                    {
+                        promosByCode.TryGetValue(order.PromoPackageCode, out promo);
+                    }
+
+                    var (wholePigCount, bellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
+                    var (resolvedSummary, resolvedConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
+                        order.FreebiesConfigJson,
+                        order.FreebiesSummary,
+                        order.PromoPackageCode,
+                        order.PromoPackageLabel ?? promo?.Name,
+                        promo,
+                        wholePigCount,
+                        bellyItems,
+                        noFreebiesDiscount);
+
+                    normalizedByOrderId[order.Id] = (
+                        resolvedSummary ?? order.FreebiesSummary,
+                        resolvedConfigJson ?? order.FreebiesConfigJson);
+                }
+
+                foreach (var item in result)
+                {
+                    if (normalizedByOrderId.TryGetValue(item.OrderId, out var normalized))
+                    {
+                        item.FreebiesSummary = normalized.Summary;
+                        item.FreebiesConfigJson = normalized.ConfigJson;
+                    }
+                }
+            }
+
             return new DailySheetsResponseDto
             {
                 TargetDate = targetDate.ToString("yyyy-MM-dd"),
@@ -948,14 +1012,13 @@ namespace LechonSystem.Api.Services
                                 .FirstOrDefaultAsync(p => p.ItemCategoryId == toCatId);
                             int tahiDuration = profile?.TahiDurationMinutes ?? 60;
                             int salangDuration = profile?.SalangDurationMinutes ?? 180;
-                            int packagingDuration = profile?.PackagingDurationMinutes ?? 30;
 
                             var anchorTime = normalizedRequestedDeparture
                                 ?? schedule.OrderItem.Order?.RiderDepartureTime
                                 ?? targetDeliveryTime;
 
                             var normalizedAnchor = AnchorClockToTargetDate(anchorTime, targetDeliveryTime);
-                            schedule.PackagingStartTime = normalizedAnchor.AddMinutes(-packagingDuration);
+                            schedule.PackagingStartTime = normalizedAnchor.AddMinutes(-KitchenCapacityService.PackagingMinutes);
                             schedule.SalangStartTime = schedule.PackagingStartTime.AddMinutes(-salangDuration);
                             schedule.TahiStartTime = schedule.SalangStartTime.AddMinutes(-tahiDuration);
                         }
@@ -1617,7 +1680,7 @@ namespace LechonSystem.Api.Services
                 IsRawInnards = isRawInnards,
                 HasBellyCokeSwap = hasBellyCokeSwap,
                 IsPromoCustomized = isPromoCustomized,
-                FreebiesSummary = order.FreebiesSummary,
+                FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(order, promoPackage),
                 PromoPackageCode = order.PromoPackageCode,
                 PromoPackageLabel = AppendCustomSwapBadge(
                     order.PromoPackageLabel ?? promoPackage?.Name,
@@ -1665,10 +1728,16 @@ namespace LechonSystem.Api.Services
 
                     if (root.TryGetProperty("counts", out var countsProp) && countsProp.ValueKind == JsonValueKind.Object)
                     {
-                        foreach (var prop in countsProp.EnumerateObject())
-                        {
-                            if (prop.Value.TryGetInt32(out int val)) counts[prop.Name] = val;
-                        }
+                        counts = FreebiesHelper.ParseNormalizedItemCounts(countsProp);
+                    }
+
+                    if (!promoCustomizationRequested &&
+                        promoPackage == null &&
+                        root.TryGetProperty("promoCounts", out var fallbackPromoProp) &&
+                        TryDeserializeItemMap(fallbackPromoProp, out var parsedFallbackPromoCounts) &&
+                        parsedFallbackPromoCounts.Values.Any(v => v > 0))
+                    {
+                        counts = parsedFallbackPromoCounts;
                     }
 
                     if (root.TryGetProperty("bellyCounts", out var bellyProp) && bellyProp.ValueKind == JsonValueKind.Object)
@@ -1849,7 +1918,11 @@ namespace LechonSystem.Api.Services
             {
                 if (property.Value.TryGetInt32(out var quantity))
                 {
-                    items[property.Name] = Math.Max(0, quantity);
+                    var normalized = NormalizeSideItemName(property.Name);
+                    if (!string.IsNullOrWhiteSpace(normalized))
+                    {
+                        items[normalized] = items.GetValueOrDefault(normalized) + Math.Max(0, quantity);
+                    }
                 }
             }
 
@@ -1893,6 +1966,9 @@ namespace LechonSystem.Api.Services
         {
             if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
             var trimmed = raw.Trim();
+            var canonicalKitchen = FreebiesHelper.NormalizeKitchenItemName(trimmed);
+            if (!string.IsNullOrEmpty(canonicalKitchen))
+                return canonicalKitchen;
             if (trimmed.Contains("Sarsa", StringComparison.OrdinalIgnoreCase) || trimmed.Contains("Liver Sauce", StringComparison.OrdinalIgnoreCase))
                 return "Sarsa";
             if (trimmed.Contains("Coke", StringComparison.OrdinalIgnoreCase))
@@ -1928,7 +2004,14 @@ namespace LechonSystem.Api.Services
                 var parsed = JsonSerializer.Deserialize<Dictionary<string, int>>(itemsJson);
                 if (parsed != null)
                 {
-                    foreach (var kvp in parsed) dict[kvp.Key] = kvp.Value;
+                    foreach (var kvp in parsed)
+                    {
+                        var normalized = NormalizeSideItemName(kvp.Key);
+                        if (!string.IsNullOrWhiteSpace(normalized))
+                        {
+                            dict[normalized] = dict.GetValueOrDefault(normalized) + Math.Max(0, kvp.Value);
+                        }
+                    }
                 }
             }
             catch

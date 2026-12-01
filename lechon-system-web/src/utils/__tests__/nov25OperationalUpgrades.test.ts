@@ -39,6 +39,9 @@ describe("November 25 operational upgrades", () => {
       incomingPits: 0, projectedPits: 13, maxPits: 14, remainingAfter: 1,
       status: "LastSlot", canFitWithOwnerSqueeze: false, squeezedProjectedPits: 13,
       requiresOwnerOverride: false, suggestedNextSlot: null,
+      piggybackedBellies: 0, overflowBellies: 0, violatesEarliestSalang: false,
+      computedSalangTime: null, earliestAllowedSalangTime: null,
+      suggestedEarliestDeliveryOrDepartureTime: null, crossBatchCollisions: [],
     };
     const full: CapacityEvaluation = { ...lastSlot, incomingPits: 1, projectedPits: 14, remainingAfter: 0, status: "Full" };
     const squeeze: CapacityEvaluation = { ...full, projectedPits: 15, status: "Overbooked", requiresOwnerOverride: true, canFitWithOwnerSqueeze: true, squeezedProjectedPits: 14 };

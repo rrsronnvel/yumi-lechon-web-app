@@ -48,10 +48,12 @@ namespace LechonSystem.Api.Services
         public async Task<IEnumerable<Order>> GetUnassignedDeliveryOrdersAsync()
         {
             return await _context.Orders
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(o => o.OrderItems)
                     .ThenInclude(i => i.OrderItemSchedules)
                 .Where(o => !o.IsDraft && o.RoutingStatus == DeliveryStatus.Unassigned
-                         && !o.IsDraft && !o.IsCancelled
+                         && !o.IsCancelled
                          && o.TargetDeliveryTime != null && o.TargetDeliveryTime.Value.Date == PhilippineTime.Tomorrow)
                 .OrderBy(o => o.TargetDeliveryTime)
                 .ToListAsync();
@@ -90,6 +92,7 @@ namespace LechonSystem.Api.Services
             }
 
             var cleanRiderName = string.IsNullOrWhiteSpace(riderName) ? "" : riderName.Trim();
+            RiderRegistrationHelper.ValidateRiderNameOrThrow(cleanRiderName);
             if (ordersToAssign.Any(order => order.SupportRiderName is not null &&
                 (SplitRiderService.NormalizeName(cleanRiderName) is null ||
                  SplitRiderService.SameName(order.SupportRiderName, cleanRiderName) ||
@@ -189,7 +192,7 @@ namespace LechonSystem.Api.Services
             var today = PhilippineTime.Today;
 
             return await _context.Orders
-                .Include(o => o.DeliveryTrip)
+                .AsNoTracking()
                 .Where(o => o.Fulfillment == FulfillmentType.Delivery
                          && !o.IsCancelled
                          && !o.IsDraft
@@ -221,18 +224,18 @@ namespace LechonSystem.Api.Services
         // Tab 1: Freelance Rider Settlements (Remains visible while SettlementCustodyStatus != "Settled")
         public async Task<IEnumerable<PendingSettlementDropDto>> GetPendingSettlementDropsAsync()
         {
-            var today = PhilippineTime.Today;
+            var tomorrow = PhilippineTime.Today.AddDays(1);
             return await _context.Orders
                 .AsNoTracking()
-                .Include(o => o.DeliveryTrip)
                 .Where(o => o.Fulfillment == FulfillmentType.Delivery
                          && !o.IsDraft && !o.IsCancelled
                          && o.SettlementCustodyStatus != "Settled"
-                         && o.TargetDeliveryTime.HasValue && o.TargetDeliveryTime.Value.Date <= today
+                         && o.TargetDeliveryTime.HasValue && o.TargetDeliveryTime.Value < tomorrow
                          && (((o.GrandTotal > 0
                                   ? o.GrandTotal
                                   : (o.Price + o.DeliveryFee - o.Discount)) - o.Downpayment) > 0
                              || o.SettlementCustodyStatus == "InStaffDrawer"
+                             || o.SettlementCustodyStatus == "PendingOwnerVerification"
                              || o.SettlementCustodyStatus == "AwaitingOwnerDigitalVerification"
                              || (o.DigitalTransferAmount ?? 0m) > 0m))
                 .OrderBy(o => o.TargetDeliveryTime)
@@ -262,20 +265,19 @@ namespace LechonSystem.Api.Services
                         ? o.GrandTotal
                         : (o.Price + o.DeliveryFee - o.Discount)) - o.Downpayment,
                     RiderDeliveryFee = o.DeliveryFee,
+                    ExpectedNetRemittance = o.RemittanceVariance != 0m && o.RiderRemittedAmount.HasValue
+                        ? o.RiderRemittedAmount.Value - o.RemittanceVariance
+                        : Math.Max(0m, (o.GrandTotal > 0m ? o.GrandTotal - o.DeliveryFee : o.Price - o.Discount) - o.Downpayment),
                     CustodyStatus = string.IsNullOrEmpty(o.SettlementCustodyStatus) ? "Uncollected" : o.SettlementCustodyStatus,
                     NetRemittance = (string.IsNullOrEmpty(o.SettlementCustodyStatus) || o.SettlementCustodyStatus == "Uncollected")
-                        ? Math.Max(0m, ((o.GrandTotal > 0
-                            ? o.GrandTotal
-                            : (o.Price + o.DeliveryFee - o.Discount)) - o.Downpayment) - o.DeliveryFee)
-                        : (o.DigitalTransferAmount ?? 0m) > 0m
-                            ? Math.Max(0m, (o.HeldByStaffAmount ?? 0m) + (o.DigitalTransferAmount ?? 0m))
-                            : (o.HeldByStaffAmount.HasValue && o.HeldByStaffAmount.Value > 0m)
-                                ? o.HeldByStaffAmount.Value
-                                : (o.RiderRemittedAmount.HasValue && o.RiderRemittedAmount.Value > 0m)
-                                    ? o.RiderRemittedAmount.Value
-                                    : Math.Max(0m, ((o.GrandTotal > 0
-                                        ? o.GrandTotal
-                                        : (o.Price + o.DeliveryFee - o.Discount)) - o.Downpayment) - o.DeliveryFee),
+                        ? Math.Max(0m, (o.GrandTotal > 0m ? o.GrandTotal - o.DeliveryFee : o.Price - o.Discount) - o.Downpayment)
+                        : o.HeldByStaffAmount ?? o.RiderRemittedAmount
+                            ?? Math.Max(0m, (o.GrandTotal > 0m ? o.GrandTotal - o.DeliveryFee : o.Price - o.Discount) - o.Downpayment),
+                    RemittanceVariance = o.RemittanceVariance,
+                    RemittanceVarianceNote = o.RemittanceVarianceNote,
+                    RiderShortageCollected = o.RiderShortageCollected,
+                    RiderShortageCollectedAt = o.RiderShortageCollectedAt,
+                    RiderShortageCollectedBy = o.RiderShortageCollectedBy,
                     RiderSignedBy = o.RiderSignedBy,
                     HeldByStaffName = o.StaffValidatedBy,
                     HeldPaymentMethod = o.HeldByStaffMethod,
@@ -410,10 +412,32 @@ namespace LechonSystem.Api.Services
 
         public async Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync()
         {
-            var advanceLogs = await ActiveAdvancePayments()
+            var activeAdvancePayments = ActiveAdvancePayments();
+            var advanceLogs = await activeAdvancePayments
                 .AsNoTracking()
-                .Include(p => p.Order)
                 .Where(p => p.Order != null && !p.Order.IsCancelled)
+                .Select(p => new
+                {
+                    p.Id,
+                    p.OrderId,
+                    p.Amount,
+                    p.PaymentMethod,
+                    p.CreatedAt,
+                    p.GatewayReferenceId,
+                    p.RecordedBy,
+                    p.IsRemittedToOwner,
+                    p.RemittedAt,
+                    p.RemittedBy,
+                    OrderReference = p.Order!.OrderReference,
+                    CustomerName = p.Order.CustomerName,
+                    ContactNumber = p.Order.ContactNumber,
+                    Source = p.Order.Source,
+                    TargetDeliveryTime = p.Order.TargetDeliveryTime,
+                    IsTimeTbd = p.Order.IsTimeTbd,
+                    IsDraft = p.Order.IsDraft,
+                    OrderCreatedAt = p.Order.CreatedAt,
+                    OrderCreatedBy = p.Order.CreatedBy
+                })
                 .ToListAsync();
 
             var logsByOrder = advanceLogs
@@ -424,36 +448,33 @@ namespace LechonSystem.Api.Services
                 );
 
             var items = new List<DownpaymentTrackerItemDto>();
-            var processedOrderIds = new HashSet<int>();
 
             foreach (var kvp in logsByOrder)
             {
                 var orderLogs = kvp.Value;
                 var totalInstallments = orderLogs.Count;
-                processedOrderIds.Add(kvp.Key);
 
                 for (int i = 0; i < totalInstallments; i++)
                 {
                     var log = orderLogs[i];
-                    var order = log.Order!;
 
                     items.Add(new DownpaymentTrackerItemDto
                     {
                         PaymentLogId = log.Id,
-                        OrderId = order.Id,
-                        OrderReference = order.OrderReference,
-                        CustomerName = order.CustomerName,
-                        PhoneNumber = order.ContactNumber ?? string.Empty,
-                        BookingSource = order.Source ?? string.Empty,
+                        OrderId = log.OrderId,
+                        OrderReference = log.OrderReference,
+                        CustomerName = log.CustomerName,
+                        PhoneNumber = log.ContactNumber ?? string.Empty,
+                        BookingSource = log.Source ?? string.Empty,
                         DownpaymentAmount = log.Amount,
                         DownpaymentMethod = PaymentChannels.Normalize(log.PaymentMethod, "Cash"),
-                        TargetDeliveryTime = order.TargetDeliveryTime,
-                        IsDateTbd = order.IsTimeTbd || !order.TargetDeliveryTime.HasValue,
-                        IsDraft = order.IsDraft,
-                        CreatedAt = order.CreatedAt,
+                        TargetDeliveryTime = log.TargetDeliveryTime,
+                        IsDateTbd = log.IsTimeTbd || !log.TargetDeliveryTime.HasValue,
+                        IsDraft = log.IsDraft,
+                        CreatedAt = log.OrderCreatedAt,
                         PaidAt = log.CreatedAt,
                         ReferenceNumber = log.GatewayReferenceId,
-                        EncodedBy = log.RecordedBy ?? order.CreatedBy,
+                        EncodedBy = log.RecordedBy ?? log.OrderCreatedBy,
                         InstallmentIndex = i + 1,
                         InstallmentCount = totalInstallments,
                         IsDpRemittedToOwner = log.IsRemittedToOwner,
@@ -469,7 +490,24 @@ namespace LechonSystem.Api.Services
                 .Where(o => !o.IsDraft
                          && !o.IsCancelled
                          && o.Downpayment > 0m
-                         && !processedOrderIds.Contains(o.Id))
+                         && !activeAdvancePayments.Any(p => p.OrderId == o.Id))
+                .Select(o => new
+                {
+                    o.Id,
+                    o.OrderReference,
+                    o.CustomerName,
+                    o.ContactNumber,
+                    o.Source,
+                    o.Downpayment,
+                    o.DownpaymentMethod,
+                    o.TargetDeliveryTime,
+                    o.IsTimeTbd,
+                    o.CreatedAt,
+                    o.CreatedBy,
+                    o.IsDpRemittedToOwner,
+                    o.DpRemittedAt,
+                    o.DpRemittedBy
+                })
                 .ToListAsync();
 
             foreach (var order in legacyOrders)
@@ -674,9 +712,27 @@ namespace LechonSystem.Api.Services
         // TWO-HOP QR CUSTODY CHAIN METHODS
         // ==========================================
 
+        private static bool IsInStaffCustody(Order order) => order.SettlementCustodyStatus is
+            "InStaffDrawer" or "PendingOwnerVerification" or "AwaitingOwnerDigitalVerification";
+
+        private static bool CanRecordRiderHandover(Order order) => !order.IsCancelled &&
+            (string.IsNullOrWhiteSpace(order.SettlementCustodyStatus) || order.SettlementCustodyStatus == "Uncollected");
+
+        private static decimal GetExpectedRiderRemittance(Order order) => Math.Max(0m,
+            (order.GrandTotal > 0m ? order.GrandTotal - order.DeliveryFee : order.Price - order.Discount) - order.Downpayment);
+
         // 1. Create QR Session (10-minute validity) or Resume Active
         public async Task<QrSessionStatusDto> CreateQrSessionAsync(CreateQrSessionRequest request)
         {
+            var hopStage = request.HopStage.Trim().ToLowerInvariant() switch
+            {
+                "ridertostaff" => "RiderToStaff",
+                "stafftoowner" => "StaffToOwner",
+                _ => throw new InvalidOperationException("Invalid settlement hop stage.")
+            };
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await SplitRiderSchema.LockOrderAsync(_context, request.OrderId);
             var order = await _context.Orders
                 .Include(o => o.DeliveryTrip)
                 .FirstOrDefaultAsync(o => o.Id == request.OrderId);
@@ -686,13 +742,24 @@ namespace LechonSystem.Api.Services
                 throw new ArgumentException($"Order #{request.OrderId} does not exist.");
             }
 
-            if (string.Equals(request.HopStage, "StaffToOwner", StringComparison.OrdinalIgnoreCase) &&
-                order.HeldByStaffAmount.HasValue)
+            if (hopStage == "RiderToStaff" && order.Fulfillment == FulfillmentType.Delivery)
             {
-                var heldCash = Math.Max(0m, order.HeldByStaffAmount.Value);
+                if (!CanRecordRiderHandover(order))
+                    throw new InvalidOperationException("This order is no longer awaiting rider handover.");
+
+                if (!IsOwnerDigitalPayment(request.PaymentMethod))
+                    request.ExpectedAmount = GetExpectedRiderRemittance(order);
+            }
+            else if (hopStage == "StaffToOwner")
+            {
+                if (order.IsCancelled || !IsInStaffCustody(order))
+                    throw new InvalidOperationException("This order is no longer awaiting Owner handover.");
+
+                var heldCash = Math.Max(0m, order.HeldByStaffAmount ?? order.RiderRemittedAmount ?? 0m);
                 var digitalAmount = Math.Max(0m, order.DigitalTransferAmount ?? 0m);
                 var isFullyDigital = heldCash <= 0m && digitalAmount > 0m;
-                request.ExpectedAmount = isFullyDigital ? digitalAmount : heldCash;
+                request.ExpectedAmount = isFullyDigital ? digitalAmount
+                    : order.HeldByStaffAmount ?? order.RiderRemittedAmount ?? request.ExpectedAmount;
                 request.PaymentMethod = isFullyDigital
                     ? order.DigitalTransferMethod ?? order.HeldByStaffMethod ?? "DirectGCash"
                     : "Cash";
@@ -702,10 +769,8 @@ namespace LechonSystem.Api.Services
             }
 
             var existingSession = await _context.SettlementQrSessions
-                .Include(s => s.Order)
-                    .ThenInclude(o => o.DeliveryTrip)
                 .FirstOrDefaultAsync(s => s.OrderId == request.OrderId
-                                       && s.HopStage == request.HopStage
+                                       && s.HopStage == hopStage
                                        && !s.IsUsed
                                        && s.Status != "Expired"
                                        && s.ExpiresAt > DateTime.UtcNow);
@@ -716,16 +781,14 @@ namespace LechonSystem.Api.Services
                 {
                     existingSession.PaymentMethod = request.PaymentMethod;
                 }
-                if (request.ExpectedAmount > 0)
-                {
-                    existingSession.ExpectedAmount = request.ExpectedAmount;
-                }
+                existingSession.ExpectedAmount = request.ExpectedAmount;
                 if (!string.IsNullOrWhiteSpace(request.ReferenceNumber))
                 {
                     existingSession.ReferenceNumber = request.ReferenceNumber.Trim();
                 }
                 await _context.SaveChangesAsync();
-                return MapToStatusDto(existingSession, existingSession.Order ?? order);
+                await transaction.CommitAsync();
+                return MapToStatusDto(existingSession, order);
             }
 
             // Invalidate any previously unconsumed sessions for this order to ensure fresh single-session flow
@@ -742,7 +805,7 @@ namespace LechonSystem.Api.Services
             {
                 Token = Guid.NewGuid().ToString("N"),
                 OrderId = request.OrderId,
-                HopStage = request.HopStage, // "RiderToStaff" or "StaffToOwner"
+                HopStage = hopStage,
                 PaymentMethod = request.PaymentMethod,
                 ExpectedAmount = request.ExpectedAmount,
                 ReferenceNumber = request.ReferenceNumber,
@@ -759,6 +822,7 @@ namespace LechonSystem.Api.Services
 
             _context.SettlementQrSessions.Add(session);
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return MapToStatusDto(session, order);
         }
@@ -798,7 +862,7 @@ namespace LechonSystem.Api.Services
 
             if (session == null)
             {
-                throw new ArgumentException("QR session not found or invalid.");
+                throw new KeyNotFoundException("QR session not found or invalid.");
             }
 
             if (session.IsUsed)
@@ -822,6 +886,7 @@ namespace LechonSystem.Api.Services
             {
                 throw new ArgumentException("Rider name is required.");
             }
+            RiderRegistrationHelper.ValidateRiderNameOrThrow(request.RiderName);
             SplitRiderService.RequireLeadCollector(session.Order, request.RiderName.Trim());
 
             if (request.RemittedAmount < 0)
@@ -843,6 +908,9 @@ namespace LechonSystem.Api.Services
         // 3b. Safeguard 1 — Discrepancy Rejection
         public async Task<QrSessionStatusDto> RejectRiderSignatureAsync(string token)
         {
+            var orderId = await GetQrOrderIdAsync(token);
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await SplitRiderSchema.LockOrderAsync(_context, orderId);
             var session = await _context.SettlementQrSessions
                 .Include(s => s.Order)
                     .ThenInclude(o => o.DeliveryTrip)
@@ -864,6 +932,7 @@ namespace LechonSystem.Api.Services
             session.RiderSignedAt = null;
 
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             var dto = MapToStatusDto(session, session.Order);
             dto.WasRejected = true;
@@ -883,27 +952,58 @@ namespace LechonSystem.Api.Services
 
             if (session == null)
             {
-                throw new ArgumentException("QR session not found.");
+                throw new KeyNotFoundException("QR session not found.");
             }
 
+            if (session.HopStage != "RiderToStaff")
+            {
+                throw new InvalidOperationException("Staff validation requires a rider-to-staff QR session.");
+            }
             if (session.IsUsed)
             {
-                if (session.Status == "ValidatedByStaff" &&
-                    session.Order.SettlementCustodyStatus is "InStaffDrawer" or "AwaitingOwnerDigitalVerification")
+                if (session.Status == "ValidatedByStaff" && IsInStaffCustody(session.Order))
                     return MapToStatusDto(session, session.Order);
                 throw new InvalidOperationException("This QR session has already been processed.");
             }
 
+            var order = session.Order;
+            if (!CanRecordRiderHandover(order))
+            {
+                throw new InvalidOperationException("This order is no longer awaiting rider handover.");
+            }
             if (DateTime.UtcNow > session.ExpiresAt)
             {
                 session.Status = "Expired";
                 await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
                 throw new InvalidOperationException("This QR session has expired.");
             }
+
+            if (request?.ActualAmountReceived is < 0m)
+            {
+                throw new ArgumentException("Actual amount received cannot be negative.");
+            }
+            if (request?.ManualOverrideAmount is < 0m)
+            {
+                throw new ArgumentException("Override amount cannot be negative.");
+            }
+            RiderRegistrationHelper.ValidateRiderNameOrThrow(request?.ManualOverrideRiderName);
+
+            var grossTotal = order.GrandTotal > 0m
+                ? order.GrandTotal
+                : (order.Price + order.DeliveryFee - order.Discount);
+            var totalCollected = Math.Max(0m, grossTotal - order.Downpayment);
+            var expectedNetRemittance = order.Fulfillment == FulfillmentType.Delivery
+                ? GetExpectedRiderRemittance(order)
+                : totalCollected;
 
             var requestedCash = Math.Max(0m, request?.CashAmount ?? 0m);
             var requestedDigital = Math.Max(0m, request?.DigitalAmount ?? 0m);
             var isSplit = requestedCash > 0m && requestedDigital > 0m;
+            if (string.Equals(session.PaymentMethod, "Split", StringComparison.OrdinalIgnoreCase) && !isSplit)
+            {
+                throw new ArgumentException("Split handover requires positive Cash and Digital amounts.");
+            }
             var isFullOwnerDigital = !isSplit && IsOwnerDigitalPayment(session.PaymentMethod);
 
             // Direct-to-owner digital channels do not require a physical rider QR handshake.
@@ -921,10 +1021,6 @@ namespace LechonSystem.Api.Services
             else if (!string.IsNullOrWhiteSpace(request?.ManualOverrideRiderName))
             {
                 session.RiderSignedBy = request.ManualOverrideRiderName.Trim();
-                await RiderRegistrationHelper.EnsureRiderRegisteredAsync(_context, session.RiderSignedBy);
-                session.RiderRemittedAmount = isSplit
-                    ? session.ExpectedAmount
-                    : request.ManualOverrideAmount ?? session.ExpectedAmount;
                 session.RiderSignedAt = DateTime.UtcNow;
             }
             else if (session.Status != "SignedByRider")
@@ -932,26 +1028,70 @@ namespace LechonSystem.Api.Services
                 throw new InvalidOperationException("Cannot validate: Rider has not yet submitted digital signature.");
             }
 
+            RiderRegistrationHelper.ValidateRiderNameOrThrow(session.RiderSignedBy);
             SplitRiderService.RequireLeadCollector(session.Order, session.RiderSignedBy);
             session.StaffValidatedBy = staffUsername;
             session.StaffValidatedAt = DateTime.UtcNow;
             session.Status = "ValidatedByStaff";
             session.IsUsed = true;
 
-            var order = session.Order;
-            var cashAmount = isSplit
-                ? requestedCash
-                : isFullOwnerDigital
-                    ? 0m
-                    : (session.RiderRemittedAmount ?? session.ExpectedAmount);
-            var digitalAmount = isSplit
-                ? requestedDigital
-                : isFullOwnerDigital
-                    ? (requestedDigital > 0m ? requestedDigital : session.ExpectedAmount)
-                    : 0m;
-            if ((isSplit || isFullOwnerDigital) && cashAmount + digitalAmount != session.ExpectedAmount)
+            decimal cashAmount;
+            decimal digitalAmount;
+            decimal actualTotal;
+            decimal variance;
+
+            if (isFullOwnerDigital)
             {
-                throw new ArgumentException($"Cash and digital amounts must equal the expected remittance of ₱{session.ExpectedAmount:N2}.");
+                cashAmount = 0m;
+                digitalAmount = requestedDigital > 0m ? requestedDigital : session.ExpectedAmount;
+                if (cashAmount + digitalAmount != session.ExpectedAmount)
+                {
+                    throw new ArgumentException($"Cash and digital amounts must equal the expected remittance of ₱{session.ExpectedAmount:N2}.");
+                }
+                actualTotal = 0m;
+                variance = 0m;
+                session.RiderRemittedAmount = 0m;
+            }
+            else if (isSplit)
+            {
+                cashAmount = requestedCash;
+                digitalAmount = requestedDigital;
+                if (request?.ActualAmountReceived.HasValue == true)
+                {
+                    actualTotal = request.ActualAmountReceived.Value;
+                    if (cashAmount + digitalAmount != actualTotal)
+                    {
+                        throw new ArgumentException($"Cash and digital amounts must equal the actual remittance of ₱{actualTotal:N2}.");
+                    }
+                }
+                else
+                {
+                    if (cashAmount + digitalAmount != session.ExpectedAmount)
+                    {
+                        throw new ArgumentException($"Cash and digital amounts must equal the expected remittance of ₱{session.ExpectedAmount:N2}.");
+                    }
+                    actualTotal = cashAmount + digitalAmount;
+                }
+                session.RiderRemittedAmount = actualTotal;
+                variance = actualTotal - expectedNetRemittance;
+            }
+            else
+            {
+                actualTotal = decimal.Round(request?.ActualAmountReceived
+                    ?? request?.ManualOverrideAmount
+                    ?? expectedNetRemittance, 2, MidpointRounding.AwayFromZero);
+                cashAmount = actualTotal;
+                digitalAmount = 0m;
+                session.RiderRemittedAmount = actualTotal;
+                variance = actualTotal - expectedNetRemittance;
+            }
+
+            var cleanVarianceNote = string.IsNullOrWhiteSpace(request?.VarianceNote)
+                ? null
+                : request.VarianceNote.Trim();
+            if (cleanVarianceNote != null && cleanVarianceNote.Length > 300)
+            {
+                cleanVarianceNote = cleanVarianceNote[..300];
             }
 
             order.SettlementCustodyStatus = isFullOwnerDigital
@@ -968,6 +1108,11 @@ namespace LechonSystem.Api.Services
             order.RiderSignedAt = session.RiderSignedAt;
             order.StaffValidatedBy = staffUsername;
             order.StaffValidatedAt = DateTime.UtcNow;
+            order.RemittanceVariance = variance;
+            order.RemittanceVarianceNote = cleanVarianceNote;
+            order.RiderShortageCollected = false;
+            order.RiderShortageCollectedAt = null;
+            order.RiderShortageCollectedBy = null;
 
             if (digitalAmount > 0m)
             {
@@ -994,23 +1139,50 @@ namespace LechonSystem.Api.Services
                 order.DigitalReferenceNote = null;
             }
 
+            var noteSegment = string.IsNullOrWhiteSpace(cleanVarianceNote)
+                ? string.Empty
+                : $" {cleanVarianceNote.TrimEnd('.')}.";
+
+            string auditChanges;
+            if (isFullOwnerDigital)
+            {
+                auditChanges = $"Staff logged ₱{digitalAmount:N2} via {session.PaymentMethod} for Owner account verification. Ref: {order.DigitalReferenceNote}. Physical drawer received ₱0.00.";
+            }
+            else if (variance < 0m)
+            {
+                var methodDisplay = isSplit
+                    ? $"Split (Cash ₱{cashAmount:N2} + {order.DigitalTransferMethod} ₱{digitalAmount:N2})"
+                    : session.PaymentMethod;
+                auditChanges = $"Rider {session.RiderSignedBy} remitted ₱{actualTotal:N2} via {methodDisplay} (Expected ₱{expectedNetRemittance:N2} • Rider Short by ₱{Math.Abs(variance):N2}).{noteSegment} Validated into drawer by {staffUsername}.";
+            }
+            else if (variance > 0m)
+            {
+                var methodDisplay = isSplit
+                    ? $"Split (Cash ₱{cashAmount:N2} + {order.DigitalTransferMethod} ₱{digitalAmount:N2})"
+                    : session.PaymentMethod;
+                auditChanges = $"Rider {session.RiderSignedBy} remitted ₱{actualTotal:N2} via {methodDisplay} (Expected ₱{expectedNetRemittance:N2} • Rider Over by ₱{variance:N2}).{noteSegment} Validated into drawer by {staffUsername}.";
+            }
+            else if (isSplit)
+            {
+                auditChanges = $"Split handover validated: ₱{cashAmount:N2} Cash placed in drawer + ₱{digitalAmount:N2} via {request?.DigitalMethod}. Digital ref: {order.DigitalReferenceNote}. Validated by {staffUsername}.";
+            }
+            else
+            {
+                auditChanges = $"Rider {session.RiderSignedBy} remitted ₱{session.RiderRemittedAmount:N2} via {session.PaymentMethod}. Validated into drawer by {staffUsername}.";
+            }
+
             _context.OrderAuditLogs.Add(new OrderAuditLog
             {
                 OrderId = order.Id,
                 ActionType = isFullOwnerDigital
                     ? "Digital Transfer: Awaiting Owner Verification"
                     : "Custody: In Staff Drawer",
-                Changes = isFullOwnerDigital
-                    ? $"Staff logged ₱{digitalAmount:N2} via {session.PaymentMethod} for Owner account verification. Ref: {order.DigitalReferenceNote}. Physical drawer received ₱0.00."
-                    : isSplit
-                        ? $"Split handover validated: ₱{cashAmount:N2} Cash placed in drawer + ₱{digitalAmount:N2} via {request?.DigitalMethod}. Digital ref: {order.DigitalReferenceNote}. Validated by {staffUsername}."
-                        : $"Rider {session.RiderSignedBy} remitted ₱{session.RiderRemittedAmount:N2} via {session.PaymentMethod}. Validated into drawer by {staffUsername}.",
+                Changes = auditChanges,
                 ChangedBy = staffUsername,
                 Timestamp = DateTime.UtcNow
             });
 
-            if (session.HopStage == "RiderToStaff")
-                _splitRiders.AddSettlementExpense(order, staffUsername, request?.LogSupportRiderExpense);
+            _splitRiders.AddSettlementExpense(order, staffUsername, request?.LogSupportRiderExpense);
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
             await _inventoryService.DeductOrderStockIfCompletedAsync(order.Id, staffUsername);
@@ -1019,7 +1191,7 @@ namespace LechonSystem.Api.Services
 
         private async Task<int> GetQrOrderIdAsync(string token) => await _context.SettlementQrSessions
             .Where(session => session.Token == token).Select(session => (int?)session.OrderId).FirstOrDefaultAsync()
-            ?? throw new ArgumentException("QR session not found.");
+            ?? throw new KeyNotFoundException("QR session not found.");
 
         // 5. Store Counter Collection (Tab 2: Walk-in Store Pickups)
         public async Task<bool> CounterCollectPickupAsync(int orderId, string paymentMethod, string staffUsername, decimal? amount = null, string? referenceNumber = null, decimal? cashAmount = null, decimal? digitalAmount = null, string? digitalMethod = null, string? digitalReferenceNumber = null, bool? logSupportRiderExpense = null)
@@ -1144,7 +1316,7 @@ namespace LechonSystem.Api.Services
 
             if (session == null)
             {
-                throw new ArgumentException("QR session not found.");
+                throw new KeyNotFoundException("QR session not found.");
             }
 
             session.StaffValidatedBy = staffUsername;
@@ -1219,8 +1391,7 @@ namespace LechonSystem.Api.Services
                 throw new KeyNotFoundException($"Order #{orderId} not found.");
             }
 
-            if (order.SettlementCustodyStatus != "InStaffDrawer" &&
-                order.SettlementCustodyStatus != "AwaitingOwnerDigitalVerification")
+            if (!IsInStaffCustody(order))
             {
                 throw new InvalidOperationException($"Cannot revert custody: Order #{orderId} status is '{order.SettlementCustodyStatus}', expected an owner-verification state.");
             }
@@ -1242,6 +1413,11 @@ namespace LechonSystem.Api.Services
             order.RiderSignedBy = null;
             order.RiderRemittedAmount = null;
             order.RiderSignedAt = null;
+            order.RemittanceVariance = 0m;
+            order.RemittanceVarianceNote = null;
+            order.RiderShortageCollected = false;
+            order.RiderShortageCollectedAt = null;
+            order.RiderShortageCollectedBy = null;
 
             // Query any unclosed Hop 2 (HopStage == "StaffToOwner" && !IsUsed) SettlementQrSessions for this orderId and mark them Status = "Expired" and IsUsed = true
             var unclosedHop2Sessions = await _context.SettlementQrSessions
@@ -1308,6 +1484,9 @@ namespace LechonSystem.Api.Services
                 throw new UnauthorizedAccessException("Invalid Owner credentials. Owner approval required.");
             }
 
+            var orderId = await GetQrOrderIdAsync(token);
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await SplitRiderSchema.LockOrderAsync(_context, orderId);
             var session = await _context.SettlementQrSessions
                 .Include(s => s.Order)
                     .ThenInclude(o => o.DeliveryTrip)
@@ -1321,6 +1500,12 @@ namespace LechonSystem.Api.Services
             if (session.IsUsed && session.Status == "ApprovedByOwner")
             {
                 return MapToStatusDto(session, session.Order);
+            }
+
+            var order = session.Order;
+            if (session.HopStage != "StaffToOwner" || session.IsUsed || order.IsCancelled || !IsInStaffCustody(order))
+            {
+                throw new InvalidOperationException("This QR session is no longer awaiting Owner handover.");
             }
 
             // Safeguard 4 — Owner Counted-Amount Enforcement
@@ -1338,6 +1523,7 @@ namespace LechonSystem.Api.Services
             {
                 session.Status = "Expired";
                 await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
                 throw new InvalidOperationException("This QR session has expired.");
             }
 
@@ -1346,7 +1532,6 @@ namespace LechonSystem.Api.Services
             session.OwnerApprovedAt = DateTime.UtcNow;
             session.IsUsed = true;
 
-            var order = session.Order;
             order.SettlementCustodyStatus = "Settled";
             order.OwnerApprovedBy = verifiedOwnerUsername;
             order.OwnerApprovedAt = DateTime.UtcNow;
@@ -1469,7 +1654,7 @@ namespace LechonSystem.Api.Services
                 ActionType = "Custody: Settled by Owner",
                 Changes = hasStructuredDigitalHandover
                     ? $"Owner {verifiedOwnerUsername} verified settlement of ₱{heldCashAmount:N2} physical cash and ₱{pendingDigitalAmount:N2} digital transfer. Credited ₱{amountToSettle:N2} without exceeding the outstanding store balance. Ref: {order.DigitalReferenceNote}. Order marked Settled."
-                    : $"Owner {verifiedOwnerUsername} verified and approved custody settlement of ₱{amountToSettle:N2} via {session.PaymentMethod}. Order marked Settled.",
+                    : $"Owner {verifiedOwnerUsername} received ₱{requestedSettlementAmount:N2} via {session.PaymentMethod}. Credited ₱{amountToSettle:N2}. Order marked Settled.",
                 ChangedBy = verifiedOwnerUsername,
                 Timestamp = DateTime.UtcNow
             });
@@ -1492,6 +1677,7 @@ namespace LechonSystem.Api.Services
             }
 
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
             await _inventoryService.DeductOrderStockIfCompletedAsync(order.Id, verifiedOwnerUsername);
             return MapToStatusDto(session, order);
         }
@@ -1513,6 +1699,10 @@ namespace LechonSystem.Api.Services
             if (string.IsNullOrWhiteSpace(referenceNumber))
             {
                 throw new ArgumentException("Bank Name / Reference Note is required for Direct GCash.");
+            }
+            if (!CanRecordRiderHandover(order))
+            {
+                throw new InvalidOperationException("This order is no longer awaiting rider handover.");
             }
 
             order.SettlementCustodyStatus = "AwaitingOwnerDigitalVerification";
@@ -1545,6 +1735,8 @@ namespace LechonSystem.Api.Services
 
         public async Task<bool> VerifyDigitalSettlementAsync(int orderId, string ownerUsername)
         {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await SplitRiderSchema.LockOrderAsync(_context, orderId);
             var order = await _context.Orders
                 .Include(o => o.DeliveryTrip)
                 .FirstOrDefaultAsync(o => o.Id == orderId);
@@ -1556,8 +1748,7 @@ namespace LechonSystem.Api.Services
             {
                 throw new InvalidOperationException("Digital owner verification is available only for Store Pickup and freelance-rider Delivery orders.");
             }
-            if (order.SettlementCustodyStatus != "AwaitingOwnerDigitalVerification"
-                && order.SettlementCustodyStatus != "InStaffDrawer")
+            if (order.IsCancelled || !IsInStaffCustody(order))
             {
                 throw new InvalidOperationException($"Order #{orderId} is not awaiting Owner settlement verification.");
             }
@@ -1589,7 +1780,8 @@ namespace LechonSystem.Api.Services
             var effectivePaid = Math.Max(order.Downpayment, activeLedgerTotal);
             var outstandingSettlement = Math.Max(0m, settlementTarget - effectivePaid);
             var handoverTotal = heldCashAmount + pendingDigitalAmount;
-            if (handoverTotal < outstandingSettlement)
+            var approvedShortage = order.RemittanceVariance < 0m ? Math.Abs(order.RemittanceVariance) : 0m;
+            if (handoverTotal + approvedShortage < outstandingSettlement)
             {
                 throw new InvalidOperationException(
                     $"Pending custody of ₱{handoverTotal:N2} does not cover the outstanding store balance of ₱{outstandingSettlement:N2}.");
@@ -1680,8 +1872,114 @@ namespace LechonSystem.Api.Services
             });
 
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
             await _inventoryService.DeductOrderStockIfCompletedAsync(order.Id, ownerUsername);
             return true;
+        }
+
+        public async Task<IEnumerable<RiderShortageDto>> GetOpenRiderShortagesAsync()
+        {
+            return await _context.Orders
+                .AsNoTracking()
+                .Where(o => !o.IsCancelled && o.RemittanceVariance < 0m && !o.RiderShortageCollected)
+                .OrderBy(o => o.TargetDeliveryTime)
+                .ThenBy(o => o.Id)
+                .Select(o => new RiderShortageDto
+                {
+                    OrderId = o.Id,
+                    OrderReference = o.OrderReference,
+                    CustomerName = o.CustomerName,
+                    RiderName = !string.IsNullOrWhiteSpace(o.RiderSignedBy)
+                        ? o.RiderSignedBy : o.DeliveryTrip != null ? o.DeliveryTrip.RiderName : "Unassigned",
+                    ExpectedNetRemittance = (o.RiderRemittedAmount ?? o.HeldByStaffAmount ?? 0m) - o.RemittanceVariance,
+                    ActualRemittedAmount = o.RiderRemittedAmount ?? o.HeldByStaffAmount ?? 0m,
+                    ShortageAmount = -o.RemittanceVariance,
+                    RemittanceVariance = o.RemittanceVariance,
+                    RemittanceVarianceNote = o.RemittanceVarianceNote,
+                    TargetDeliveryTime = o.TargetDeliveryTime,
+                    CustodyStatus = string.IsNullOrEmpty(o.SettlementCustodyStatus) ? "Uncollected" : o.SettlementCustodyStatus,
+                    StaffValidatedBy = o.StaffValidatedBy,
+                    StaffValidatedAt = o.StaffValidatedAt
+                })
+                .ToListAsync();
+        }
+
+        public async Task<CollectRiderShortageResultDto> CollectRiderShortageAsync(int orderId, CollectRiderShortageRequest request, string currentUser)
+        {
+            if (request == null || string.IsNullOrWhiteSpace(request.PaymentMethod))
+            {
+                throw new ArgumentException("Payment method is required to collect rider shortage.");
+            }
+
+            var paymentMethod = PaymentChannels.Normalize(request.PaymentMethod.Trim(), request.PaymentMethod.Trim());
+            var cleanNote = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
+            if (cleanNote != null && cleanNote.Length > 300)
+            {
+                cleanNote = cleanNote[..300];
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var order = await _context.Orders
+                .Include(o => o.DeliveryTrip)
+                .FirstOrDefaultAsync(o => o.Id == orderId);
+
+            if (order == null)
+            {
+                throw new KeyNotFoundException($"Order #{orderId} not found.");
+            }
+
+            if (order.IsCancelled)
+            {
+                throw new InvalidOperationException($"Order #{orderId} is cancelled and cannot record shortage collection.");
+            }
+
+            if (order.RemittanceVariance >= 0m)
+            {
+                throw new InvalidOperationException($"Order #{orderId} does not have an open rider shortage.");
+            }
+
+            if (order.RiderShortageCollected)
+            {
+                throw new InvalidOperationException($"Rider shortage for Order #{orderId} has already been collected.");
+            }
+
+            var shortageAmount = Math.Abs(order.RemittanceVariance);
+            var riderName = !string.IsNullOrWhiteSpace(order.RiderSignedBy)
+                ? order.RiderSignedBy : order.DeliveryTrip?.RiderName ?? "Unassigned";
+
+            var collectedAt = DateTime.UtcNow;
+            order.RiderShortageCollected = true;
+            order.RiderShortageCollectedAt = collectedAt;
+            order.RiderShortageCollectedBy = currentUser;
+            order.UpdatedAt = collectedAt;
+
+            var noteSuffix = string.IsNullOrWhiteSpace(cleanNote) ? string.Empty : $" Note: {cleanNote}";
+            _context.OrderAuditLogs.Add(new OrderAuditLog
+            {
+                OrderId = order.Id,
+                ActionType = "Rider Shortage Collected",
+                Changes = $"Collected ₱{shortageAmount:N2} rider shortage from {riderName} via {paymentMethod}.{noteSuffix}",
+                ChangedBy = currentUser,
+                Timestamp = collectedAt
+            });
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return new CollectRiderShortageResultDto
+            {
+                OrderId = order.Id,
+                OrderReference = order.OrderReference,
+                RiderName = riderName,
+                CollectedAmount = shortageAmount,
+                PaymentMethod = paymentMethod,
+                Note = cleanNote,
+                RiderShortageCollected = true,
+                RiderShortageCollectedAt = collectedAt,
+                RiderShortageCollectedBy = currentUser
+            };
         }
 
         private static QrSessionStatusDto MapToStatusDto(SettlementQrSession session, Order order)

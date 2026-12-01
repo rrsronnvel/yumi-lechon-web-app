@@ -16,7 +16,13 @@ export interface PendingSettlementDrop extends SplitMotoAssignment {
   deliveryAddress: string;
   totalCollected: number;
   riderDeliveryFee: number;
+  expectedNetRemittance?: number;
   netRemittance: number;
+  remittanceVariance?: number;
+  remittanceVarianceNote?: string | null;
+  riderShortageCollected?: boolean;
+  riderShortageCollectedAt?: string | null;
+  riderShortageCollectedBy?: string | null;
   custodyStatus?: string; // "Uncollected" | "InStaffDrawer" | "Settled"
   settlementCustodyStatus?: string; // "Uncollected" | "InStaffDrawer" | "Settled"
   riderSignedBy?: string | null;
@@ -40,6 +46,15 @@ export type PaymentMethodType =
   | "ManualGCash"
   | "Maya"
   | "Bank Transfer";
+
+export interface RiderShortage {
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  riderName: string;
+  shortageAmount: number;
+  remittanceVarianceNote?: string | null;
+}
 
 export interface SettlePaymentPayload {
   orderId: number;
@@ -128,19 +143,28 @@ export interface DownpaymentTrackerItem {
   remittedBy?: string | null;
 }
 
+export const getExpectedNetRemittance = (drop: {
+  expectedNetRemittance?: number;
+  totalCollected: number;
+  riderDeliveryFee: number;
+}): number => drop.expectedNetRemittance ?? Math.max(0, drop.totalCollected - drop.riderDeliveryFee);
+
+export const isCashInStaffCustody = (status?: string | null) =>
+  status === "InStaffDrawer" || status === "PendingOwnerVerification";
+
 export const computeEffectiveNetRemittance = (drop: {
+  expectedNetRemittance?: number;
   netRemittance?: number;
   totalCollected: number;
   riderDeliveryFee: number;
+  heldByStaffAmount?: number | null;
   custodyStatus?: string;
   settlementCustodyStatus?: string;
 }): number => {
-  if (typeof drop.netRemittance === "number" && drop.netRemittance > 0) {
-    return drop.netRemittance;
-  }
-  const custody = drop.custodyStatus || drop.settlementCustodyStatus;
+  const custody = drop.settlementCustodyStatus || drop.custodyStatus;
+  if (isCashInStaffCustody(custody)) return drop.heldByStaffAmount ?? drop.netRemittance ?? 0;
   if (custody === "Uncollected" || !custody) {
-    return Math.max(0, Number(drop.totalCollected || 0) - Number(drop.riderDeliveryFee || 0));
+    return getExpectedNetRemittance(drop);
   }
   return drop.netRemittance ?? 0;
 };
@@ -205,6 +229,8 @@ export interface StaffValidatePayload {
   digitalAmount?: number;
   digitalMethod?: string;
   digitalReferenceNumber?: string;
+  actualAmountReceived?: number;
+  varianceNote?: string;
   logSupportRiderExpense?: boolean;
 }
 
@@ -242,6 +268,44 @@ export const usePendingSettlements = () => {
     queryFn: async () => {
       const response = await apiClient.get("/logistics/trips/pending-settlement");
       return response.data;
+    },
+  });
+};
+
+const riderShortagesQueryKey = ["manifest", "rider-shortages"];
+
+export const useOpenRiderShortages = (enabled: boolean) => {
+  const { isAuthenticated } = useAuth();
+  return useQuery({
+    enabled: isAuthenticated && enabled,
+    queryKey: riderShortagesQueryKey,
+    queryFn: async () => {
+      const response = await apiClient.get<RiderShortage[]>("/logistics/rider-shortages");
+      return response.data;
+    },
+  });
+};
+
+export const useCollectRiderShortageMutation = () => {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ orderId, paymentMethod, note }: {
+      orderId: number;
+      paymentMethod: string;
+      note?: string;
+    }) => {
+      await apiClient.post(`/logistics/rider-shortages/${orderId}/collect`, { paymentMethod, note });
+    },
+    onSuccess: async (_, { orderId }) => {
+      queryClient.setQueryData<RiderShortage[]>(riderShortagesQueryKey, (shortages) =>
+        shortages?.filter((shortage) => shortage.orderId !== orderId),
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: riderShortagesQueryKey }),
+        queryClient.invalidateQueries({ queryKey: ["manifest", "pending-settlement"] }),
+        queryClient.invalidateQueries({ queryKey: ["order", orderId] }),
+        queryClient.invalidateQueries({ queryKey: ["orders"] }),
+      ]);
     },
   });
 };
@@ -491,6 +555,8 @@ export const useStaffValidateQrMutation = () => {
           digitalAmount: payload.digitalAmount,
           digitalMethod: payload.digitalMethod,
           digitalReferenceNumber: payload.digitalReferenceNumber,
+          actualAmountReceived: payload.actualAmountReceived,
+          varianceNote: payload.varianceNote,
           logSupportRiderExpense: payload.logSupportRiderExpense,
         }
       );
@@ -506,6 +572,7 @@ export const useStaffValidateQrMutation = () => {
           queryKey: ["manifest", "pending-settlement"],
         }),
         queryClient.invalidateQueries({ queryKey: ["manifest", "pickups"] }),
+        queryClient.invalidateQueries({ queryKey: riderShortagesQueryKey }),
         queryClient.invalidateQueries({ queryKey: ["expenses"] }),
         queryClient.invalidateQueries({ queryKey: ["order", data.orderId] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
@@ -527,13 +594,15 @@ export const useRevertCustodyMutation = () => {
       );
       return response.data;
     },
-    onSuccess: () => {
+    onSuccess: (_, orderId) => {
       return Promise.all([
         queryClient.invalidateQueries({
           queryKey: ["manifest", "pending-settlement"],
         }),
         queryClient.invalidateQueries({ queryKey: ["manifest", "pickups"] }),
         queryClient.invalidateQueries({ queryKey: ["manifest", "lalamove"] }),
+        queryClient.invalidateQueries({ queryKey: riderShortagesQueryKey }),
+        queryClient.invalidateQueries({ queryKey: ["order", orderId] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
         queryClient.invalidateQueries({ queryKey: ["orders"] }),
       ]);
@@ -596,6 +665,8 @@ export const useOwnerApproveQrMutation = () => {
         }),
         queryClient.invalidateQueries({ queryKey: ["manifest", "pickups"] }),
         queryClient.invalidateQueries({ queryKey: ["manifest", "lalamove"] }),
+        queryClient.invalidateQueries({ queryKey: riderShortagesQueryKey }),
+        queryClient.invalidateQueries({ queryKey: ["order", data.orderId] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
         queryClient.invalidateQueries({ queryKey: ["orders"] }),
       ]);
@@ -683,12 +754,12 @@ export function computeCustodyMetrics(
 
   for (const r of riderDrops) {
     const status = r.settlementCustodyStatus || r.custodyStatus || "Uncollected";
-    const amount = Number(r.netRemittance || 0);
+    const amount = computeEffectiveNetRemittance(r);
     const physicalAmount = Number(r.heldByStaffAmount ?? 0);
     const digitalAmount = getPendingDigitalAmount(r);
     const hasPendingDigital = status !== "Settled" && digitalAmount > 0;
 
-    if (status === "InStaffDrawer") {
+    if (isCashInStaffCustody(status)) {
       if (physicalAmount > 0) {
         inDrawerTotal += physicalAmount;
         inDrawerCount += 1;

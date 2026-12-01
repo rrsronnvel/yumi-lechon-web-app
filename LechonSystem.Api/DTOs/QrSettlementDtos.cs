@@ -52,6 +52,8 @@ public class StaffValidateRequest
     public decimal? DigitalAmount { get; set; }
     public string? DigitalMethod { get; set; }
     public string? DigitalReferenceNumber { get; set; }
+    public decimal? ActualAmountReceived { get; set; }
+    public string? VarianceNote { get; set; }
 }
 
 public class OwnerApproveRequest

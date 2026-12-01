@@ -162,6 +162,7 @@ namespace LechonSystem.Api.Controllers
             return Ok(new { Message = "Order permanently voided and inventory released back to ledger." });
         }
 
+        [HttpGet]
         [HttpGet("directory")]
         public async Task<IActionResult> GetOrderDirectory(
             [FromQuery] string? searchTerm,

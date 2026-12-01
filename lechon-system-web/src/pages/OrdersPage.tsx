@@ -39,6 +39,7 @@ import { useOrderDetails } from "@/hooks/useOrderDetails";
 import { useVoidPaymentMutation } from "@/hooks/useVoidPayment";
 import { useLogPayment } from "@/hooks/useLogPayment";
 import { useOrderAuditLogs } from "@/hooks/useOrderAuditLogs";
+import { isCashInStaffCustody } from "@/hooks/useManifest";
 import { useUpdateCustomerNotesMutation } from "@/hooks/useCustomers";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
@@ -47,7 +48,8 @@ import apiClient from "@/services/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { useConfirmOwnerOrderMutation } from "@/hooks/useDashboard";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
-import { backupRiderLabel } from "@/utils/splitMoto";
+import { RiderRemittanceDetails } from "@/components/manifest/RiderRemittanceDetails";
+import { backupRiderLabel, peso } from "@/utils/splitMoto";
 import {
   generateBookingConfirmation,
   TemplateOrderData,
@@ -55,10 +57,13 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useDeliveryPricing } from "@/hooks/useCms";
+import { usePromos } from "@/hooks/usePromos";
+import { getHeavyweightSize } from "@/utils/heavyweightSizes";
 import {
-  formatFreebiesSummary,
-  parseFreebiesConfig,
-  sanitizeFreebiesSummary,
+  type BellyFreebieSource,
+  formatPromoBadge,
+  parsePromoCustomization,
+  resolveOrderFreebiesSummary,
 } from "@/utils/freebiesHelper";
 import {
   AlertDialog,
@@ -77,6 +82,15 @@ const PRESET_CANCEL_REASONS = [
   "Duplicate Entry",
 ];
 
+const ORDERS_PER_PAGE = 30;
+
+const philippineDateFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Manila",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 const formatLocalDate = (date: Date) => {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
@@ -88,12 +102,7 @@ const formatPhilippineDateKey = (value: Date | string): string => {
   }
   const parsed = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(parsed.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "Asia/Manila",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(parsed);
+  const parts = philippineDateFormatter.formatToParts(parsed);
   const part = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((entry) => entry.type === type)?.value || "";
   return `${part("year")}-${part("month")}-${part("day")}`;
@@ -135,6 +144,7 @@ export default function OrdersPage() {
   const [balanceSubFilter, setBalanceSubFilter] = useState<'due-today' | 'drawer' | 'future' | 'all'>('due-today');
   const [rawSearch, setRawSearch] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
+  const [heavyweightOnly, setHeavyweightOnly] = useState(false);
   const debouncedSearch = useDebounce(rawSearch, 300);
 
   const { data: orders, isLoading } = useOrdersDirectory(
@@ -145,6 +155,9 @@ export default function OrdersPage() {
 
   const { data: draftOrders } = useOrdersDirectory("", "drafts");
   const draftsCount = draftOrders?.length ?? 0;
+  const filteredOrders = useMemo(() => heavyweightOnly
+    ? orders?.filter((order) => order.items?.some((item) => getHeavyweightSize(item.fulfilledCategoryName || item.categoryName)))
+    : orders, [orders, heavyweightOnly]);
 
   // Reset sub-filter when leaving balance-due tab
   useEffect(() => {
@@ -155,13 +168,13 @@ export default function OrdersPage() {
 
   // Dynamic calculation for Balance Due custody counts
   const unpaidOrders = useMemo(() => {
-    return (orders || []).filter(
+    return (filteredOrders || []).filter(
       (o) =>
         (Number(o.balanceDue || 0) > 0 ||
-          o.settlementCustodyStatus === "InStaffDrawer") &&
+          isCashInStaffCustody(o.settlementCustodyStatus)) &&
         !o.isCancelled,
     );
-  }, [orders]);
+  }, [filteredOrders]);
 
   const custodyCounts = useMemo(() => {
     const todayDatePh = philippineDateFromNow();
@@ -171,7 +184,7 @@ export default function OrdersPage() {
 
     unpaidOrders.forEach((o) => {
       const isDrawer =
-        o.settlementCustodyStatus === "InStaffDrawer" && !o.isRemittedToOwner;
+        isCashInStaffCustody(o.settlementCustodyStatus) && !o.isRemittedToOwner;
       if (isDrawer) {
         drawer++;
         return;
@@ -197,24 +210,24 @@ export default function OrdersPage() {
   }, [unpaidOrders]);
 
   const displayedOrders = useMemo(() => {
-    if (!orders) return [];
+    if (!filteredOrders) return [];
     if (filterTab === "upcoming") {
       const todayDatePh = philippineDateFromNow();
-      return orders.filter(
+      return filteredOrders.filter(
         (order) =>
           !order.isCancelled &&
           hasValidTargetDate(order) &&
           formatPhilippineDateKey(order.targetDeliveryTime!) >= todayDatePh,
       );
     }
-    if (filterTab !== "balance-due") return orders;
+    if (filterTab !== "balance-due") return filteredOrders;
 
     if (balanceSubFilter === "all") return unpaidOrders;
 
     const todayDatePh = philippineDateFromNow();
     return unpaidOrders.filter((o) => {
       const isDrawer =
-        o.settlementCustodyStatus === "InStaffDrawer" && !o.isRemittedToOwner;
+        isCashInStaffCustody(o.settlementCustodyStatus) && !o.isRemittedToOwner;
       if (balanceSubFilter === "drawer") {
         return isDrawer;
       }
@@ -229,7 +242,15 @@ export default function OrdersPage() {
       }
       return true;
     });
-  }, [orders, filterTab, balanceSubFilter, unpaidOrders]);
+  }, [filteredOrders, filterTab, balanceSubFilter, unpaidOrders]);
+
+  const filterKey = JSON.stringify([rawSearch, filterTab, heavyweightOnly, selectedDate, balanceSubFilter]);
+  const [pagination, setPagination] = useState({ filterKey, limit: ORDERS_PER_PAGE });
+  if (pagination.filterKey !== filterKey) {
+    setPagination({ filterKey, limit: ORDERS_PER_PAGE });
+  }
+  const visibleLimit = pagination.filterKey === filterKey ? pagination.limit : ORDERS_PER_PAGE;
+  const visibleOrders = useMemo(() => displayedOrders.slice(0, visibleLimit), [displayedOrders, visibleLimit]);
 
   const paymentChannelTotals = useMemo(() => {
     const totals: Record<string, number> = {
@@ -271,11 +292,22 @@ export default function OrdersPage() {
     selectedOrder?.id || null
   );
   const orderDetails = data as any;
+  const detailCustodyStatus = orderDetails?.settlementCustodyStatus || selectedOrder?.settlementCustodyStatus || "Uncollected";
+  const detailHasCashCustody = isCashInStaffCustody(detailCustodyStatus);
+  const { data: promos } = usePromos(Boolean(orderDetails?.promoPackageCode));
   const backupLabel = orderDetails ? backupRiderLabel(orderDetails, "settlement") : null;
+  const promoPackage = promos?.find((promo) => promo.code === orderDetails?.promoPackageCode);
+  const promoCustomization = useMemo(
+    () => parsePromoCustomization(orderDetails?.freebiesConfigJson),
+    [orderDetails?.freebiesConfigJson],
+  );
+  const promoBadge = formatPromoBadge(
+    orderDetails?.promoPackageCode,
+    orderDetails?.promoPackageLabel,
+    promoCustomization.customized,
+  );
   const displayedFreebiesSummary = useMemo(() => {
-    if (!orderDetails?.freebiesConfigJson) {
-      return sanitizeFreebiesSummary(orderDetails?.freebiesSummary);
-    }
+    if (!orderDetails) return null;
 
     const wholePigCount = (orderDetails.orderItems || []).reduce(
       (total: number, item: any) =>
@@ -284,16 +316,32 @@ export default function OrdersPage() {
           : total,
       0,
     );
-    if (wholePigCount <= 0) return sanitizeFreebiesSummary(orderDetails.freebiesSummary);
+    const groupedBelly = new Map<number, number>();
+    (orderDetails.orderItems || []).forEach((item: any) => {
+      const catName = String(item.itemCategory?.name || "");
+      const minW = Number(item.itemCategory?.minimumWeightKg || 0);
+      if (!/belly/i.test(catName) && !(minW >= 2 && minW <= 5)) return;
+      const nameWeight = Number(catName.match(/([2-5])\s*kg/i)?.[1]);
+      const kg = nameWeight || Math.round(minW);
+      if (kg < 2 || kg > 5) return;
+      groupedBelly.set(kg, (groupedBelly.get(kg) || 0) + (Number(item.quantity) || 0));
+    });
+    const bellyItems: BellyFreebieSource[] = Array.from(groupedBelly, ([kg, quantity]) => ({
+      kg,
+      quantity,
+    }));
 
-    return sanitizeFreebiesSummary(
-      formatFreebiesSummary(
-        parseFreebiesConfig(orderDetails.freebiesConfigJson, wholePigCount),
-        wholePigCount,
-        deliveryPricing?.noFreebiesDiscountPerPig ?? 2000,
-      ) || orderDetails.freebiesSummary,
-    );
-  }, [orderDetails, deliveryPricing?.noFreebiesDiscountPerPig]);
+    return resolveOrderFreebiesSummary({
+      freebiesSummary: orderDetails.freebiesSummary,
+      freebiesConfigJson: orderDetails.freebiesConfigJson,
+      promoPackageCode: orderDetails.promoPackageCode,
+      promoPackageLabel: orderDetails.promoPackageLabel,
+      promoPackage,
+      wholePigCount,
+      bellyItems,
+      noFreebiesDiscountPerPig: deliveryPricing?.noFreebiesDiscountPerPig ?? 2000,
+    });
+  }, [orderDetails, promoPackage, deliveryPricing?.noFreebiesDiscountPerPig]);
 
   const cancelOrderMutation = useMutation({
     mutationFn: async ({
@@ -345,6 +393,7 @@ export default function OrdersPage() {
         categoryName: item.itemCategory?.name || "Lechon Size",
         quantity: item.quantity || 1,
       })),
+      freebiesSummary: displayedFreebiesSummary || null,
       subtotal: Number(orderDetails.price || 0),
       deliveryFee: Number(orderDetails.deliveryFee || 0),
       grandTotal: Number(orderDetails.grandTotal || 0),
@@ -387,6 +436,7 @@ export default function OrdersPage() {
     if (!Number.isFinite(openOrderId) || openOrderId <= 0) return;
 
     if (filterTab !== "all") setFilterTab("all");
+    setHeavyweightOnly(false);
     if (rawSearch !== String(openOrderId)) setRawSearch(String(openOrderId));
 
     const requestedOrder = orders?.find((order) => order.id === openOrderId);
@@ -412,19 +462,30 @@ export default function OrdersPage() {
     let addOnsCount = 0;
 
     items.forEach((item, idx) => {
+      const heavyweight = getHeavyweightSize(item.fulfilledCategoryName || item.categoryName);
       const isBelly =
         item.categoryName.toLowerCase().includes("belly") ||
         (item.minimumWeightKg >= 2 && item.minimumWeightKg <= 5);
       const isWholeLechon =
         !isBelly && (item.isRoastItem || item.minimumWeightKg >= 13);
 
-      if (isWholeLechon) {
+      if (isWholeLechon || heavyweight) {
         const isUpgraded =
           Boolean(item.fulfilledCategoryName) &&
           item.fulfilledCategoryName?.trim().toLowerCase() !==
             item.categoryName.trim().toLowerCase();
 
-        if (isUpgraded) {
+        if (heavyweight) {
+          wholeLechons.push(
+            <span
+              key={`wl-${idx}`}
+              className={cn("inline-flex max-w-full rounded-full border px-1.5 py-0.5 text-xs font-bold", heavyweight.color)}
+              title={isUpgraded ? `Upgraded from ${item.categoryName} to ${item.fulfilledCategoryName}` : undefined}
+            >
+              {item.quantity}x {isUpgraded ? `${item.categoryName} → ${heavyweight.name} (Upgrade)` : heavyweight.name}
+            </span>
+          );
+        } else if (isUpgraded) {
           wholeLechons.push(
             <span
               key={`wl-${idx}`}
@@ -616,7 +677,7 @@ export default function OrdersPage() {
   };
 
   const renderCustodyBadge = (order: OrderDirectoryDto) => {
-    if (order.settlementCustodyStatus === "InStaffDrawer") {
+    if (isCashInStaffCustody(order.settlementCustodyStatus)) {
       return (
         <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-sans">
           🟡 In Drawer
@@ -670,7 +731,7 @@ export default function OrdersPage() {
       );
     }
 
-    const isInStaffDrawer = order.settlementCustodyStatus === "InStaffDrawer";
+    const isInStaffDrawer = isCashInStaffCustody(order.settlementCustodyStatus);
     const isPaid = Number(order.balanceDue || 0) <= 0;
     return (
       <div className="tabular-nums font-mono text-right space-y-0.5">
@@ -680,7 +741,7 @@ export default function OrdersPage() {
         <div className="text-xs font-medium">
           {isInStaffDrawer ? (
             <div className="text-amber-700 font-semibold text-[11px] leading-tight">
-              <span>🟡 ₱{Number(order.heldByStaffAmount || order.balanceDue || 0).toLocaleString()} In Drawer</span>
+              <span>🟡 {peso(order.heldByStaffAmount ?? order.balanceDue)} In Drawer</span>
               <span className="block text-[10px] text-amber-600 font-normal font-sans">
                 ({order.heldPaymentMethod || "Cash"})
               </span>
@@ -728,7 +789,7 @@ export default function OrdersPage() {
       );
     }
 
-    if (order.settlementCustodyStatus === "InStaffDrawer") {
+    if (isCashInStaffCustody(order.settlementCustodyStatus)) {
       return (
         <Badge
           variant="outline"
@@ -787,10 +848,9 @@ export default function OrdersPage() {
         <CardTitle className="text-sm font-semibold text-stone-900">
           Order Directory Records
         </CardTitle>
-        <div className="text-xs font-mono font-medium text-stone-600 bg-white px-2.5 py-1 rounded-md border border-stone-200 shadow-2xs">
+        <div aria-live="polite" className="text-xs font-mono font-medium text-stone-600 bg-white px-2.5 py-1 rounded-md border border-stone-200 shadow-2xs">
           Showing{" "}
-          <strong className="text-stone-900">{displayedOrders.length}</strong>{" "}
-          orders
+          <strong className="text-stone-900">{visibleOrders.length}</strong> of {displayedOrders.length} orders
         </div>
       </CardHeader>
       <CardContent className="w-full p-0">
@@ -806,13 +866,13 @@ export default function OrdersPage() {
               <p className="mt-1 text-xs text-stone-400">Try adjusting your search terms or active tab filter.</p>
             </div>
           ) : (
-            displayedOrders.map((order: OrderDirectoryDto) => {
+            visibleOrders.map((order) => {
               const daysUntilDelivery = getDaysUntilDelivery(order.targetDeliveryTime);
               const isNoDp =
                 Number(order.downpayment || 0) === 0 &&
                 !order.isTrustedCustomer &&
                 Number(order.balanceDue || 0) > 0 &&
-                !["InStaffDrawer", "Settled"].includes(order.settlementCustodyStatus || "Uncollected");
+                !isCashInStaffCustody(order.settlementCustodyStatus) && order.settlementCustodyStatus !== "Settled";
               const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
               const isTimeAlert = Boolean(
                 order.isTimeTbd ||
@@ -942,7 +1002,7 @@ export default function OrdersPage() {
                 </TableCell>
               </TableRow>
             ) : (
-              displayedOrders.map((order: OrderDirectoryDto) => {
+              visibleOrders.map((order) => {
                 const isTimeAlert = Boolean(
                   order.isTimeTbd ||
                   !order.targetDeliveryTime ||
@@ -954,9 +1014,7 @@ export default function OrdersPage() {
                   Number(order.downpayment || 0) === 0 &&
                   !order.isTrustedCustomer &&
                   Number(order.balanceDue || 0) > 0 &&
-                  !["InStaffDrawer", "Settled"].includes(
-                    order.settlementCustodyStatus || "Uncollected",
-                  );
+                  !isCashInStaffCustody(order.settlementCustodyStatus) && order.settlementCustodyStatus !== "Settled";
 
                 const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
                 const isAdvanceNoDp = isNoDp && daysUntilDelivery > 2;
@@ -1130,6 +1188,20 @@ export default function OrdersPage() {
           </TableBody>
         </Table>
         </div>
+        {visibleOrders.length < displayedOrders.length && (
+          <div className="flex flex-wrap items-center justify-center gap-2 border-t border-stone-200 p-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPagination((current) => ({ ...current, limit: current.limit + ORDERS_PER_PAGE }))}
+            >
+              Show {Math.min(ORDERS_PER_PAGE, displayedOrders.length - visibleOrders.length)} More ({visibleOrders.length} of {displayedOrders.length} shown)
+            </Button>
+            <Button type="button" variant="ghost" onClick={() => setPagination({ filterKey, limit: Infinity })}>
+              Show All
+            </Button>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -1190,6 +1262,18 @@ export default function OrdersPage() {
           )}
         </div>
       </div>
+
+      <button
+        type="button"
+        aria-pressed={heavyweightOnly}
+        onClick={() => setHeavyweightOnly((active) => !active)}
+        className={cn(
+          "w-fit rounded-full border px-3 py-1.5 text-xs font-bold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-800",
+          heavyweightOnly ? "border-rose-900 bg-[#671932] text-white" : "border-rose-200 bg-rose-50 text-rose-950 hover:bg-rose-100",
+        )}
+      >
+        🔥 Jumbo / S. Jumbo
+      </button>
 
       {/* 6-Tab Switch Slicing */}
       <Tabs
@@ -1987,20 +2071,36 @@ export default function OrdersPage() {
                     <h3 className="font-semibold text-lg border-b border-stone-200 pb-2 mb-3 text-stone-900">
                       Order Manifest
                     </h3>
-                    {displayedFreebiesSummary && (
-                      <Badge
-                        variant="outline"
-                        className={`mb-3 h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
-                          displayedFreebiesSummary === "🚫 No Freebies"
-                            ? "bg-rose-100 text-rose-800 border-rose-300"
-                            : displayedFreebiesSummary.includes("Raw Innards") ||
-                                displayedFreebiesSummary.includes(":")
-                              ? "bg-amber-100 text-amber-900 border-amber-300"
-                              : "bg-emerald-100 text-emerald-800 border-emerald-300"
-                        }`}
-                      >
-                        {displayedFreebiesSummary}
-                      </Badge>
+                    {(promoBadge || displayedFreebiesSummary) && (
+                      <div className="mb-3 flex flex-wrap gap-1.5">
+                        {promoBadge && (
+                          <Badge
+                            variant="outline"
+                            className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
+                              orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K"
+                                ? "bg-rose-50 text-rose-800 border-rose-300"
+                                : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                            }`}
+                          >
+                            {promoBadge}
+                          </Badge>
+                        )}
+                        {displayedFreebiesSummary && displayedFreebiesSummary !== promoBadge && (
+                          <Badge
+                            variant="outline"
+                            className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
+                              displayedFreebiesSummary.includes("🚫 No")
+                                ? "bg-rose-100 text-rose-800 border-rose-300"
+                                : displayedFreebiesSummary.includes("Raw Innards") ||
+                                    displayedFreebiesSummary.includes(":")
+                                  ? "bg-amber-100 text-amber-900 border-amber-300"
+                                  : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                            }`}
+                          >
+                            {displayedFreebiesSummary}
+                          </Badge>
+                        )}
+                      </div>
                     )}
                     <div className="space-y-3">
                       {orderDetails.orderItems?.map(
@@ -2157,16 +2257,17 @@ export default function OrdersPage() {
                           </div>
                         );
                       })()}
-                      {orderDetails.settlementCustodyStatus === "InStaffDrawer" && (
+                      {detailHasCashCustody && (
                         <div className="flex justify-between gap-4 font-semibold text-amber-700">
                           <span>
                             Collected by Staff (In Drawer • {orderDetails.heldPaymentMethod || "Cash"}):
                           </span>
                           <span className="shrink-0 font-mono">
-                            - ₱{Number(orderDetails.heldByStaffAmount || orderDetails.balanceDue || 0).toLocaleString()}
+                            - {peso(orderDetails.heldByStaffAmount ?? orderDetails.balanceDue)}
                           </span>
                         </div>
                       )}
+                      <RiderRemittanceDetails order={orderDetails} />
                       {Number(orderDetails.riderFeeSettledAtDoor || 0) > 0 && (
                         <div className="flex justify-between text-amber-700">
                           <span>Rider Fee (Collected by Rider):</span>
@@ -2263,7 +2364,7 @@ export default function OrdersPage() {
                       )}>
                         <span>Customer Balance Due:</span>
                         <span className="font-mono">
-                          {orderDetails.settlementCustodyStatus === "InStaffDrawer"
+                          {detailHasCashCustody
                             ? "₱0 (Awaiting Owner Verification)"
                             : Number(orderDetails.balanceDue || 0) <= 0
                             ? "₱0 (Paid in Full)"
@@ -2272,17 +2373,12 @@ export default function OrdersPage() {
                       </div>
 
                       {/* Physical Cash Custody / Manifest Deep-Link Action */}
-                      {(orderDetails.settlementCustodyStatus === "InStaffDrawer" ||
-                        Number(orderDetails.balanceDue ?? selectedOrder?.balanceDue ?? 0) > 0) &&
-                        ["InStaffDrawer", "Uncollected"].includes(
-                          orderDetails.settlementCustodyStatus ||
-                            selectedOrder?.settlementCustodyStatus ||
-                            "Uncollected",
-                        ) && (
+                      {(detailHasCashCustody ||
+                        (detailCustodyStatus === "Uncollected" && Number(orderDetails.balanceDue ?? selectedOrder?.balanceDue ?? 0) > 0)) && (
                         <div className="mt-3 pt-3 border-t border-stone-200 flex items-center justify-between bg-amber-50/80 p-3 rounded-lg border border-amber-200">
                           <div className="space-y-0.5">
                             <p className="text-xs font-semibold text-amber-900 flex items-center gap-1.5">
-                              {(orderDetails.settlementCustodyStatus || selectedOrder?.settlementCustodyStatus) === "InStaffDrawer" ? (
+                              {detailHasCashCustody ? (
                                 <>
                                   <span>🟡</span>
                                   <span>In Staff Drawer — Awaiting Owner Turnover</span>

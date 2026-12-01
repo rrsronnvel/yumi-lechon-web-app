@@ -70,6 +70,14 @@ public class OrderDetailsDto
     public string? DigitalTransferMethod { get; set; }
     public decimal? DigitalTransferAmount { get; set; }
     public string? DigitalReferenceNote { get; set; }
+    public decimal ExpectedNetRemittance { get; set; }
+    public string? RiderSignedBy { get; set; }
+    public decimal? RiderRemittedAmount { get; set; }
+    public decimal RemittanceVariance { get; set; }
+    public string? RemittanceVarianceNote { get; set; }
+    public bool RiderShortageCollected { get; set; }
+    public DateTime? RiderShortageCollectedAt { get; set; }
+    public string? RiderShortageCollectedBy { get; set; }
     public bool IsOwnerConfirmed { get; set; }
     public DateTime? OwnerConfirmedAt { get; set; }
     public string? OwnerConfirmedBy { get; set; }

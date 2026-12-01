@@ -2,7 +2,7 @@ import type { useKitchenCapacityBooking } from "@/hooks/useKitchenCapacityBookin
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { capacityStatusText, capacityTone, formatCapacityTime, getBatchSlotTimes, toCapacityFormTime } from "@/utils/kitchenCapacity";
+import { capacityStatusText, capacityTone, formatCapacityDuration, formatCapacityTime, getBatchSlotTimes, toCapacityFormTime } from "@/utils/kitchenCapacity";
 import { cn } from "@/lib/utils";
 
 interface KitchenCapacityGuardProps {
@@ -16,6 +16,13 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
   const { day, result, isOwner, isChecking, isError, branch, date } = capacity;
   if (!result && !isChecking && !isError && day?.mode !== "PeakHoliday" &&
       !day?.isHalfDayHoliday && (day?.activeBranches.length ?? 0) < 2) return null;
+  const earlySalang = result?.violatesEarliestSalang && result.computedSalangTime
+    ? formatCapacityTime(result.computedSalangTime, true)
+    : null;
+  const fullCapacity = Boolean(result && result.projectedPits > result.maxPits);
+  const overrideLabel = result?.canFitWithOwnerSqueeze
+    ? `Allow Squeeze (up to ${day?.branch.maxSqueezeBelliesPerPit ?? 4} bellies/pit, ${result.squeezedProjectedPits}/${result.maxPits} pits)`
+    : "Force-Book";
   const chooseSlot = (targetTime: string, riderDepartureTime: string, code?: string | null) => {
     capacity.setBatch(code ? { code, branch, targetTime, riderDepartureTime } : undefined);
     capacity.setApproved(false);
@@ -63,7 +70,7 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
             <span>
               {result.status === "Open" ? (
                 <>✅ {result.projectedPits}/{result.maxPits} pits used ({result.remainingAfter} left)</>
-              ) : result.requiresOwnerOverride ? (
+              ) : fullCapacity ? (
                 <>🚫 Batch/Slot Full ({result.currentPits}/{result.maxPits} pits, {result.projectedPits} projected). {isOwner ? "Choose another time or approve below." : "Pick another time or ask Owner."}</>
               ) : (
                 <>{capacityStatusText[result.status]} ({result.projectedPits}/{result.maxPits} pits)</>
@@ -80,14 +87,37 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
           <p className="font-semibold text-amber-900">Live pit capacity is unavailable. Capacity will be checked when you save.</p>
         ) : null}
       </div>
-      {isOwner && result?.requiresOwnerOverride && (
+      {Boolean(result?.piggybackedBellies) && (
+        <p className="font-medium text-stone-700">{result?.piggybackedBellies} {result?.piggybackedBellies === 1 ? "belly shares" : "bellies share"} pits with ≤M whole lechons.</p>
+      )}
+      {earlySalang && result?.earliestAllowedSalangTime && (
+        <div role="alert" className="space-y-1 rounded-md border border-rose-300 bg-rose-50 px-2.5 py-2 text-rose-950">
+          <p className="font-semibold">
+            ⚠️ Earliest Salang is {earlySalang} (before {formatCapacityTime(result.earliestAllowedSalangTime, true)} kitchen open). Adjust delivery/departure time, offer a faster-cooking size, or ask Owner for a VIP override.
+          </p>
+          {result.suggestedEarliestDeliveryOrDepartureTime && (
+            <p>Suggested {capacity.targetTime === capacity.riderDepartureTime ? "departure" : "delivery"} time · {formatCapacityTime(result.suggestedEarliestDeliveryOrDepartureTime, true)}</p>
+          )}
+        </div>
+      )}
+      {Boolean(result?.crossBatchCollisions?.length) && (
+        <div role="status" className="space-y-1.5 rounded-md border border-amber-400 bg-amber-50 px-2.5 py-2 text-amber-950">
+          <h3 className="font-black">⚠️ Cross-Batch Collision Warning</h3>
+          {result?.crossBatchCollisions.map((collision) => (
+            <div key={collision.collidingBatchCode}>
+              <p>Cross-Batch Pit Overlap · {collision.incomingSizes.join(", ")} starts Salang at {formatCapacityTime(collision.incomingSalangTime, true)}, overlapping {collision.collidingBatchLabel} by {formatCapacityDuration(collision.overlapMinutes)} ({collision.collidingBatchCurrentPits} → {collision.collidingBatchProjectedPits}/{collision.collidingBatchMaxPits} pits).</p>
+              <p className="font-semibold">Sizes that fit without colliding · {collision.recommendedFitSizes.join(", ") || "None at this time"}.</p>
+            </div>
+          ))}
+        </div>
+      )}
+      {isOwner && (result?.requiresOwnerOverride || earlySalang) && (
         <div className="space-y-2">
           <label className="flex items-start gap-2 font-semibold text-stone-900">
             <input type="checkbox" checked={capacity.approved} onChange={(event) => capacity.setApproved(event.target.checked)} />
-            👑 Owner Override: {result.canFitWithOwnerSqueeze
-              ? `Allow Squeeze (up to ${day?.branch.maxSqueezeBelliesPerPit ?? 4} bellies/pit, ${result.squeezedProjectedPits}/${result.maxPits} pits)`
-              : "Force-Book"}
+            {earlySalang ? `👑 Owner VIP Override: Approve Early Salang (${earlySalang})` : `👑 Owner Override: ${overrideLabel}`}
           </label>
+          {earlySalang && fullCapacity && <p className="font-medium text-stone-700">This approval also authorizes {overrideLabel}.</p>}
           {capacity.approved && <Input aria-label="Override note" placeholder="Override note (optional)" maxLength={250} value={capacity.reason} onChange={(event) => capacity.setReason(event.target.value)} />}
         </div>
       )}

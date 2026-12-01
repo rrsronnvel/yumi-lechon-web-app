@@ -19,7 +19,13 @@ public class PendingSettlementDropDto
     public DateTime? RiderDepartureTime { get; set; }
     public decimal TotalCollected { get; set; }
     public decimal RiderDeliveryFee { get; set; }
+    public decimal ExpectedNetRemittance { get; set; }
     public decimal NetRemittance { get; set; }
+    public decimal RemittanceVariance { get; set; }
+    public string? RemittanceVarianceNote { get; set; }
+    public bool RiderShortageCollected { get; set; }
+    public DateTime? RiderShortageCollectedAt { get; set; }
+    public string? RiderShortageCollectedBy { get; set; }
     public string CustodyStatus { get; set; } = "Uncollected";
     public string? RiderSignedBy { get; set; }
     public string? HeldByStaffName { get; set; }

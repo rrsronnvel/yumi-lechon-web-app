@@ -35,7 +35,7 @@ public class OrderDirectoryDto
     public decimal Downpayment { get; set; }
     public string DownpaymentMethod { get; set; } = "None";
     public string? FreebiesSummary { get; set; }
-    public string? FreebiesConfigJson { get; set; }
+    internal string? FreebiesConfigJson { get; set; }
     public string? PromoPackageCode { get; set; }
     public string? PromoPackageLabel { get; set; }
     public decimal BalanceDue { get; set; }
@@ -50,6 +50,9 @@ public class OrderDirectoryDto
     public decimal? HeldByStaffAmount { get; set; }
     public string? HeldPaymentMethod { get; set; }
     public string? RiderName { get; set; }
+    public decimal ExpectedNetRemittance { get; set; }
+    public decimal RemittanceVariance { get; set; }
+    public bool RiderShortageCollected { get; set; }
     public bool IsRemittedToOwner { get; set; }
     public bool IsOwnerConfirmed { get; set; }
     public DateTime? OwnerConfirmedAt { get; set; }

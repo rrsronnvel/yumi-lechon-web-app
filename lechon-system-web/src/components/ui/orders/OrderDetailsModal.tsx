@@ -6,14 +6,19 @@ import { useOrderDetails } from "@/hooks/useOrderDetails";
 import { useOrderAuditLogs } from "@/hooks/useOrderAuditLogs";
 import { useLogPayment } from "@/hooks/useLogPayment";
 import { useVoidPaymentMutation } from "@/hooks/useVoidPayment";
+import { isCashInStaffCustody } from "@/hooks/useManifest";
 import { usePromos } from "@/hooks/usePromos";
+import { RiderRemittanceDetails } from "@/components/manifest/RiderRemittanceDetails";
 import { WalkInBadge } from "@/components/WalkInBadge";
-import { generateBookingConfirmation } from "@/utils/messengerTemplates";
 import {
+  generateBookingConfirmation,
+  TemplateOrderData,
+} from "@/utils/messengerTemplates";
+import {
+  type BellyFreebieSource,
   formatPromoBadge,
-  getOrderPromoItems,
   parsePromoCustomization,
-  sanitizeFreebiesSummary,
+  resolveOrderFreebiesSummary,
 } from "@/utils/freebiesHelper";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import EditOrderForm from "@/components/ui/orders/EditOrderForm";
@@ -120,9 +125,77 @@ export default function OrderDetailsModal({
     ]);
   };
 
+  const promoCustomization = useMemo(
+    () => parsePromoCustomization(orderDetails?.freebiesConfigJson),
+    [orderDetails?.freebiesConfigJson],
+  );
+  const promoBadge = formatPromoBadge(
+    orderDetails?.promoPackageCode,
+    orderDetails?.promoPackageLabel,
+    promoCustomization.customized,
+  );
+  const promoPackage = promos?.find((promo) => promo.code === orderDetails?.promoPackageCode);
+  const wholePigCount = useMemo(
+    () =>
+      (orderDetails?.orderItems || []).reduce((total: number, item: any) => (
+        Number(item.itemCategory?.minimumWeightKg) >= 13 ? total + Number(item.quantity || 0) : total
+      ), 0),
+    [orderDetails?.orderItems],
+  );
+  const bellyItems = useMemo<BellyFreebieSource[]>(() => {
+    const grouped = new Map<number, number>();
+    (orderDetails?.orderItems || []).forEach((item: any) => {
+      const catName = String(item.itemCategory?.name || "");
+      const minW = Number(item.itemCategory?.minimumWeightKg || 0);
+      if (!/belly/i.test(catName) && !(minW >= 2 && minW <= 5)) return;
+      const nameWeight = Number(catName.match(/([2-5])\s*kg/i)?.[1]);
+      const kg = nameWeight || Math.round(minW);
+      if (kg < 2 || kg > 5) return;
+      grouped.set(kg, (grouped.get(kg) || 0) + Number(item.quantity || 0));
+    });
+    return Array.from(grouped, ([kg, quantity]) => ({ kg, quantity }));
+  }, [orderDetails?.orderItems]);
+  const freebiesSummary = useMemo(() => {
+    if (!orderDetails) return "";
+    return (
+      resolveOrderFreebiesSummary({
+        freebiesSummary: orderDetails.freebiesSummary,
+        freebiesConfigJson: orderDetails.freebiesConfigJson,
+        promoPackageCode: orderDetails.promoPackageCode,
+        promoPackageLabel: orderDetails.promoPackageLabel,
+        promoPackage,
+        wholePigCount,
+        bellyItems,
+      }) || ""
+    );
+  }, [orderDetails, promoPackage, wholePigCount, bellyItems]);
+
   const handleShareDetails = () => {
     if (!orderDetails) return;
-    const msg = generateBookingConfirmation(orderDetails);
+    const subtotal = Number(orderDetails.price || 0);
+    const deliveryFee = Number(orderDetails.deliveryFee || 0);
+    const grandTotal = Number(orderDetails.grandTotal || 0);
+    const downpayment = Number(orderDetails.downpayment || 0);
+    const bookingData: TemplateOrderData = {
+      orderNumber: orderDetails.orderReference || orderDetails.id,
+      customerName: orderDetails.customerName || "Customer",
+      targetDeliveryTime: orderDetails.targetDeliveryTime,
+      fulfillment: Number(orderDetails.fulfillment ?? 1),
+      deliveryAddress: orderDetails.deliveryAddress || "",
+      landmark: orderDetails.landmark || undefined,
+      items: (orderDetails.orderItems || []).map((item: any) => ({
+        categoryName: item.itemCategory?.name || "Lechon Size",
+        quantity: Number(item.quantity || 1),
+      })),
+      freebiesSummary: freebiesSummary || null,
+      subtotal,
+      deliveryFee,
+      grandTotal,
+      downpayment,
+      balanceDue: Number(orderDetails.balanceDue ?? Math.max(0, grandTotal - downpayment)),
+      remarks: orderDetails.remarks || "",
+    };
+    const msg = generateBookingConfirmation(bookingData);
     navigator.clipboard.writeText(msg).then(() => {
       toast.success("Booking details copied to clipboard!");
     });
@@ -252,26 +325,6 @@ export default function OrderDetailsModal({
     );
   };
 
-  const freebiesSummary = useMemo(() => {
-    if (!orderDetails) return "";
-    return sanitizeFreebiesSummary(orderDetails.freebiesSummary);
-  }, [orderDetails]);
-  const promoCustomization = useMemo(
-    () => parsePromoCustomization(orderDetails?.freebiesConfigJson),
-    [orderDetails?.freebiesConfigJson],
-  );
-  const promoBadge = formatPromoBadge(
-    orderDetails?.promoPackageCode,
-    orderDetails?.promoPackageLabel,
-    promoCustomization.customized,
-  );
-  const promoPackage = promos?.find((promo) => promo.code === orderDetails?.promoPackageCode);
-  const wholePigCount = orderDetails?.orderItems?.reduce((total: number, item: any) => (
-    item.itemCategory?.minimumWeightKg >= 13 ? total + Number(item.quantity || 0) : total
-  ), 0) ?? 0;
-  const promoItems = orderDetails?.promoPackageCode
-    ? getOrderPromoItems(orderDetails.freebiesConfigJson, promoPackage?.includedItemsJson, wholePigCount)
-    : [];
   const backupLabel = orderDetails ? backupRiderLabel(orderDetails, "settlement") : null;
   const sanitizedRemarks = sanitizeMojibake(orderDetails?.remarks);
   const heldByStaffAmount = Number(orderDetails?.heldByStaffAmount || 0);
@@ -279,8 +332,8 @@ export default function OrderDetailsModal({
     .trim()
     .toLowerCase();
   const hasPhysicalStaffCustody =
-    orderDetails?.settlementCustodyStatus === "InStaffDrawer" &&
-    heldByStaffAmount > 0 &&
+    isCashInStaffCustody(orderDetails?.settlementCustodyStatus) &&
+    orderDetails?.heldByStaffAmount != null &&
     (heldPaymentMethod === "" || heldPaymentMethod === "cash");
 
   return (
@@ -509,12 +562,29 @@ export default function OrderDetailsModal({
 
                 <div className="flex flex-wrap gap-1.5">
                   {promoBadge && (
-                    <Badge variant="outline" className="h-auto max-w-full whitespace-normal bg-emerald-50 text-emerald-800 border-emerald-300 text-xs font-semibold py-1">
-                      {promoItems.length ? `${promoBadge.replace(/ • 1x Sarsa Only$/, "")} • ${promoItems.join(", ")}` : promoBadge}
+                    <Badge
+                      variant="outline"
+                      className={`h-auto max-w-full whitespace-normal text-xs font-semibold py-1 ${
+                        orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K"
+                          ? "bg-rose-50 text-rose-800 border-rose-300"
+                          : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                      }`}
+                    >
+                      {promoBadge}
                     </Badge>
                   )}
-                  {freebiesSummary && freebiesSummary !== promoBadge && (promoItems.length === 0 || freebiesSummary.includes("Belly Freebies")) && (
-                    <Badge variant="outline" className="bg-emerald-50 text-emerald-800 border-emerald-300 text-xs font-semibold py-1">
+                  {freebiesSummary && freebiesSummary !== promoBadge && (
+                    <Badge
+                      variant="outline"
+                      className={`h-auto max-w-full whitespace-normal text-xs font-semibold py-1 ${
+                        freebiesSummary.includes("🚫 No")
+                          ? "bg-rose-100 text-rose-800 border-rose-300"
+                          : freebiesSummary.includes("Raw Innards") ||
+                              freebiesSummary.includes(":")
+                            ? "bg-amber-100 text-amber-900 border-amber-300"
+                            : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                      }`}
+                    >
                       {freebiesSummary}
                     </Badge>
                   )}
@@ -625,6 +695,7 @@ export default function OrderDetailsModal({
                       </span>
                     </div>
                   )}
+                  <RiderRemittanceDetails order={orderDetails} />
                   {Number(orderDetails.digitalTransferAmount || 0) > 0 &&
                     orderDetails.settlementCustodyStatus !== "Settled" && (
                     <div className="space-y-1 rounded-lg border border-sky-300 bg-sky-50 p-2 text-sky-950">

@@ -213,5 +213,11 @@ public class LechonDbContext : DbContext
         order.Property(entity => entity.PromoPackageLabel)
             .IsUnicode()
             .HasMaxLength(200);
+        order.Property(entity => entity.RemittanceVarianceNote)
+            .IsUnicode()
+            .HasMaxLength(300);
+        order.Property(entity => entity.RiderShortageCollectedBy)
+            .IsUnicode()
+            .HasMaxLength(150);
     }
 }

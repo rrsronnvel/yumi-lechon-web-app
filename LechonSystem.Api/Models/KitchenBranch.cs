@@ -15,6 +15,9 @@ public class KitchenBranch
     public int SafeBelliesPerPit { get; set; } = 3;
     [Range(1, 4)]
     public int MaxSqueezeBelliesPerPit { get; set; } = 4;
+    public bool AllowBellyPiggybackOnSmallMedium { get; set; } = true;
+    [Required, MaxLength(10)]
+    public string EarliestSalangTime { get; set; } = "03:00";
     [Range(0, 1440)]
     public int PostDepartureBufferMinutes { get; set; }
     public bool IsActive { get; set; }

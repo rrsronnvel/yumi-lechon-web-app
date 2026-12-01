@@ -1,3 +1,4 @@
+using System.Globalization;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.DTOs;
 using LechonSystem.Api.Models;
@@ -47,6 +48,8 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
     {
         var branches = await context.KitchenBranches.AsNoTracking()
             .OrderByDescending(branch => branch.IsDefault).ThenBy(branch => branch.Name).ToListAsync(cancellationToken);
+        foreach (var branch in branches)
+            branch.PostDepartureBufferMinutes = 0;
         var batches = await context.KitchenBatchPresets.AsNoTracking()
             .OrderBy(batch => batch.BranchCode).ThenBy(batch => batch.ScheduleType)
             .ThenBy(batch => batch.SortOrder).ThenBy(batch => batch.AnchorTime).ToListAsync(cancellationToken);
@@ -66,6 +69,9 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
             return BadRequest(new { message = "The branch code is fixed." });
         if (input.SafeBelliesPerPit > input.MaxSqueezeBelliesPerPit)
             return BadRequest(new { message = "Safe bellies per pit cannot exceed the squeeze limit." });
+        if (!TimeOnly.TryParseExact(input.EarliestSalangTime.Trim(), "HH:mm", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var earliestSalang))
+            return BadRequest(new { message = "Enter the earliest Salang time as HH:mm." });
         if ((input.IsDefault && !input.IsActive) || (branch.IsDefault && !input.IsDefault))
             return BadRequest(new { message = "Set another active branch as the default before changing this branch's default status." });
 
@@ -80,7 +86,9 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
         branch.TotalPits = input.TotalPits;
         branch.SafeBelliesPerPit = input.SafeBelliesPerPit;
         branch.MaxSqueezeBelliesPerPit = input.MaxSqueezeBelliesPerPit;
-        branch.PostDepartureBufferMinutes = input.PostDepartureBufferMinutes;
+        branch.AllowBellyPiggybackOnSmallMedium = input.AllowBellyPiggybackOnSmallMedium;
+        branch.EarliestSalangTime = earliestSalang.ToString("HH:mm", CultureInfo.InvariantCulture);
+        branch.PostDepartureBufferMinutes = 0;
         branch.IsActive = input.IsActive;
         branch.IsDefault = input.IsDefault;
         await context.SaveChangesAsync(cancellationToken);

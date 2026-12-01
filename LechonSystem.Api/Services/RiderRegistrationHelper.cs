@@ -17,10 +17,24 @@ public static class RiderRegistrationHelper
         "EastWest", "GCash", "Maya", "Bank", "Bank Transfer"
     };
 
+    public static void ValidateRiderNameOrThrow(string? riderName)
+    {
+        if (string.IsNullOrWhiteSpace(riderName))
+            return;
+
+        var cleanName = riderName.Trim();
+        if (cleanName != "-" && !cleanName.Any(char.IsLetter))
+        {
+            throw new ArgumentException("Rider name must contain letters and cannot be purely numeric.");
+        }
+    }
+
     public static async Task<Rider?> EnsureRiderRegisteredAsync(LechonDbContext context, string? riderName, string? phoneNumber = null)
     {
         if (string.IsNullOrWhiteSpace(riderName))
             return null;
+
+        ValidateRiderNameOrThrow(riderName);
 
         var cleanName = riderName.Trim();
         if (ReservedKeywords.Any(keyword =>

@@ -159,10 +159,12 @@ describe('November 23 Mobile Verification — DP Windowing, Split Badges & Net R
       'Must define DownpaymentRowCard as React.memo component'
     );
 
-    // 3. Slicing with dpVisibleCount
+    // 3. Downpayments use the shared virtualized 25-row window.
     assert.ok(
-      content.includes('filteredDownpaymentItems.slice(0, dpVisibleCount)'),
-      'Must slice downpayments with dpVisibleCount'
+      content.includes('<FlatList') &&
+        content.includes('DRAWER_PAGE_SIZE = 25') &&
+        content.includes('filteredDownpaymentItems.slice(0, visibleCount)'),
+      'Must render downpayments in the shared 25-row FlatList window'
     );
 
     // 4. Load Next 25 button present

@@ -2,6 +2,12 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import type { SupportRiderPlan } from '../utils/riderAssignment';
 
+interface OrderDirectoryItem {
+  quantity: number;
+  categoryName: string;
+  fulfilledCategoryName?: string | null;
+}
+
 export interface OrderDirectoryDto extends SupportRiderPlan {
   id: number;
   orderReference?: string;
@@ -20,6 +26,7 @@ export interface OrderDirectoryDto extends SupportRiderPlan {
   targetDeliveryTime?: string | null;
   riderDepartureTime?: string | null;
   itemsCount?: number;
+  items?: OrderDirectoryItem[];
   hasRoastItems?: boolean;
   grandTotal: number;
   deliveryFee?: number;
@@ -40,6 +47,12 @@ export interface OrderDirectoryDto extends SupportRiderPlan {
   settlementCustodyStatus?: string; // "Uncollected", "InStaffDrawer", "Settled"
   heldByStaffAmount?: number | null;
   heldPaymentMethod?: string | null;
+  expectedNetRemittance?: number;
+  remittanceVariance?: number;
+  remittanceVarianceNote?: string | null;
+  riderShortageCollected?: boolean;
+  riderShortageCollectedAt?: string | null;
+  riderShortageCollectedBy?: string | null;
   digitalTransferMethod?: string | null;
   digitalTransferAmount?: number | null;
   digitalReferenceNote?: string | null;
@@ -132,6 +145,14 @@ export interface OrderDetailsDto extends SupportRiderPlan {
   settlementCustodyStatus?: string; // "Uncollected", "InStaffDrawer", "Settled"
   heldByStaffAmount?: number | null;
   heldPaymentMethod?: string | null;
+  riderRemittedAmount?: number | null;
+  riderSignedBy?: string | null;
+  expectedNetRemittance?: number;
+  remittanceVariance?: number;
+  remittanceVarianceNote?: string | null;
+  riderShortageCollected?: boolean;
+  riderShortageCollectedAt?: string | null;
+  riderShortageCollectedBy?: string | null;
   digitalTransferMethod?: string | null;
   digitalTransferAmount?: number | null;
   digitalReferenceNote?: string | null;
@@ -195,12 +216,14 @@ export interface CancelOrderPayload {
 export const useOrdersDirectory = (
   searchTerm: string = '',
   filterTab: string = 'upcoming',
-  selectedDate: string = ''
+  selectedDate: string = '',
+  enabled: boolean = true
 ) => {
   return useQuery<OrderDirectoryDto[]>({
     queryKey: ['orders', 'directory', { searchTerm, filterTab, selectedDate }],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get<OrderDirectoryDto[]>('/orders/directory', {
+        signal,
         params: {
           searchTerm: searchTerm.trim() || undefined,
           filterTab: filterTab || undefined,
@@ -209,6 +232,7 @@ export const useOrdersDirectory = (
       });
       return response.data;
     },
+    enabled,
     staleTime: 1000 * 30,
   });
 };

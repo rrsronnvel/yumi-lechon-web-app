@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { StyleSheet, View, Text, Pressable } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Keyboard, StyleSheet, View, Text, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import OrdersScreen from '../screens/OrdersScreen';
@@ -13,37 +13,47 @@ import { useNotifications } from '../hooks/useNotifications';
 
 type ActiveTab = 'orders' | 'pos' | 'drawer';
 
+function TabPanel({ active, children }: { active: boolean; children: React.ReactNode }) {
+  return (
+    <View
+      style={[StyleSheet.absoluteFill, !active && styles.hiddenTabPanel]}
+      pointerEvents={active ? 'auto' : 'none'}
+      accessibilityElementsHidden={!active}
+      importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+    >
+      {children}
+    </View>
+  );
+}
+
 export default function MainShell() {
   const { user, isOwner, isAuthenticated, apiEnv, logout } = useAuth();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('orders');
-  const { data: ownerConfirmations = [] } = usePendingOwnerConfirmationsQuery();
-  const { data: defrostRoster = [] } = useDefrostRosterQuery();
+  const [{ activeTab, visited }, setTabs] = useState<{
+    activeTab: ActiveTab;
+    visited: Record<ActiveTab, boolean>;
+  }>({ activeTab: 'orders', visited: { orders: true, pos: false, drawer: false } });
+  const { data: ownerConfirmations } = usePendingOwnerConfirmationsQuery();
+  const { data: defrostRoster } = useDefrostRosterQuery();
+  const rushDefrostIds = useMemo(
+    () => (defrostRoster ?? [])
+      .filter((item) => item.isRushDefrost)
+      .map((item) => [item.orderId, item.itemCategoryId].join(':')),
+    [defrostRoster],
+  );
   const { alertsActive, usesInAppFallback, sendTestNotification } = useNotifications({
     isAuthenticated,
     isOwner,
-    pendingOwnerConfirmations: ownerConfirmations.length,
-    rushDefrostIds: defrostRoster
-      .filter((item) => item.isRushDefrost)
-      .map((item) => `${item.orderId}:${item.itemCategoryId}`),
+    pendingOwnerConfirmations: ownerConfirmations?.length ?? 0,
+    rushDefrostIds,
   });
 
-  const renderTabContent = () => {
-    if (activeTab === 'orders') {
-      return (
-        <OrdersScreen
-          alertsActive={alertsActive}
-          usesInAppFallback={usesInAppFallback}
-          sendTestNotification={sendTestNotification}
-        />
-      );
-    }
-
-    if (activeTab === 'pos') {
-      return <PosScreen onNavigateToOrders={() => setActiveTab('orders')} />;
-    }
-
-    return <DrawerScreen />;
-  };
+  const showTab = useCallback((tab: ActiveTab) => {
+    Keyboard.dismiss();
+    setTabs((current) => current.activeTab === tab
+      ? current
+      : { activeTab: tab, visited: { ...current.visited, [tab]: true } });
+  }, []);
+  const openOrders = useCallback(() => showTab('orders'), [showTab]);
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
@@ -99,7 +109,28 @@ export default function MainShell() {
       </View>
 
       {/* Main Content Viewport */}
-      <View style={styles.contentViewport}>{renderTabContent()}</View>
+      <View style={styles.contentViewport}>
+        {visited.orders && (
+          <TabPanel active={activeTab === 'orders'}>
+            <OrdersScreen
+              isActive={activeTab === 'orders'}
+              alertsActive={alertsActive}
+              usesInAppFallback={usesInAppFallback}
+              sendTestNotification={sendTestNotification}
+            />
+          </TabPanel>
+        )}
+        {visited.pos && (
+          <TabPanel active={activeTab === 'pos'}>
+            <PosScreen onNavigateToOrders={openOrders} />
+          </TabPanel>
+        )}
+        {visited.drawer && (
+          <TabPanel active={activeTab === 'drawer'}>
+            <DrawerScreen isActive={activeTab === 'drawer'} />
+          </TabPanel>
+        )}
+      </View>
 
       {/* Bottom Navigation Bar (3 Core Tabs) */}
       <View style={styles.bottomNav}>
@@ -108,7 +139,7 @@ export default function MainShell() {
             styles.navTab,
             activeTab === 'orders' && styles.navTabActive,
           ]}
-          onPress={() => setActiveTab('orders')}
+          onPress={openOrders}
         >
           <Text style={styles.navTabIcon}>📋</Text>
           <Text
@@ -126,7 +157,7 @@ export default function MainShell() {
             styles.navTab,
             activeTab === 'pos' && styles.navTabActive,
           ]}
-          onPress={() => setActiveTab('pos')}
+          onPress={() => showTab('pos')}
         >
           <Text style={styles.navTabIcon}>➕</Text>
           <Text
@@ -144,7 +175,7 @@ export default function MainShell() {
             styles.navTab,
             activeTab === 'drawer' && styles.navTabActive,
           ]}
-          onPress={() => setActiveTab('drawer')}
+          onPress={() => showTab('drawer')}
         >
           <Text style={styles.navTabIcon}>👑</Text>
           <Text
@@ -273,6 +304,9 @@ const styles = StyleSheet.create({
   contentViewport: {
     flex: 1,
     backgroundColor: '#FAF6F4',
+  },
+  hiddenTabPanel: {
+    opacity: 0,
   },
   bottomNav: {
     flexDirection: 'row',

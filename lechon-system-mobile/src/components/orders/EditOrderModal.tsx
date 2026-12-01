@@ -25,7 +25,7 @@ import { OrderDetailsDto } from '../../hooks/useOrders';
 import { useAssignRiderMutation, useRiders } from '../../hooks/useRiders';
 import { useAuth } from '../../context/AuthContext';
 import { useKitchenCapacity, type KitchenBatch } from '../../hooks/useKitchenCapacity';
-import { getKitchenTiming, type CapacitySlot } from '../../utils/kitchenCapacity';
+import { getKitchenBatchSlot, getKitchenTiming, type CapacitySlot } from '../../utils/kitchenCapacity';
 import {
   calculateRiderDepartureTime,
   SOURCE_PILLS,
@@ -52,7 +52,7 @@ import {
   arePromoCountsEqual,
   createPromoPackageCounts,
   createDefaultFreebiesConfig,
-  formatFreebiesSummary,
+  formatPromoOrderFreebiesSummary,
   getPromoSlotsUsed,
   getPigsWithFreebies,
   normalizeFreebiesConfig,
@@ -210,12 +210,7 @@ export default function EditOrderModal({
   };
 
   const pickCapacityBatch = (batch: KitchenBatch) => {
-    const targetTime = `${capacityDate}T${batch.anchorTime}`;
-    const departure = calculateRiderDepartureTime(new Date(targetTime), parseFloat(distanceKm) || 0, fulfillment);
-    applyCapacitySlot({
-      date: capacityDate, targetTime, label: batch.label, batchCode: batch.batchCode,
-      riderDepartureTime: `${formatLocalYMD(departure)}T${formatLocalHM(departure)}:00`,
-    });
+    applyCapacitySlot(getKitchenBatchSlot(capacity.kitchenDate, batch, capacityTiming, fulfillment));
   };
 
   useEffect(() => {
@@ -842,7 +837,13 @@ export default function EditOrderModal({
         parsePromoItems(currentPromo),
         wholeLechonCount,
       );
-      if (!arePromoCountsEqual(freebiesConfig.promoCounts ?? {}, expectedCounts)) {
+      if (freebiesConfig.rawInnards) {
+        expectedCounts.Dinuguan = 0;
+      }
+      if (
+        !arePromoCountsEqual(freebiesConfig.promoCounts ?? {}, expectedCounts) ||
+        !arePromoCountsEqual(freebiesConfig.counts ?? {}, expectedCounts)
+      ) {
         setPromoPackageLabel(currentPromo.name);
         setFreebiesConfig((current) =>
           applyPromoToFreebiesConfig(
@@ -1129,11 +1130,16 @@ export default function EditOrderModal({
         downpaymentMethod,
         freebiesSummary: isNonLechonMode
           ? undefined
-          : formatFreebiesSummary(
+          : formatPromoOrderFreebiesSummary(
+              promoPackageCode,
+              promoPackageLabel,
               freebiesConfig,
               wholeLechonCount,
               noFreebiesDiscountPerPig,
-              bellyItems
+              bellyItems,
+              selectedPromo?.includedItemsJson,
+              selectedPromo?.seasonScope,
+              selectedPromo ? Number(selectedPromo.discountAmount) : undefined,
             ),
         freebiesConfigJson: isNonLechonMode || (wholeLechonCount === 0 && bellyItems.length === 0)
           ? undefined

@@ -5,6 +5,7 @@ import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
 import { InlineScheduleEditorModal } from "./InlineScheduleEditorModal";
 import { InlineRiderSelect, SplitRiderButton } from "./InlineRiderSelect";
+import { DispatchHeadPill, DispatchSizeBadge } from "./DispatchSizeBadge";
 import { Pencil } from "lucide-react";
 import {
   sanitizeFreebiesSummary,
@@ -247,13 +248,11 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
                 <span className="text-[10px] block text-stone-500 font-normal">(Lamang-Loob)</span>
               </span>
             ) : (
-              item.size || item.categoryName || "-"
+              <DispatchSizeBadge name={item.size || item.categoryName || "-"} />
             )}
           </div>
-          {(item.unitTotal ?? 1) > 1 && (
-            <span className="mt-0.5 inline-block whitespace-nowrap rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-black text-indigo-900">
-              Head {item.unitIndex ?? 1}/{item.unitTotal}
-            </span>
+          {item.unitTotal && item.unitTotal > 1 && (
+            <div className="mt-0.5"><DispatchHeadPill index={item.unitIndex ?? 1} total={item.unitTotal} /></div>
           )}
           {item.bookedSizeName && mode !== "clean" && (
             <div className="text-[8px] font-semibold text-indigo-700">🔄 booked {item.bookedSizeName}</div>
@@ -343,10 +342,10 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
                   ))}
                 </span>
               )}
-              {freebiesSummary && freebiesSummary !== promoBadge && !freebiesSummary.startsWith(promoBadge || "") && (
+              {freebiesSummary && freebiesSummary !== promoBadge && (
                 <span
                   className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${
-                    freebiesSummary === "🚫 No Freebies"
+                    freebiesSummary.includes("🚫 No")
                       ? "bg-rose-100 text-rose-800 border-rose-300"
                       : freebiesSummary.includes("Raw Innards") ||
                           freebiesSummary.includes(":")

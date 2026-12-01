@@ -99,4 +99,14 @@ public class Order : BaseEntity
     public DateTime? StaffValidatedAt { get; set; }
     public string? OwnerApprovedBy { get; set; }
     public DateTime? OwnerApprovedAt { get; set; }
+
+    public decimal RemittanceVariance { get; set; } = 0m;
+    [MaxLength(300)]
+    [Unicode]
+    public string? RemittanceVarianceNote { get; set; }
+    public bool RiderShortageCollected { get; set; } = false;
+    public DateTime? RiderShortageCollectedAt { get; set; }
+    [MaxLength(150)]
+    [Unicode]
+    public string? RiderShortageCollectedBy { get; set; }
 }

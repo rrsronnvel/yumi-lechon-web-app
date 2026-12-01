@@ -589,7 +589,7 @@
 - `lechon-system-web/src/components/ui/inventory/PapakatayPlannerModal.tsx`: Interactive Papakatay Planner modal with quick date presets, interactive planning table with net shortage and editable quantity steppers, custom weight rows, and 1-click clipboard generator strictly outputting weight brackets by default.
 - `lechon-system-web/src/pages/InventoryPage.tsx`: Prominent `[ 🔪 Papakatay Planner (Butcher List) ]` hero button and planner modal mount.
 - `lechon-system-web/src/components/daily-sheets/KitchenViewTab.tsx`: Displays `🏪 Store Pickup` and `📦 Lalamove` badges in the RIDER column with `Store Counter` fallback for empty locations, in both standard and clean screenshot views.
-- `lechon-system-web/src/pages/DailySheetsPage.tsx`: Upgraded 4K UHD PNG export with dynamic `pixelRatio = Math.max(3.5, 3840 / element.offsetWidth)`, `quality: 1.0`, `cacheBust: true`, and antialiased font smoothing.
+- `lechon-system-web/src/pages/DailySheetsPage.tsx`: Exports the hidden clean sheet using a 1920-pixel layout at 2× pixel density. The 3840-pixel PNG has a minimum height of 2160 pixels and grows to fit longer rosters.
 - `lechon-system-web/src/hooks/useInventory.ts`, `useSchedules.ts`, `useEditOrder.ts`, `useLogistics.ts`, `useManifest.ts`: Integrated `useButcherPlan` query hook and added `['riders']` query cache invalidations on all rider mutation callbacks.
 - `lechon-system-web/src/pages/ReportsPage.tsx`: Owner-only `/reports` workspace with month/custom date filters, three report tabs, KPI cards, tables, and active-tab CSV export.
 - `lechon-system-web/src/components/ui/Sidebar.tsx` + `src/App.tsx`: Owner-only Reports navigation and protected route.
@@ -874,4 +874,25 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | Clients | Web dispatch shows the per-head rider in Kitchen and one cash row in Rider. Both Web and Mobile provide editable split assignments, the pending backup fee, and the Hop 1 expense option. |
 
 `November25QaDataSeed` adds `112626-903` in Development. It provides three dispatch heads, one customer balance, and a single lead remittance with the backup fee displayed separately.
+
+## 16. December 1, 2026 Kitchen Capacity and Dispatch V2
+
+| Area | Implementation |
+| --- | --- |
+| Branch settings | `KitchenCapacitySchema` adds `AllowBellyPiggybackOnSmallMedium` and `EarliestSalangTime` to `KitchenBranches` with guarded `COL_LENGTH` statements. `KitchenCapacityController` saves both through the Owner branch settings endpoint, used by Web `KitchenCapacityCms`. |
+| Day response | `GET /api/kitchen-capacity/day` returns `PeakHoliday`, `Weekend`, or `Standard` with clock-labeled `batches`. The response includes day-level concurrent peak and heavyweight counts. Batch data includes direct orders, shared and overflow bellies, and heavyweight spillover items and pits. |
+| Evaluation | `POST /api/kitchen-capacity/evaluate` returns current and projected load, piggyback and overflow totals, Salang floor timestamps, and `crossBatchCollisions`. `KitchenCapacityService` calculates automatic starts from the effective category profile and departure, and sweeps occupied intervals through departure with zero post-departure buffer. |
+| Booking | `OrderService` validates capacity inside the order transaction. A 409 carries the evaluation when Staff attempt an early start or the Owner must approve a capacity exception. The API records explicit `CapacityOverrideApproved` approval and any supplied `CapacityOverrideReason` in `OrderAuditLog`. Cross-batch advice alone allows the booking. |
+| Clients | `KitchenCapacityMonitor` renders the common dispatch header and slot breakdowns. Kitchen and Rider size badges render in the live view and the 4K export tree. Web and Mobile orders expose the heavyweight filter, and their POS capacity guards display collision advice and the VIP approval control. |
+| Development QA | `December01CapacityV2QaSeed` adds the two reserved orders inside a capacity transaction. `node scripts/check-december01-capacity-v2.mjs` checks the local Development API on port 5199 using `CAPACITY_QA_CASHIER_PASSWORD` and `CAPACITY_QA_OWNER_PASSWORD`. It verifies the Staff hard block, the Owner override audit, and the saved Option 2 Shanghai summary. |
+
+## 17. December 1, 2026 Rider Custody and List Performance
+
+| Area | Implementation |
+| --- | --- |
+| Schema | `Program.cs` adds `RemittanceVariance`, `RemittanceVarianceNote`, `RiderShortageCollected`, `RiderShortageCollectedAt`, and `RiderShortageCollectedBy` before the first EF order read. Each column has an idempotent `COL_LENGTH` guard. |
+| Settlement | `POST /api/logistics/settlements/qr-session/{token}/staff-validate` accepts `actualAmountReceived` and `varianceNote`. The per-order transaction serializes custody, approval, reversal, and collection. Pending drops expose expected net and actual held amounts. Owner handover uses stored custody, and `GET /api/orders/{id}` includes the signed rider, remitted amount, and variance. |
+| Collection | `GET /api/logistics/rider-shortages` lists active negative variances with outstanding collection. Owner and Cashier use `POST /api/logistics/rider-shortages/{orderId}/collect` with `paymentMethod` and optional `note`. Collection updates the order and appends its audit entry in one transaction. |
+| Directory and tracker | `GET /api/orders` and `/api/orders/directory` share the no-tracking projection with item summaries and grouped payment channels. Full promo configuration, payment logs, and audit history are available on per-order routes. The downpayment tracker projects installments and legacy advance amounts. ASP.NET Core negotiates Gzip or Brotli for JSON. |
+| Web and mobile | `ManifestPage`, `QrSettlementModal`, and `OrderDetailsModal` expose rider variance and recovery. Mobile `DrawerScreen` and `OrderDossierModal` carry the same workflow. Web `OrdersPage` grows by 30. Mobile Orders grows by 20 and Drawer grows by 25 using windowed `FlatList` instances and memoized cards. `MainShell` retains visited tabs, and Orders and Drawer reuse fresh query results. |
 

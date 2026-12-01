@@ -4,13 +4,17 @@ import {
   usePendingPickupsQuery,
   usePendingLalamoveQuery,
   useDownpaymentsQuery,
+  useOpenRiderShortages,
   useRevertCustodyMutation,
   useVerifyDigitalSettlementMutation,
   computeCustodyMetrics,
   computeEffectiveNetRemittance,
+  getExpectedNetRemittance,
   getPendingDigitalAmount,
   getPendingDigitalMethod,
-  PendingSettlementDrop,
+  isCashInStaffCustody,
+  type PendingSettlementDrop,
+  type RiderShortage,
 } from "@/hooks/useManifest";
 import { useAuth } from "@/context/AuthContext";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -22,10 +26,12 @@ import { PickupSettlementTab } from "@/components/manifest/PickupSettlementTab";
 import { LalamoveSettlementTab } from "@/components/manifest/LalamoveSettlementTab";
 import { DownpaymentTrackerTab } from "@/components/manifest/DownpaymentTrackerTab";
 import { QrSettlementModal } from "@/components/manifest/QrSettlementModal";
+import { RemittanceVarianceBadge } from "@/components/manifest/RemittanceVarianceBadge";
+import { RiderShortageCollectionDialog } from "@/components/manifest/RiderShortageCollectionDialog";
 import { VerifyDigitalDepositModal } from "@/components/manifest/VerifyDigitalDepositModal";
 import OrderDetailsModal from "@/components/ui/orders/OrderDetailsModal";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
-import { backupRiderLabel, type SplitMotoAssignment } from "@/utils/splitMoto";
+import { backupRiderLabel, peso, type SplitMotoAssignment } from "@/utils/splitMoto";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
@@ -36,6 +42,7 @@ import {
   RotateCcw,
   HandCoins,
   Banknote,
+  AlertTriangle,
   Search,
   X,
   Loader2,
@@ -102,6 +109,9 @@ export default function ManifestPage() {
   const revertCustodyMutation = useRevertCustodyMutation();
 
   const [activeTab, setActiveTab] = useState("riders");
+  const canCollectRiderShortages = isOwner || user?.role === "Cashier";
+  const { data: openRiderShortages = [] } = useOpenRiderShortages(activeTab === "riders" && canCollectRiderShortages);
+  const [shortageToCollect, setShortageToCollect] = useState<RiderShortage | null>(null);
   const [pickupOwnerVerifyOrderId, setPickupOwnerVerifyOrderId] = useState<
     number | null
   >(null);
@@ -147,7 +157,7 @@ export default function ManifestPage() {
 
   const inDrawerItems = useMemo(() => {
     const riderInDrawer = drops
-      .filter((d) => (d.settlementCustodyStatus || d.custodyStatus) === "InStaffDrawer")
+      .filter((d) => isCashInStaffCustody(d.settlementCustodyStatus || d.custodyStatus))
       .map((d) => ({
         amount: Number(d.heldByStaffAmount ?? 0),
         custodian: d.heldByStaffName?.trim() || "Staff",
@@ -187,7 +197,7 @@ export default function ManifestPage() {
     }
     if (!selectedCustodian) return list;
     return list.filter((d) => {
-      const isDrawer = (d.settlementCustodyStatus || d.custodyStatus) === "InStaffDrawer";
+      const isDrawer = isCashInStaffCustody(d.settlementCustodyStatus || d.custodyStatus);
       const custodian = d.heldByStaffName?.trim() || "Staff";
       return isDrawer && custodian === selectedCustodian;
     });
@@ -269,12 +279,11 @@ export default function ManifestPage() {
   });
 
   const handleOpenRiderToStaff = (drop: PendingSettlementDrop) => {
-    const effectiveNetRemittance = computeEffectiveNetRemittance(drop);
     setQrModalData({
       open: true,
       orderId: drop.orderId || drop.id,
       customerName: drop.customerName,
-      expectedAmount: effectiveNetRemittance,
+      expectedAmount: getExpectedNetRemittance(drop),
       totalCollected: drop.totalCollected,
       deliveryFee: drop.riderDeliveryFee,
       riderName: drop.riderName,
@@ -297,10 +306,7 @@ export default function ManifestPage() {
       open: true,
       orderId: drop.orderId || drop.id,
       customerName: drop.customerName,
-      expectedAmount:
-        Number(drop.heldByStaffAmount ?? 0) > 0
-          ? Number(drop.heldByStaffAmount)
-          : Number(getPendingDigitalAmount(drop) || drop.netRemittance),
+      expectedAmount: computeEffectiveNetRemittance(drop),
       totalCollected: drop.totalCollected,
       deliveryFee: drop.riderDeliveryFee,
       riderName: drop.riderName,
@@ -401,7 +407,7 @@ export default function ManifestPage() {
       {/* REFINED EXECUTIVE FINANCIAL SCOREBOARD */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Card 1: In Staff Drawer */}
-        <div className="bg-gradient-to-br from-[#1C1917] via-[#24201D] to-[#1C1917] border border-amber-500/40 rounded-2xl p-5 shadow-lg relative overflow-hidden">
+        <section aria-labelledby="physical-cash-heading" className="bg-gradient-to-br from-[#1C1917] via-[#24201D] to-[#1C1917] border border-amber-500/40 rounded-2xl p-5 shadow-lg relative overflow-hidden">
           <div className="absolute -top-12 -right-12 w-44 h-44 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
           <div className="flex items-center justify-between relative z-10">
             <div className="flex items-center gap-2">
@@ -409,7 +415,7 @@ export default function ManifestPage() {
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-400"></span>
               </span>
-              <span className="text-xs font-bold uppercase tracking-wider text-amber-300">
+              <span id="physical-cash-heading" className="text-xs font-bold uppercase tracking-wider text-amber-300">
                 Physical Cash in Drawer
               </span>
             </div>
@@ -460,7 +466,7 @@ export default function ManifestPage() {
               ))}
             </div>
           )}
-        </div>
+        </section>
 
         {/* Card 2: Pending Owner Digital Check */}
         <button
@@ -635,6 +641,34 @@ export default function ManifestPage() {
 
         {/* Tab 1: Freelance Rider Remittance */}
         <TabsContent value="riders" className="space-y-4">
+          {openRiderShortages.length > 0 && (
+            <Card className="gap-3 border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
+              <h3 className="flex items-center gap-2 text-sm font-bold">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                Open Rider Shortages ({openRiderShortages.length} • {peso(openRiderShortages.reduce((total, shortage) => total + shortage.shortageAmount, 0))})
+              </h3>
+              <ul className="divide-y divide-amber-200">
+                {openRiderShortages.map((shortage) => (
+                  <li key={shortage.orderId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs first:pt-0 last:pb-0">
+                    <div className="min-w-0 break-words">
+                      {shortage.riderName} • #{shortage.orderReference || shortage.orderId} {shortage.customerName} • <strong>Owes {peso(shortage.shortageAmount)}</strong>
+                      {shortage.remittanceVarianceNote && <p className="mt-0.5 text-amber-900">{shortage.remittanceVarianceNote}</p>}
+                    </div>
+                    {canCollectRiderShortages && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="border-amber-400 bg-white text-amber-950 hover:bg-amber-100"
+                        onClick={() => setShortageToCollect(shortage)}
+                      >
+                        ✓ Collect Shortage
+                      </Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          )}
           <Card className="bg-white border border-stone-200/90 shadow-sm rounded-2xl overflow-hidden">
             <div className="px-5 py-4 bg-stone-50/70 border-b border-stone-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -720,9 +754,12 @@ export default function ManifestPage() {
                         const pendingDigitalMethod = getPendingDigitalMethod(drop);
                         const isAwaitingDigital =
                           pendingDigitalAmount > 0 && custodyStatus !== "Settled";
-                        const isInDrawer =
-                          custodyStatus === "InStaffDrawer" && !isAwaitingDigital;
+                        const hasCashCustody = isCashInStaffCustody(custodyStatus);
+                        const isInDrawer = hasCashCustody && !isAwaitingDigital;
                         const isAwaitingOwner = isInDrawer || isAwaitingDigital;
+                        const remittance = isAwaitingDigital && !hasCashCustody
+                          ? pendingDigitalAmount
+                          : computeEffectiveNetRemittance(drop);
                         const isUnassignedRider =
                           !drop.riderName?.trim() ||
                           drop.riderName.trim().toLowerCase() === "unassigned";
@@ -862,8 +899,16 @@ export default function ManifestPage() {
                             </td>
 
                             {/* Net Remittance */}
-                            <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700 bg-emerald-50/40 text-xs tabular-nums whitespace-nowrap border-l border-stone-200">
-                              ₱{computeEffectiveNetRemittance(drop).toLocaleString()}
+                            <td className="px-3 py-2.5 text-right bg-emerald-50/40 text-xs whitespace-nowrap border-l border-stone-200">
+                              <div className="flex flex-col items-end gap-1">
+                                <span className="font-mono font-bold tabular-nums text-emerald-700">{peso(remittance)}</span>
+                                <RemittanceVarianceBadge
+                                  variance={drop.remittanceVariance}
+                                  expectedAmount={getExpectedNetRemittance(drop)}
+                                  collected={drop.riderShortageCollected}
+                                  note={drop.remittanceVarianceNote}
+                                />
+                              </div>
                             </td>
 
                             {/* REFINED, COHESIVE ACTIONS COLUMN (UNIFORM ALIGNED WIDTH) */}
@@ -994,6 +1039,10 @@ export default function ManifestPage() {
           />
         </TabsContent>
       </Tabs>
+
+      {shortageToCollect && (
+        <RiderShortageCollectionDialog shortage={shortageToCollect} onClose={() => setShortageToCollect(null)} />
+      )}
 
       {/* Styled Verify Digital Deposit Modal (Delivery Drops) */}
       {digitalVerifyDrop && (

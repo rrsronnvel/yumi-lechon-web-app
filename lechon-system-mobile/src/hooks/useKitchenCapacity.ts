@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
-import { isCapacityBlocked, isKitchenDate, type CapacityEvaluation, type CapacityStatus, type CapacityTiming } from '../utils/kitchenCapacity';
+import { getRoastingDate, isCapacityBlocked, isKitchenDate, needsCapacityApproval, type CapacityEvaluation, type CapacityStatus, type CapacityTiming } from '../utils/kitchenCapacity';
 
 interface KitchenBranch {
   code: string;
@@ -17,10 +17,13 @@ export interface KitchenBatch {
   maxPits: number;
   remainingPits: number;
   status: CapacityStatus;
+  piggybackedBellies?: number;
+  overflowBellies?: number;
+  spilloverPits?: number;
 }
 
 interface KitchenCapacityDay {
-  mode: 'PeakHoliday' | 'Weekend' | 'Continuous';
+  mode: 'PeakHoliday' | 'Weekend' | 'Standard';
   isHalfDayHoliday: boolean;
   branch: KitchenBranch;
   activeBranches: KitchenBranch[];
@@ -52,11 +55,12 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
   const [approval, setApproval] = useState<{ requestKey: string; reason: string } | null>(null);
   const batchCode = selectedBatch?.date === date ? selectedBatch.code : null;
   const dayEnabled = enabled && isKitchenDate(date);
+  const kitchenDate = getRoastingDate(date, timing, fulfillment);
 
   const day = useQuery({
-    queryKey: ['kitchen-capacity', 'day', date, branchCode],
+    queryKey: ['kitchen-capacity', 'day', kitchenDate, branchCode],
     queryFn: async ({ signal }) => (await apiClient.get<KitchenCapacityDay>('/kitchen-capacity/day', {
-      params: { date, branch: branchCode },
+      params: { date: kitchenDate, branch: branchCode },
       signal,
     })).data,
     enabled: dayEnabled,
@@ -74,7 +78,6 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
   const request = dayEnabled && timing && roastItems.length > 0
     ? { date, ...timing, branchCode, batchCode, fulfillment, items: roastItems, excludeOrderId }
     : null;
-  const requestKey = request ? JSON.stringify(request) : '';
   const evaluation = useQuery({
     queryKey: ['kitchen-capacity', 'evaluate', request],
     queryFn: async ({ signal }) => (await apiClient.post<CapacityEvaluation>('/kitchen-capacity/evaluate', request, { signal })).data,
@@ -83,7 +86,14 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
     retry: 1,
   });
   const projection = request ? evaluation.data : undefined;
-  const approved = Boolean(isOwner && projection?.requiresOwnerOverride && approval?.requestKey === requestKey);
+  const requestKey = JSON.stringify([
+    request,
+    projection?.branchCode,
+    projection?.batchCode,
+    projection?.violatesEarliestSalang ? projection.computedSalangTime : null,
+    projection?.violatesEarliestSalang ? projection.earliestAllowedSalangTime : null,
+  ]);
+  const approved = Boolean(isOwner && needsCapacityApproval(projection) && approval?.requestKey === requestKey);
   const isChecking = Boolean(request && evaluation.isPending && evaluation.isFetching);
   const isBlocked = isCapacityBlocked(projection, isOwner, approved);
 
@@ -95,6 +105,7 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
 
   return {
     day: day.data,
+    kitchenDate,
     projection,
     isChecking,
     isBlocked,
@@ -110,7 +121,8 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
       capacityOverrideReason: approved ? approval?.reason.trim() || null : null,
     },
     setApproved: (checked: boolean) => setApproval(checked ? { requestKey, reason: '' } : null),
-    setReason: (reason: string) => setApproval({ requestKey, reason }),
+    setReason: (reason: string) => setApproval((current) =>
+      current?.requestKey === requestKey ? { ...current, reason } : current),
     selectBatch: (code: string | null, batchDate = date) => {
       setSelectedBatch(code ? { code, date: batchDate } : null);
       setApproval(null);

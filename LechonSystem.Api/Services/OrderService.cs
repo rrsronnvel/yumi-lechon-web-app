@@ -28,7 +28,60 @@ namespace LechonSystem.Api.Services
         private static string NormalizeAuditText(string? value) =>
             string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
 
-        private static decimal CalculateOperationalBalanceDue(Order order, decimal paidAmount)
+        private async Task<decimal> GetNoFreebiesDiscountPerPigAsync()
+        {
+            var setting = await _context.SystemSettings
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.SettingKey == "NoFreebiesDiscountPerPig");
+            if (setting != null && decimal.TryParse(
+                    setting.SettingValue,
+                    System.Globalization.NumberStyles.Any,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var parsed) &&
+                parsed >= 0)
+            {
+                return parsed;
+            }
+
+            return 2000m;
+        }
+
+        private async Task<PromoPackage?> LoadPromoPackageAsync(string? promoPackageCode)
+        {
+            if (string.IsNullOrWhiteSpace(promoPackageCode)) return null;
+            var code = promoPackageCode.Trim();
+            return await _context.PromoPackages
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.Code == code || p.Code.ToUpper() == code.ToUpper());
+        }
+
+        private static (int WholePigCount, List<(int Kg, int Quantity)> BellyItems) ExtractCategoryCounts(
+            IEnumerable<(int ItemCategoryId, int Quantity)> items,
+            IReadOnlyDictionary<int, ItemCategory> categories)
+        {
+            int wholePigCount = 0;
+            var bellyGrouped = new Dictionary<int, int>();
+            foreach (var (categoryId, quantity) in items)
+            {
+                if (quantity <= 0 || !categories.TryGetValue(categoryId, out var category)) continue;
+                if (category.MinimumWeightKg >= 13m)
+                {
+                    wholePigCount += quantity;
+                }
+                else if (FreebiesHelper.IsBellyCategoryName(category.Name, category.MinimumWeightKg))
+                {
+                    var kg = FreebiesHelper.ExtractBellyKg(category.Name, category.MinimumWeightKg);
+                    if (kg >= 2 && kg <= 5)
+                    {
+                        bellyGrouped[kg] = bellyGrouped.GetValueOrDefault(kg) + quantity;
+                    }
+                }
+            }
+
+            return (wholePigCount, bellyGrouped.OrderBy(k => k.Key).Select(k => (k.Key, k.Value)).ToList());
+        }
+
+        internal static decimal CalculateOperationalBalanceDue(Order order, decimal paidAmount)
         {
             if (string.Equals(order.SettlementCustodyStatus, "Settled", StringComparison.OrdinalIgnoreCase))
             {
@@ -46,13 +99,16 @@ namespace LechonSystem.Api.Services
             var expectedOutstandingStoreRemittance = Math.Max(0, storeNetTotal - paidAmount);
             var isAwaitingOwnerVerification =
                 string.Equals(order.SettlementCustodyStatus, "InStaffDrawer", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(order.SettlementCustodyStatus, "PendingOwnerVerification", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(order.SettlementCustodyStatus, "AwaitingOwnerDigitalVerification", StringComparison.OrdinalIgnoreCase);
+            var shortageCredit = order.RemittanceVariance < 0m ? Math.Abs(order.RemittanceVariance) : 0m;
             var staffHasFullNetRemittance =
                 isAwaitingOwnerVerification &&
                 (paidAmount >= storeNetTotal ||
-                 (order.RiderRemittedAmount ?? 0) >= expectedOutstandingStoreRemittance ||
+                 (order.RiderRemittedAmount ?? 0) + shortageCredit >= expectedOutstandingStoreRemittance ||
                  (Math.Max(0, order.HeldByStaffAmount ?? 0) +
-                  Math.Max(0, order.DigitalTransferAmount ?? 0)) >= expectedOutstandingStoreRemittance);
+                  Math.Max(0, order.DigitalTransferAmount ?? 0) +
+                  shortageCredit) >= expectedOutstandingStoreRemittance);
 
             return staffHasFullNetRemittance ? 0 : rawBalance;
         }
@@ -60,10 +116,11 @@ namespace LechonSystem.Api.Services
         private static decimal CalculateRiderFeeSettledAtDoor(Order order, decimal paidAmount, decimal balanceDue)
         {
             var storeNetTotal = Math.Max(0, order.GrandTotal - order.DeliveryFee);
+            var shortageCredit = Math.Max(0m, -order.RemittanceVariance);
             return order.Fulfillment == FulfillmentType.Delivery &&
                    balanceDue == 0 &&
                    order.DeliveryFee > 0 &&
-                   paidAmount == storeNetTotal
+                   paidAmount + shortageCredit == storeNetTotal
                 ? order.DeliveryFee
                 : 0;
         }
@@ -92,7 +149,7 @@ namespace LechonSystem.Api.Services
         internal static bool IsPriorDayDeparture(DateTime target, DateTime departure, FulfillmentType fulfillment) =>
             departure.Date == target.Date.AddDays(-1) &&
             (fulfillment == FulfillmentType.Lalamove ||
-             (fulfillment == FulfillmentType.Delivery && departure == target.AddHours(-1)));
+             (fulfillment == FulfillmentType.Delivery && departure > target.AddDays(-1)));
 
         internal static DateTime ResolveDepartureTime(
             DateTime targetDeliveryTime,
@@ -165,7 +222,7 @@ namespace LechonSystem.Api.Services
 
             var bookingItems = request.Items.Select(item =>
                 new KitchenCapacityItem(item.ItemCategoryId, item.Quantity)).ToList();
-            var capacity = !isDraft && effectiveTargetDeliveryTime.HasValue
+            var capacity = !isDraft && !request.IsTimeTbd && effectiveTargetDeliveryTime.HasValue
                 ? await _kitchenCapacity.EvaluateAsync(effectiveTargetDeliveryTime.Value, effectiveDepartureTime,
                     request.Fulfillment, request.KitchenBranch, request.KitchenBatchCode, bookingItems, null)
                 : null;
@@ -310,6 +367,27 @@ namespace LechonSystem.Api.Services
                 order.PromoPackageCode = null;
                 order.PromoPackageLabel = null;
             }
+            else
+            {
+                var (wholePigCount, bellyItems) = ExtractCategoryCounts(request.Items.Select(i => (i.ItemCategoryId, i.Quantity)), categories);
+                var promoPackage = await LoadPromoPackageAsync(order.PromoPackageCode);
+                if (promoPackage != null && string.IsNullOrWhiteSpace(order.PromoPackageLabel))
+                {
+                    order.PromoPackageLabel = promoPackage.Name;
+                }
+                var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
+                var (normalizedSummary, normalizedJson) = FreebiesHelper.NormalizeOrderFreebies(
+                    order.FreebiesConfigJson,
+                    order.FreebiesSummary,
+                    order.PromoPackageCode,
+                    order.PromoPackageLabel,
+                    promoPackage,
+                    wholePigCount,
+                    bellyItems,
+                    noFreebiesDiscount);
+                order.FreebiesSummary = normalizedSummary;
+                order.FreebiesConfigJson = normalizedJson;
+            }
 
             _context.Orders.Add(order);
             await _context.SaveChangesAsync();
@@ -382,17 +460,25 @@ namespace LechonSystem.Api.Services
 
         private void RecordCapacityOverride(Order order, KitchenCapacityEvaluation capacity)
         {
-            var result = capacity.CanFitWithOwnerSqueeze ? "belly squeeze" : "force-book";
             var note = order.CapacityOverrideReason is null ? string.Empty : $" Reason: {order.CapacityOverrideReason}";
-            _context.OrderAuditLogs.Add(new OrderAuditLog
+            void Record(string action, string changes) => _context.OrderAuditLogs.Add(new OrderAuditLog
             {
                 OrderId = order.Id,
-                ActionType = "Kitchen Capacity Override",
-                Changes = $"Owner approved pit capacity override / {result} ({capacity.ProjectedPits}/{capacity.MaxPits} pits). " +
-                    $"Squeezed projection: {capacity.SqueezedProjectedPits}/{capacity.MaxPits} pits.{note}",
+                ActionType = action,
+                Changes = changes + note,
                 ChangedBy = CurrentUser,
                 Timestamp = DateTime.UtcNow
             });
+
+            if (capacity.ViolatesEarliestSalang)
+                Record("Owner VIP Early Salang Override",
+                    FormattableString.Invariant($"Owner approved early Salang at {capacity.ComputedSalangTime:MMM dd, yyyy h:mm tt} before kitchen opening at {capacity.EarliestAllowedSalangTime:MMM dd, yyyy h:mm tt}."));
+            if (capacity.ProjectedPits > capacity.MaxPits)
+            {
+                var result = capacity.CanFitWithOwnerSqueeze ? "belly squeeze" : "force-book";
+                Record("Kitchen Capacity Override", $"Owner approved pit capacity override / {result} ({capacity.ProjectedPits}/{capacity.MaxPits} pits). " +
+                    $"Squeezed projection: {capacity.SqueezedProjectedPits}/{capacity.MaxPits} pits.");
+            }
         }
 
         public async Task<bool> ConfirmPaymentAsync(int orderId)
@@ -514,27 +600,6 @@ namespace LechonSystem.Api.Services
 
         public async Task<List<OrderDirectoryDto>> GetOrderDirectoryAsync(string? searchTerm, string? filterTab, DateTime? date = null)
         {
-            // Safe Data Self-Heal: Auto-heal any active orders accidentally saved with Year < 2025 (e.g. 2016 typo)
-            var corruptedOrders = await _context.Orders
-                .Where(o => !o.IsDraft && !o.IsCancelled && o.TargetDeliveryTime.HasValue && o.TargetDeliveryTime.Value.Year < 2025)
-                .ToListAsync();
-
-            if (corruptedOrders.Any())
-            {
-                foreach (var corrupted in corruptedOrders)
-                {
-                    if (corrupted.TargetDeliveryTime.HasValue)
-                    {
-                        corrupted.TargetDeliveryTime = PhilippineTime.NormalizeYear(corrupted.TargetDeliveryTime.Value);
-                    }
-                    if (corrupted.RiderDepartureTime.HasValue && corrupted.RiderDepartureTime.Value.Year < 2025)
-                    {
-                        corrupted.RiderDepartureTime = PhilippineTime.NormalizeYear(corrupted.RiderDepartureTime.Value);
-                    }
-                }
-                await _context.SaveChangesAsync();
-            }
-
             var query = _context.Orders.AsNoTracking().AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(searchTerm))
@@ -615,6 +680,7 @@ namespace LechonSystem.Api.Services
             var recentCutoff = DateTime.UtcNow.AddHours(-48);
 
             var directory = await query
+                .AsSplitQuery()
                 .Select(o => new OrderDirectoryDto
                 {
                     Id = o.Id,
@@ -645,9 +711,12 @@ namespace LechonSystem.Api.Services
                     BalanceDue = o.SettlementCustodyStatus == "Settled"
                         ? 0
                         : o.Fulfillment == FulfillmentType.Delivery
-                          && o.SettlementCustodyStatus == "InStaffDrawer"
+                          && (o.SettlementCustodyStatus == "InStaffDrawer"
+                              || o.SettlementCustodyStatus == "PendingOwnerVerification"
+                              || o.SettlementCustodyStatus == "AwaitingOwnerDigitalVerification")
                           && (o.Downpayment >= (o.GrandTotal - o.DeliveryFee)
-                              || (o.RiderRemittedAmount ?? 0) >= ((o.GrandTotal - o.DeliveryFee) - o.Downpayment))
+                              || ((o.RiderRemittedAmount ?? 0) + (o.RemittanceVariance < 0m ? -o.RemittanceVariance : 0m)) >= ((o.GrandTotal - o.DeliveryFee) - o.Downpayment)
+                              || ((o.HeldByStaffAmount ?? 0) + (o.DigitalTransferAmount ?? 0) + (o.RemittanceVariance < 0m ? -o.RemittanceVariance : 0m)) >= ((o.GrandTotal - o.DeliveryFee) - o.Downpayment))
                             ? 0
                             : (o.GrandTotal - o.Downpayment) > 0 ? (o.GrandTotal - o.Downpayment) : 0,
                     IsTrustedCustomer = o.IsTrustedCustomer,
@@ -662,6 +731,12 @@ namespace LechonSystem.Api.Services
                     HeldPaymentMethod = o.HeldByStaffMethod,
                     IsRemittedToOwner = o.SettlementCustodyStatus == "Settled",
                     RiderName = o.DeliveryTrip != null ? o.DeliveryTrip.RiderName : o.RiderSignedBy,
+                    ExpectedNetRemittance = o.Fulfillment != FulfillmentType.Delivery ? 0m
+                        : o.RemittanceVariance != 0m && o.RiderRemittedAmount.HasValue
+                            ? o.RiderRemittedAmount.Value - o.RemittanceVariance
+                            : Math.Max(0m, (o.GrandTotal > 0m ? o.GrandTotal - o.DeliveryFee : o.Price - o.Discount) - o.Downpayment),
+                    RemittanceVariance = o.RemittanceVariance,
+                    RiderShortageCollected = o.RiderShortageCollected,
                     IsOwnerConfirmed = o.IsOwnerConfirmed,
                     OwnerConfirmedAt = o.OwnerConfirmedAt,
                     OwnerConfirmedBy = o.OwnerConfirmedBy,
@@ -679,19 +754,83 @@ namespace LechonSystem.Api.Services
                 })
                 .ToListAsync();
 
-            var directoryOrderIds = directory.Select(o => o.Id).ToList();
+            if (directory.Count == 0) return directory;
+
+            var directoryOrderIds = query.Select(o => o.Id);
             var directoryPayments = await _context.PaymentLogs
                 .AsNoTracking()
                 .Where(p => directoryOrderIds.Contains(p.OrderId) &&
                             p.Status == PaymentStatus.Success &&
                             !p.IsVoided)
-                .Select(p => new { p.OrderId, p.PaymentMethod, p.Provider, p.Amount })
+                .GroupBy(p => new { p.OrderId, p.PaymentMethod, p.Provider })
+                .Select(g => new { g.Key.OrderId, g.Key.PaymentMethod, g.Key.Provider, Amount = g.Sum(p => p.Amount) })
                 .ToListAsync();
+            var paymentsByOrder = directoryPayments.ToLookup(p => p.OrderId);
+
+            var promoCodes = directory
+                .Select(o => o.PromoPackageCode)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Cast<string>()
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var promosByCode = promoCodes.Count == 0
+                ? new Dictionary<string, PromoPackage>(StringComparer.OrdinalIgnoreCase)
+                : (await _context.PromoPackages
+                    .AsNoTracking()
+                    .Where(p => promoCodes.Contains(p.Code))
+                    .Select(p => new PromoPackage
+                    {
+                        Code = p.Code,
+                        DiscountAmount = p.DiscountAmount,
+                        IncludedItemsJson = p.IncludedItemsJson,
+                        SeasonScope = p.SeasonScope
+                    })
+                    .ToListAsync())
+                    .ToDictionary(p => p.Code, StringComparer.OrdinalIgnoreCase);
+            var hasFreebiesConfig = promoCodes.Count > 0 || directory.Any(o => !string.IsNullOrWhiteSpace(o.FreebiesConfigJson));
+            var noFreebiesDiscount = hasFreebiesConfig ? await GetNoFreebiesDiscountPerPigAsync() : 2000m;
 
             foreach (var item in directory)
             {
-                item.PaymentChannelsSummary = directoryPayments
-                    .Where(p => p.OrderId == item.Id)
+                if (!string.IsNullOrWhiteSpace(item.PromoPackageCode) || !string.IsNullOrWhiteSpace(item.FreebiesConfigJson))
+                {
+                    PromoPackage? promoPkg = null;
+                    if (!string.IsNullOrWhiteSpace(item.PromoPackageCode))
+                    {
+                        promosByCode.TryGetValue(item.PromoPackageCode, out promoPkg);
+                    }
+                    var wholePigCount = item.Items
+                        .Where(i => i.MinimumWeightKg >= 13m)
+                        .Sum(i => i.Quantity);
+                    var bellyGrouped = new Dictionary<int, int>();
+                    foreach (var line in item.Items)
+                    {
+                        if (line.Quantity <= 0) continue;
+                        if (FreebiesHelper.IsBellyCategoryName(line.CategoryName, line.MinimumWeightKg))
+                        {
+                            var kg = FreebiesHelper.ExtractBellyKg(line.CategoryName, line.MinimumWeightKg);
+                            if (kg >= 2 && kg <= 5)
+                                bellyGrouped[kg] = bellyGrouped.GetValueOrDefault(kg) + line.Quantity;
+                        }
+                    }
+                    var bellyItems = bellyGrouped.OrderBy(k => k.Key).Select(k => (k.Key, k.Value)).ToList();
+                    var (resolvedSummary, _) = FreebiesHelper.NormalizeOrderFreebies(
+                        item.FreebiesConfigJson,
+                        item.FreebiesSummary,
+                        item.PromoPackageCode,
+                        item.PromoPackageLabel,
+                        promoPkg,
+                        wholePigCount,
+                        bellyItems,
+                        noFreebiesDiscount,
+                        includeConfig: false);
+                    if (!string.IsNullOrWhiteSpace(resolvedSummary))
+                    {
+                        item.FreebiesSummary = resolvedSummary;
+                    }
+                }
+
+                item.PaymentChannelsSummary = paymentsByOrder[item.Id]
                     .GroupBy(p => PaymentChannels.Normalize(p.PaymentMethod, PaymentChannels.FromProvider(p.Provider)))
                     .Select(g => new PaymentChannelTotalDto
                     {
@@ -858,7 +997,7 @@ namespace LechonSystem.Api.Services
                         request.Fulfillment);
             }
 
-            if (!requestedDraft && !order.IsCancelled && effectiveTargetDeliveryTime.HasValue)
+            if (!requestedDraft && !request.IsTimeTbd && !order.IsCancelled && effectiveTargetDeliveryTime.HasValue)
             {
                 var branch = string.IsNullOrWhiteSpace(request.KitchenBranch) ? order.KitchenBranch : request.KitchenBranch;
                 var sameSchedule = !wasDraft && order.TargetDeliveryTime == effectiveTargetDeliveryTime &&
@@ -884,7 +1023,7 @@ namespace LechonSystem.Api.Services
                     .OrderBy(item => item.Id);
                 var unchangedReservation = sameSchedule && sameBatch && previousRoasts.SequenceEqual(requestedRoasts);
                 var explicitlyApproved = isOwner && request.CapacityOverrideApproved;
-                RequireCapacityApproval(capacity, explicitlyApproved || unchangedReservation);
+                RequireCapacityApproval(capacity, explicitlyApproved || (unchangedReservation && !capacity.ViolatesEarliestSalang));
 
                 order.KitchenBranch = capacity.BranchCode;
                 order.KitchenBatchCode = capacity.IncomingPits > 0 ? capacity.BatchCode : null;
@@ -934,26 +1073,61 @@ namespace LechonSystem.Api.Services
             if (oldRemarks != newRemarks)
                 auditChanges.Add($"Remarks changed from '{oldRemarks}' to '{newRemarks}'");
 
-            var freebiesSummaryChanged = request.FreebiesSummary != null &&
-                !string.Equals(order.FreebiesSummary, request.FreebiesSummary, StringComparison.Ordinal);
-            var freebiesConfigChanged = request.FreebiesConfigJson != null &&
-                !string.Equals(order.FreebiesConfigJson, request.FreebiesConfigJson, StringComparison.Ordinal);
+            var effectivePromoCode = request.PromoPackageCode == null
+                ? order.PromoPackageCode
+                : (string.IsNullOrWhiteSpace(request.PromoPackageCode) ? null : request.PromoPackageCode.Trim());
+            var effectivePromoLabel = request.PromoPackageCode == null
+                ? order.PromoPackageLabel
+                : (string.IsNullOrWhiteSpace(request.PromoPackageLabel) ? null : request.PromoPackageLabel.Trim());
+            PromoPackage? effectivePromoPackage = null;
+            string? resolvedFreebiesSummary = null;
+            string? resolvedFreebiesConfigJson = null;
+
+            if (!isNonLechonOrder)
+            {
+                effectivePromoPackage = await LoadPromoPackageAsync(effectivePromoCode);
+                if (string.IsNullOrWhiteSpace(effectivePromoLabel) && effectivePromoPackage != null)
+                {
+                    effectivePromoLabel = effectivePromoPackage.Name;
+                }
+
+                var (wholePigCount, bellyItems) = ExtractCategoryCounts(
+                    request.Items.Select(i => (i.ItemCategoryId, i.Quantity)),
+                    requestedCategories);
+                var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
+                (resolvedFreebiesSummary, resolvedFreebiesConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
+                    request.FreebiesConfigJson ?? order.FreebiesConfigJson,
+                    request.FreebiesSummary ?? order.FreebiesSummary,
+                    effectivePromoCode,
+                    effectivePromoLabel,
+                    effectivePromoPackage,
+                    wholePigCount,
+                    bellyItems,
+                    noFreebiesDiscount);
+            }
+
+            var freebiesSummaryChanged = !isNonLechonOrder &&
+                resolvedFreebiesSummary != null &&
+                !string.Equals(order.FreebiesSummary, resolvedFreebiesSummary, StringComparison.Ordinal);
+            var freebiesConfigChanged = !isNonLechonOrder &&
+                resolvedFreebiesConfigJson != null &&
+                !string.Equals(order.FreebiesConfigJson, resolvedFreebiesConfigJson, StringComparison.Ordinal);
             var promoPackageChanged = request.PromoPackageCode != null &&
-                (!string.Equals(order.PromoPackageCode, request.PromoPackageCode, StringComparison.OrdinalIgnoreCase) ||
-                 !string.Equals(order.PromoPackageLabel, request.PromoPackageLabel, StringComparison.Ordinal));
+                (!string.Equals(order.PromoPackageCode, effectivePromoCode, StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(order.PromoPackageLabel, effectivePromoLabel, StringComparison.Ordinal));
 
             if (freebiesSummaryChanged)
             {
-                auditChanges.Add($"Freebies package changed from '{order.FreebiesSummary ?? "None"}' to '{request.FreebiesSummary ?? "None"}'");
+                auditChanges.Add($"Freebies package changed from '{order.FreebiesSummary ?? "None"}' to '{resolvedFreebiesSummary ?? "None"}'");
             }
             else if (freebiesConfigChanged)
             {
-                auditChanges.Add($"Freebies package customization changed for '{request.FreebiesSummary ?? order.FreebiesSummary ?? "Standard Freebies"}'");
+                auditChanges.Add($"Freebies package customization changed for '{resolvedFreebiesSummary ?? order.FreebiesSummary ?? "Standard Freebies"}'");
             }
 
             if (promoPackageChanged)
             {
-                auditChanges.Add($"Promo package changed from '{order.PromoPackageLabel ?? order.PromoPackageCode ?? "Legacy"}' to '{request.PromoPackageLabel ?? request.PromoPackageCode ?? "Legacy"}'");
+                auditChanges.Add($"Promo package changed from '{order.PromoPackageLabel ?? order.PromoPackageCode ?? "Legacy"}' to '{effectivePromoLabel ?? effectivePromoCode ?? "Legacy"}'");
             }
 
             if (order.Discount != request.Discount)
@@ -1001,6 +1175,7 @@ namespace LechonSystem.Api.Services
                 var rider = request.Fulfillment == FulfillmentType.Delivery && !requestedDraft
                     ? SplitRiderService.NormalizeName(request.AssignedRiderName)
                     : null;
+                RiderRegistrationHelper.ValidateRiderNameOrThrow(rider);
                 if (rider is not null && !SplitRiderService.SameName(rider, order.DeliveryTrip?.RiderName))
                 {
                     await RiderRegistrationHelper.EnsureRiderRegisteredAsync(_context, rider);
@@ -1053,22 +1228,21 @@ namespace LechonSystem.Api.Services
                 order.PromoPackageCode = null;
                 order.PromoPackageLabel = null;
             }
-            else if (!string.IsNullOrWhiteSpace(request.FreebiesSummary))
+            else
             {
-                order.FreebiesSummary = request.FreebiesSummary;
-            }
-            if (!isNonLechonOrder && request.FreebiesConfigJson != null)
-            {
-                order.FreebiesConfigJson = request.FreebiesConfigJson;
-            }
-            if (!isNonLechonOrder && request.PromoPackageCode != null)
-            {
-                order.PromoPackageCode = string.IsNullOrWhiteSpace(request.PromoPackageCode)
-                    ? null
-                    : request.PromoPackageCode.Trim();
-                order.PromoPackageLabel = string.IsNullOrWhiteSpace(request.PromoPackageLabel)
-                    ? null
-                    : request.PromoPackageLabel.Trim();
+                if (!string.IsNullOrWhiteSpace(resolvedFreebiesSummary))
+                {
+                    order.FreebiesSummary = resolvedFreebiesSummary;
+                }
+                if (resolvedFreebiesConfigJson != null)
+                {
+                    order.FreebiesConfigJson = resolvedFreebiesConfigJson;
+                }
+                if (request.PromoPackageCode != null)
+                {
+                    order.PromoPackageCode = effectivePromoCode;
+                    order.PromoPackageLabel = effectivePromoLabel;
+                }
             }
             order.Discount = request.Discount;
             order.GrandTotal = request.GrandTotal;
@@ -1316,6 +1490,7 @@ namespace LechonSystem.Api.Services
         public async Task<List<OrderAuditLog>> GetOrderAuditLogsAsync(int orderId)
         {
             return await _context.OrderAuditLogs
+                .AsNoTracking()
                 .Where(log => log.OrderId == orderId)
                 .OrderByDescending(log => log.Timestamp)
                 .ToListAsync();
@@ -1338,14 +1513,36 @@ namespace LechonSystem.Api.Services
         public async Task<OrderDetailsDto?> GetOrderDetailsAsync(int orderId)
         {
             var order = await _context.Orders
+                .AsNoTracking()
+                .AsSplitQuery()
                 .Include(o => o.OrderItems)
                     .ThenInclude(i => i.ItemCategory)
                 .Include(o => o.OrderItems)
                     .ThenInclude(i => i.FulfilledItemCategory)
-                .AsNoTracking()
                 .FirstOrDefaultAsync(o => o.Id == orderId);
 
             if (order == null) return null;
+
+            var grossTotalForExpected = order.GrandTotal > 0m
+                ? order.GrandTotal
+                : (order.Price + order.DeliveryFee - order.Discount);
+            var expectedNetRemittance = order.Fulfillment != FulfillmentType.Delivery ? 0m
+                : order.RemittanceVariance != 0m && order.RiderRemittedAmount.HasValue
+                    ? order.RiderRemittedAmount.Value - order.RemittanceVariance
+                    : Math.Max(0m, grossTotalForExpected - order.Downpayment - order.DeliveryFee);
+
+            var detailPromoPackage = await LoadPromoPackageAsync(order.PromoPackageCode);
+            var (detailWholePigCount, detailBellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
+            var detailNoFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
+            var (detailSummary, detailConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
+                order.FreebiesConfigJson,
+                order.FreebiesSummary,
+                order.PromoPackageCode,
+                order.PromoPackageLabel,
+                detailPromoPackage,
+                detailWholePigCount,
+                detailBellyItems,
+                detailNoFreebiesDiscount);
 
             var dto = new OrderDetailsDto
             {
@@ -1366,10 +1563,10 @@ namespace LechonSystem.Api.Services
                 DeliveryFee = order.DeliveryFee,
                 Downpayment = order.Downpayment,
                 DownpaymentMethod = order.DownpaymentMethod,
-                FreebiesSummary = order.FreebiesSummary,
-                FreebiesConfigJson = order.FreebiesConfigJson,
+                FreebiesSummary = detailSummary ?? order.FreebiesSummary,
+                FreebiesConfigJson = detailConfigJson ?? order.FreebiesConfigJson,
                 PromoPackageCode = order.PromoPackageCode,
-                PromoPackageLabel = order.PromoPackageLabel,
+                PromoPackageLabel = order.PromoPackageLabel ?? detailPromoPackage?.Name,
                 Discount = order.Discount,
                 GrandTotal = order.GrandTotal,
                 BalanceDue = CalculateOperationalBalanceDue(order, order.Downpayment),
@@ -1402,6 +1599,14 @@ namespace LechonSystem.Api.Services
                 DigitalTransferMethod = order.DigitalTransferMethod,
                 DigitalTransferAmount = order.DigitalTransferAmount,
                 DigitalReferenceNote = order.DigitalReferenceNote,
+                ExpectedNetRemittance = expectedNetRemittance,
+                RiderSignedBy = order.RiderSignedBy,
+                RiderRemittedAmount = order.RiderRemittedAmount,
+                RemittanceVariance = order.RemittanceVariance,
+                RemittanceVarianceNote = order.RemittanceVarianceNote,
+                RiderShortageCollected = order.RiderShortageCollected,
+                RiderShortageCollectedAt = order.RiderShortageCollectedAt,
+                RiderShortageCollectedBy = order.RiderShortageCollectedBy,
                 IsOwnerConfirmed = order.IsOwnerConfirmed,
                 OwnerConfirmedAt = order.OwnerConfirmedAt,
                 OwnerConfirmedBy = order.OwnerConfirmedBy,
@@ -1658,6 +1863,11 @@ namespace LechonSystem.Api.Services
                 order.RiderSignedBy = null;
                 order.RiderRemittedAmount = null;
                 order.RiderSignedAt = null;
+                order.RemittanceVariance = 0m;
+                order.RemittanceVarianceNote = null;
+                order.RiderShortageCollected = false;
+                order.RiderShortageCollectedAt = null;
+                order.RiderShortageCollectedBy = null;
             }
             var newBalance = restoredToUncollected
                 ? CalculateOperationalBalanceDue(order, order.Downpayment)

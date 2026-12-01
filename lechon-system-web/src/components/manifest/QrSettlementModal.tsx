@@ -122,10 +122,22 @@ export function QrSettlementModal({
       Number(digitalTransferAmount ?? 0) >= totalCollected)
   );
   const [directGcashRef, setDirectGcashRef] = useState<string>("");
-  const [cashAmount, setCashAmount] = useState<number>(expectedAmount);
+  const [cashReceived, setCashReceived] = useState(String(expectedAmount));
   const [digitalAmount, setDigitalAmount] = useState<number>(0);
   const [digitalMethod, setDigitalMethod] = useState<string>("GCash");
   const [digitalReference, setDigitalReference] = useState<string>("");
+  const [varianceNote, setVarianceNote] = useState("");
+  const isSplitPayment = paymentMethod === "Split";
+  const cashAmount = Number(cashReceived);
+  const hasValidCash = cashReceived.trim() !== "" && Number.isFinite(cashAmount) &&
+    cashAmount >= 0 && cashAmount === Number(cashAmount.toFixed(2));
+  const hasValidSplit = !isSplitPayment || (
+    cashAmount > 0 && digitalAmount > 0 && Number.isFinite(digitalAmount) &&
+    digitalAmount === Number(digitalAmount.toFixed(2))
+  );
+  const actualAmountReceived = Number((cashAmount + (isSplitPayment ? digitalAmount : 0)).toFixed(2));
+  const variance = Number((actualAmountReceived - expectedAmount).toFixed(2));
+  const canRecordCash = hasValidCash && hasValidSplit;
 
   // Hop 2 Counted Envelope Bills state
   const [countedBills, setCountedBills] = useState<string>("");
@@ -134,9 +146,6 @@ export function QrSettlementModal({
   const [showOverride, setShowOverride] = useState<boolean>(false);
   const [overrideRiderName, setOverrideRiderName] = useState<string>(
     riderName || ""
-  );
-  const [overrideAmount, setOverrideAmount] = useState<number | "">(
-    expectedAmount
   );
 
   const defaultStaffLabel = user?.fullName
@@ -147,9 +156,10 @@ export function QrSettlementModal({
   useEffect(() => {
     if (open) {
       setReceivedByStaff(defaultStaffLabel);
-      setCashAmount(hop1ExpectedAmount);
+      setCashReceived(String(hop1ExpectedAmount));
       setDigitalAmount(0);
       setDigitalReference("");
+      setVarianceNote("");
       setShowOverride(isUnassignedRider);
       if (isUnassignedRider) setOverrideRiderName("");
     }
@@ -178,6 +188,9 @@ export function QrSettlementModal({
 
   // Initialize or recreate QR Session when modal opens or payment method changes (Hop 1)
   useEffect(() => {
+    let active = true;
+    setSessionToken(null);
+    setErrorMessage(null);
     if (open && orderId > 0) {
       createSessionMutation.mutate(
         {
@@ -189,6 +202,7 @@ export function QrSettlementModal({
         },
         {
           onSuccess: (data) => {
+            if (!active) return;
             setSessionToken(data.token);
             const resolvedRider = data.assignedRiderName || riderName || "";
             setOverrideRiderName(
@@ -196,10 +210,10 @@ export function QrSettlementModal({
                 ? ""
                 : resolvedRider,
             );
-            setOverrideAmount(data.expectedAmount || hop1ExpectedAmount);
           },
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           onError: (err: any) => {
+            if (!active) return;
             const msg =
               err?.response?.data?.message ||
               "Failed to initialize settlement QR session.";
@@ -208,12 +222,11 @@ export function QrSettlementModal({
         }
       );
     } else {
-      setSessionToken(null);
-      setErrorMessage(null);
       setShowOverride(false);
       setDirectGcashRef("");
       setCountedBills("");
     }
+    return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, orderId, hopStage, paymentMethod, hop1ExpectedAmount]);
 
@@ -226,8 +239,12 @@ export function QrSettlementModal({
 
   // Staff validates bills received into drawer
   const handleStaffValidate = (isManualOverride: boolean = false) => {
-    if (!sessionToken) return;
-    if (paymentMethod === "Split" && digitalAmount > 0 && !digitalReference.trim()) {
+    if (!sessionToken || (!isDigitalPayment && !canRecordCash)) return;
+    if (isManualOverride && !isDigitalPayment && !/\p{L}/u.test(overrideRiderName)) {
+      setErrorMessage("Enter the rider’s name to record a manual handover.");
+      return;
+    }
+    if (isSplitPayment && !digitalReference.trim()) {
       toast.error("Please enter the Bank Name / Reference Note for the digital portion.");
       return;
     }
@@ -236,40 +253,37 @@ export function QrSettlementModal({
     staffValidateMutation.mutate(
       {
         token: sessionToken,
-        manualOverrideRiderName: isManualOverride
+        manualOverrideRiderName: isManualOverride && !isDigitalPayment
           ? overrideRiderName.trim()
           : undefined,
-        manualOverrideAmount: isManualOverride
-          ? Number(overrideAmount)
-          : undefined,
         staffName: receivedByStaff.trim() || undefined,
-        cashAmount: paymentMethod === "Split"
-          ? (isManualOverride && typeof overrideAmount === "number" ? overrideAmount : cashAmount)
+        actualAmountReceived: isDigitalPayment ? undefined : actualAmountReceived,
+        varianceNote: !isDigitalPayment && variance < 0 ? varianceNote.trim() || undefined : undefined,
+        cashAmount: isSplitPayment
+          ? cashAmount
           : isDigitalPayment ? 0 : undefined,
-        digitalAmount: paymentMethod === "Split"
+        digitalAmount: isSplitPayment
           ? digitalAmount
           : isDigitalPayment ? hop1ExpectedAmount : undefined,
-        digitalMethod: paymentMethod === "Split"
+        digitalMethod: isSplitPayment
           ? digitalMethod
           : isDigitalPayment ? paymentMethod : undefined,
         digitalReferenceNumber:
-          paymentMethod === "Split"
+          isSplitPayment
             ? digitalReference.trim() || undefined
             : isDigitalPayment ? directGcashRef.trim() || undefined : undefined,
         logSupportRiderExpense: canLogBackupFee ? logSupportRiderExpense : undefined,
       },
       {
-        onSuccess: (res) => {
+        onSuccess: () => {
           toast.success(
             isDigitalPayment
               ? "Digital transfer logged for Owner check!"
               : "Custody updated: In Staff Drawer!",
           {
             description: isDigitalPayment
-              ? `Order #${orderId} reported ₱${hop1ExpectedAmount.toLocaleString()} via ${paymentMethod}; physical drawer remains ₱0.`
-              : `Order #${orderId} cash (₱${(
-                  res.riderRemittedAmount ?? expectedAmount
-                ).toLocaleString()}) officially received into drawer custody.`,
+              ? `Order #${orderId} reported ${peso(hop1ExpectedAmount)} via ${paymentMethod}.`
+              : `Order #${orderId} cash (${peso(cashAmount)}) received into drawer custody.`,
           });
           handleClose();
           onSuccess?.();
@@ -290,7 +304,7 @@ export function QrSettlementModal({
       toast.error("Please enter the Bank Name / Reference Note.");
       return;
     }
-    handleStaffValidate(true);
+    handleStaffValidate();
   };
 
   // Owner Quick-Approve via PC shortcut (Logged In as Owner) with Counted-Amount Speed Bump
@@ -419,7 +433,9 @@ export function QrSettlementModal({
                 : "Owner Custody Verification & Ledger Close"}
           </DialogTitle>
           <DialogDescription className="text-stone-600 break-words">
-            {customerName} • {isDigitalPayment || isDigitalHop2 ? "Digital Amount" : "Net Remittance"}:{" "}
+            {customerName} • {isDigitalPayment || isDigitalHop2
+              ? "Digital Amount"
+              : hopStage === "RiderToStaff" ? "Expected Net Remittance" : "Cash to Remit"}{" "}
             <strong className="text-emerald-700 font-mono">
               ₱{(hopStage === "RiderToStaff" ? hop1ExpectedAmount : expectedAmount).toLocaleString()}
             </strong>
@@ -447,10 +463,9 @@ export function QrSettlementModal({
                 onValueChange={(val: string | null) => {
                   if (val) {
                     setPaymentMethod(val);
-                    if (val === "Split") {
-                      setCashAmount(expectedAmount);
-                      setDigitalAmount(0);
-                    }
+                    setCashReceived(String(expectedAmount));
+                    setDigitalAmount(0);
+                    setVarianceNote("");
                   }
                 }}
               >
@@ -487,43 +502,86 @@ export function QrSettlementModal({
               </label>
             )}
 
-            {paymentMethod === "Split" && (
-              <div className="grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 sm:grid-cols-2">
+            {!isDigitalPayment && (
+              <div className={cn("grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3", isSplitPayment && "sm:grid-cols-2")}>
                 <div className="space-y-1.5">
-                  <Label>Physical Cash to Drawer (₱)</Label>
+                  <Label htmlFor="actual-cash-received">Actual Cash Received (₱)</Label>
                   <Input
+                    id="actual-cash-received"
                     type="number"
-                    value={cashAmount}
+                    inputMode="decimal"
+                    min={0}
+                    step="0.01"
+                    value={cashReceived}
+                    aria-invalid={!hasValidCash}
                     onChange={(event) => {
-                      const cash = Math.max(0, Number(event.target.value) || 0);
-                      setCashAmount(cash);
-                      setOverrideAmount(cash);
-                      setDigitalAmount(Math.max(0, expectedAmount - cash));
+                      const received = event.target.value;
+                      setCashReceived(received);
+                      if (isSplitPayment && received !== "" && Number(received) >= 0) {
+                        setDigitalAmount(Math.max(0, Number((expectedAmount - Number(received)).toFixed(2))));
+                      }
                     }}
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <Label>Digital Transfer Amount (₱)</Label>
-                  <Input
-                    type="number"
-                    value={digitalAmount}
-                    onChange={(event) => setDigitalAmount(Math.max(0, Number(event.target.value) || 0))}
-                  />
-                </div>
-                <Select value={digitalMethod} onValueChange={(value) => value && setDigitalMethod(value)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="GCash">Direct GCash</SelectItem>
-                    <SelectItem value="ManualGCash">Rider GCash</SelectItem>
-                    <SelectItem value="Maya">Maya</SelectItem>
-                    <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Input
-                  value={digitalReference}
-                  onChange={(event) => setDigitalReference(event.target.value)}
-                  placeholder="Bank Name / Reference Note *"
-                />
+                {isSplitPayment && (
+                  <>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="split-digital-amount">Digital Transfer Amount (₱)</Label>
+                      <Input
+                        id="split-digital-amount"
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        step="0.01"
+                        value={digitalAmount}
+                        onChange={(event) => setDigitalAmount(Number(event.target.value))}
+                      />
+                    </div>
+                    <Select value={digitalMethod} onValueChange={(value) => value && setDigitalMethod(value)}>
+                      <SelectTrigger aria-label="Split digital method"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="GCash">Direct GCash</SelectItem>
+                        <SelectItem value="ManualGCash">Rider GCash</SelectItem>
+                        <SelectItem value="Maya">Maya</SelectItem>
+                        <SelectItem value="Bank Transfer">Bank Transfer</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      value={digitalReference}
+                      onChange={(event) => setDigitalReference(event.target.value)}
+                      placeholder="Bank Name / Reference Note *"
+                      aria-label="Split digital reference"
+                    />
+                  </>
+                )}
+                {!hasValidCash ? (
+                  <p className="text-xs text-rose-700 sm:col-span-full">Enter the counted cash as a peso amount with up to two decimal places.</p>
+                ) : !hasValidSplit ? (
+                  <p className="text-xs text-stone-700 sm:col-span-full">Enter both a cash and a digital amount for a split remittance.</p>
+                ) : variance !== 0 && (
+                  <div className={cn(
+                    "space-y-2 rounded-lg border p-2.5 text-xs sm:col-span-full",
+                    variance < 0 ? "border-amber-300 bg-amber-50 text-amber-950" : "border-sky-200 bg-sky-50 text-sky-950",
+                  )}>
+                    <p role="status" className="font-semibold">
+                      {variance < 0
+                        ? `⚠️ Rider Short by ${peso(-variance)} (Expected ${peso(expectedAmount)}) — Tracked for next remittance`
+                        : `ℹ️ Over by ${peso(variance)} (Expected ${peso(expectedAmount)})`}
+                    </p>
+                    {variance < 0 && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="rider-variance-note">Shortage Note (optional)</Label>
+                        <Input
+                          id="rider-variance-note"
+                          maxLength={300}
+                          value={varianceNote}
+                          onChange={(event) => setVarianceNote(event.target.value)}
+                          className="bg-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -668,7 +726,7 @@ export function QrSettlementModal({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 w-full">
                   <Button
                     onClick={() => handleStaffValidate(false)}
-                    disabled={!isSignedByRider || staffValidateMutation.isPending || rejectRiderMutation.isPending}
+                    disabled={!sessionToken || !isSignedByRider || !canRecordCash || staffValidateMutation.isPending || rejectRiderMutation.isPending}
                     className={`w-full h-11 inline-flex items-center justify-center font-semibold text-sm px-3 ${
                       isSignedByRider
                         ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm"
@@ -730,32 +788,10 @@ export function QrSettlementModal({
                         />
                       </div>
 
-                      <div className="space-y-1">
-                        <Label htmlFor="override-amount" className="text-[11px] font-semibold text-stone-700">
-                          {paymentMethod === "Split"
-                            ? "Counted Physical Cash Received into Drawer (₱)"
-                            : "Counted Peso Amount (₱)"}
-                        </Label>
-                        <Input
-                          id="override-amount"
-                          type="number"
-                          value={overrideAmount}
-                          onChange={(e) => {
-                            const val = e.target.value === "" ? "" : Number(e.target.value);
-                            setOverrideAmount(val);
-                            if (paymentMethod === "Split" && typeof val === "number") {
-                              setCashAmount(val);
-                              setDigitalAmount(Math.max(0, expectedAmount - val));
-                            }
-                          }}
-                          className="h-9 text-xs font-mono font-bold border-stone-300"
-                        />
-                      </div>
-
                       <Button
                         type="button"
                         onClick={() => handleStaffValidate(true)}
-                        disabled={staffValidateMutation.isPending}
+                        disabled={!sessionToken || !canRecordCash || staffValidateMutation.isPending || rejectRiderMutation.isPending}
                         variant="secondary"
                         className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs h-10"
                       >

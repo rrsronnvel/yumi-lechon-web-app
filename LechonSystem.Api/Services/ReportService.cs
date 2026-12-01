@@ -192,6 +192,9 @@ public class ReportService : IReportService
             TotalCollected = totalCollected,
             TotalOutstandingBalance = activeOrders.Sum(order =>
             {
+                if (OrderService.CalculateOperationalBalanceDue(order, order.Downpayment) == 0m)
+                    return 0m;
+
                 var total = GetOrderTotal(order);
                 var held = order.SettlementCustodyStatus == "InStaffDrawer"
                     ? Math.Max(0, order.HeldByStaffAmount ?? 0)

@@ -181,12 +181,34 @@ namespace LechonSystem.Api.Services
                 .OrderByDescending(o => o.CreatedAt)
                 .ToListAsync();
 
+            var promoCodes = orders
+                .Where(o => !string.IsNullOrWhiteSpace(o.PromoPackageCode))
+                .Select(o => o.PromoPackageCode!)
+                .Distinct()
+                .ToList();
+
+            var promosByCode = await _context.PromoPackages
+                .AsNoTracking()
+                .Where(p => promoCodes.Contains(p.Code) || p.Code == "REGULAR_LESS_2K")
+                .ToDictionaryAsync(p => p.Code, StringComparer.OrdinalIgnoreCase);
+
+            decimal noFreebiesDiscount = promosByCode.TryGetValue("REGULAR_LESS_2K", out var regLess2k) &&
+                                         regLess2k.DiscountAmount > 0m
+                ? regLess2k.DiscountAmount
+                : 2000m;
+
             return orders.Select(o =>
             {
                 var itemParts = o.OrderItems
                     .Select(oi => $"{oi.Quantity}x {oi.ItemCategory?.Name ?? "Lechon"}")
                     .ToList();
                 if (!string.IsNullOrWhiteSpace(o.AddOns)) itemParts.Add(o.AddOns.Trim());
+
+                PromoPackage? promoPkg = null;
+                if (!string.IsNullOrWhiteSpace(o.PromoPackageCode))
+                {
+                    promosByCode.TryGetValue(o.PromoPackageCode, out promoPkg);
+                }
 
                 return new PendingOwnerConfirmationDto
                 {
@@ -198,7 +220,7 @@ namespace LechonSystem.Api.Services
                     Source = o.Source,
                     TargetDeliveryTime = o.TargetDeliveryTime,
                     ItemsSummary = itemParts.Count > 0 ? string.Join(", ", itemParts) : "Lechon Reservation",
-                    FreebiesSummary = o.FreebiesSummary,
+                    FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(o, promoPkg, noFreebiesDiscount),
                     FreebiesConfigJson = o.FreebiesConfigJson,
                     DeliveryFee = o.DeliveryFee,
                     GrandTotal = o.GrandTotal,

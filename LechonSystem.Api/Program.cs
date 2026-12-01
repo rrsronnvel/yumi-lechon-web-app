@@ -5,7 +5,9 @@ using LechonSystem.Api.Interfaces;
 using LechonSystem.Api.Models;
 using LechonSystem.Api.Common;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.IdentityModel.Tokens;
+using System.IO.Compression;
 using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -90,6 +92,26 @@ builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 builder.Services.AddOpenApi();
 
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+    options.MimeTypes = ResponseCompressionDefaults.MimeTypes.Concat(new[]
+    {
+        "application/json",
+        "application/json; charset=utf-8"
+    });
+});
+builder.Services.Configure<BrotliCompressionProviderOptions>(options =>
+{
+    options.Level = CompressionLevel.Fastest;
+});
+builder.Services.Configure<GzipCompressionProviderOptions>(options =>
+{
+    options.Level = CompressionLevel.Fastest;
+});
+
 // ==========================================
 // THE POINT OF NO RETURN
 // This bakes the services container permanently
@@ -102,6 +124,24 @@ var app = builder.Build();
 using (var scope = app.Services.CreateScope())
 {
     var context = scope.ServiceProvider.GetRequiredService<LechonDbContext>();
+    await context.Database.ExecuteSqlRawAsync(@"
+        IF COL_LENGTH('Orders', 'RemittanceVariance') IS NULL
+            ALTER TABLE Orders ADD RemittanceVariance decimal(18,2) NOT NULL
+                CONSTRAINT DF_Orders_RemittanceVariance DEFAULT (0) WITH VALUES;
+
+        IF COL_LENGTH('Orders', 'RemittanceVarianceNote') IS NULL
+            ALTER TABLE Orders ADD RemittanceVarianceNote nvarchar(300) NULL;
+
+        IF COL_LENGTH('Orders', 'RiderShortageCollected') IS NULL
+            ALTER TABLE Orders ADD RiderShortageCollected bit NOT NULL
+                CONSTRAINT DF_Orders_RiderShortageCollected DEFAULT (0) WITH VALUES;
+
+        IF COL_LENGTH('Orders', 'RiderShortageCollectedAt') IS NULL
+            ALTER TABLE Orders ADD RiderShortageCollectedAt datetime2 NULL;
+
+        IF COL_LENGTH('Orders', 'RiderShortageCollectedBy') IS NULL
+            ALTER TABLE Orders ADD RiderShortageCollectedBy nvarchar(150) NULL;
+    ");
     await KitchenCapacitySchema.InitializeAsync(context);
     await SplitRiderSchema.InitializeAsync(context);
 
@@ -274,6 +314,62 @@ using (var scope = app.Services.CreateScope())
            OR FreebiesSummary LIKE N'%' + {brokenPesoAmount} + N'%';
     ");
 
+    // Idempotent startup self-heal (Development + Production):
+    // Backfill 10-dish promoCounts and complete FreebiesSummary on promo-coded
+    // non-cancelled orders saved with legacy 7-key serialization (e.g. #110626-006
+    // missing Fried Chicken / Shanghai / Bopis), preserving rawInnards and bellyCounts.
+    {
+        var allPromoPackages = await context.PromoPackages
+            .AsNoTracking()
+            .ToDictionaryAsync(p => p.Code, StringComparer.OrdinalIgnoreCase);
+
+        var promoCandidateOrders = await context.Orders
+            .Include(o => o.OrderItems)
+                .ThenInclude(oi => oi.ItemCategory)
+            .Where(o => !o.IsCancelled
+                     && o.PromoPackageCode != null
+                     && o.PromoPackageCode != string.Empty)
+            .ToListAsync();
+
+        var healedOrdersCount = 0;
+        foreach (var candidateOrder in promoCandidateOrders)
+        {
+            if (string.IsNullOrWhiteSpace(candidateOrder.PromoPackageCode) ||
+                !allPromoPackages.TryGetValue(candidateOrder.PromoPackageCode, out var promoPkg))
+            {
+                continue;
+            }
+
+            if (!FreebiesHelper.HasExtendedPromoDishes(promoPkg.IncludedItemsJson) &&
+                !promoPkg.Code.StartsWith("DEC_", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(promoPkg.SeasonScope, "DecemberPeak", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var (wholePigCount, bellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(candidateOrder.OrderItems);
+            if (FreebiesHelper.NeedsPromoSelfHeal(
+                    candidateOrder,
+                    promoPkg,
+                    wholePigCount,
+                    bellyItems,
+                    out var repairedSummary,
+                    out var repairedConfigJson))
+            {
+                candidateOrder.FreebiesSummary = repairedSummary;
+                candidateOrder.FreebiesConfigJson = repairedConfigJson;
+                candidateOrder.UpdatedAt = DateTime.UtcNow;
+                healedOrdersCount++;
+            }
+        }
+
+        if (healedOrdersCount > 0)
+        {
+            await context.SaveChangesAsync();
+            Console.WriteLine($"[Self-Heal] Updated {healedOrdersCount} promo order(s) with complete 10-dish FreebiesConfigJson and FreebiesSummary.");
+        }
+    }
+
     // The real October ledger is compiled into the API so Development and
     // Production seed identically without requiring the source workbook.
     await October2026ExpenseSeed.SeedAsync(context);
@@ -402,7 +498,9 @@ using (var scope = app.Services.CreateScope())
         await November15QaDataSeed.SeedAsync(context);
         await December2026PromoQaSeed.SeedAsync(context);
         await November23QaDataSeed.SeedAsync(context);
-        await November25QaDataSeed.SeedAsync(context, scope.ServiceProvider.GetRequiredService<ISchedulingService>());
+        var scheduling = scope.ServiceProvider.GetRequiredService<ISchedulingService>();
+        await November25QaDataSeed.SeedAsync(context, scheduling);
+        await December01CapacityV2QaSeed.SeedAsync(context, scheduling);
     }
 
     // Idempotent text repair only: correct known historical UTF-8/Windows-1252
@@ -527,6 +625,7 @@ using (var scope = app.Services.CreateScope())
         WHERE o.SettlementCustodyStatus = N'InStaffDrawer'
           AND ISNULL(o.HeldByStaffAmount, 0) = 0
           AND ISNULL(o.DigitalTransferAmount, 0) = 0
+          AND ISNULL(o.RemittanceVariance, 0) = 0
           AND o.TargetDeliveryTime >= CAST(GETDATE() AS date)
           AND lt.TotalPaid < o.GrandTotal;
 
@@ -625,14 +724,16 @@ using (var scope = app.Services.CreateScope())
             var item = order.OrderItems.First(orderItem => orderItem.Id == schedule.OrderItemId);
             var categoryId = item.FulfilledItemCategoryId ?? item.ItemCategoryId;
             cookingProfiles.TryGetValue(categoryId, out var profile);
-            var packagingMinutes = profile?.PackagingDurationMinutes ?? 30;
+            var legacyPackagingMinutes = profile?.PackagingDurationMinutes ?? KitchenCapacityService.PackagingMinutes;
+            var packagingStart = departure.AddMinutes(-KitchenCapacityService.PackagingMinutes);
             var salangMinutes = profile?.SalangDurationMinutes ?? 180;
             var tahiMinutes = profile?.TahiDurationMinutes ?? 60;
-            var isNotDepartureAnchored = schedule.PackagingStartTime != departure.AddMinutes(-packagingMinutes);
+            var isNotDepartureAnchored = schedule.PackagingStartTime != packagingStart &&
+                schedule.PackagingStartTime != departure.AddMinutes(-legacyPackagingMinutes);
             if (!departureWasCorrupt && !hasInconsistentTimeline && !isNotDepartureAnchored) continue;
 
             schedule.TargetDeliveryTime = target;
-            schedule.PackagingStartTime = departure.AddMinutes(-packagingMinutes);
+            schedule.PackagingStartTime = packagingStart;
             schedule.SalangStartTime = schedule.PackagingStartTime.AddMinutes(-salangMinutes);
             schedule.TahiStartTime = schedule.SalangStartTime.AddMinutes(-tahiMinutes);
             schedule.IsManualOverride = false;
@@ -783,6 +884,8 @@ using (var scope = app.Services.CreateScope())
 app.MapOpenApi();
 app.UseSwagger();
 app.UseSwaggerUI();
+
+app.UseResponseCompression();
 
 // 🟢 Use CORS right before mapping routes
 app.UseCors("AllowReactApp"); 

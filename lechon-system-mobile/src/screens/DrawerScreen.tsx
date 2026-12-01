@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   StyleSheet,
   View,
   Text,
   ScrollView,
+  FlatList,
   Pressable,
   TextInput,
   Modal,
@@ -11,6 +12,7 @@ import {
   RefreshControl,
   Alert,
   Platform,
+  type ListRenderItem,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import QRCode from 'react-native-qrcode-svg';
@@ -31,18 +33,28 @@ import {
   useSettleManualPaymentMutation,
   useToggleDownpaymentRemittanceMutation,
   useVerifyDigitalSettlementMutation,
-  PendingLalamoveSettlement,
-  DownpaymentTrackerItem,
+  useOpenRiderShortages,
+  type PendingLalamoveSettlement,
+  type PendingPickupSettlement,
+  type PendingSettlementDrop,
+  type DownpaymentTrackerItem,
+  type RiderShortage,
 } from '../hooks/useManifest';
+import { useDebouncedSearch } from '../hooks/useDebouncedSearch';
 import WalkInBadge from '../components/orders/WalkInBadge';
 import OrderDossierModal from '../components/orders/OrderDossierModal';
 import RiderAssignmentPanel from '../components/orders/RiderAssignmentPanel';
+import RiderRemittanceFields, { RemittanceVarianceFields, RiderVariancePill } from '../components/orders/RiderRemittanceFields';
+import RiderShortageCollectionForm from '../components/orders/RiderShortageCollectionForm';
 import { isWalkInOrder } from '../utils/walkIn';
 import { isTentativeEvent, sortManifestItemsByDateAscending, type ManifestListItem } from '../utils/manifestDates';
 import { describeSupportRider, supportRiderExpenseLabel, type SupportRiderPlan } from '../utils/riderAssignment';
+import { calculateRemittanceVariance, expectedRiderRemittance, formatPeso, parsePesoInput } from '../utils/riderRemittance';
 
 type DrawerTabKey = 'hop2' | 'riders' | 'pickups' | 'downpayments' | 'lalamove';
 type DpFilterKey = 'all' | 'cash' | 'digital' | 'walkin' | 'unremitted' | 'remitted';
+const DRAWER_PAGE_SIZE = 25;
+const EMPTY_ROWS: never[] = [];
 
 interface DigitalVerifyTarget {
   orderId: number;
@@ -70,12 +82,19 @@ function getPendingDigitalMethod(item: PendingDigitalFields): string | null {
   return item.pendingDigitalMethod ?? item.digitalTransferMethod ?? null;
 }
 
+function isPhysicalDrawerStatus(status?: string | null): boolean {
+  return status === 'InStaffDrawer' || status === 'PendingOwnerVerification';
+}
+
 function isAwaitingOwnerStatus(status?: string | null): boolean {
-  return (
-    status === 'InStaffDrawer' ||
+  return isPhysicalDrawerStatus(status) ||
     status === 'AwaitingOwnerDigitalVerification' ||
-    status === 'PendingDigitalCheck'
-  );
+    status === 'PendingDigitalCheck';
+}
+
+function isUnassignedRiderName(name?: string | null): boolean {
+  const normalized = name?.trim().toLowerCase();
+  return !normalized || normalized === 'unassigned';
 }
 
 function isCashDownpayment(item: DownpaymentTrackerItem): boolean {
@@ -130,13 +149,10 @@ function matchesManifestSearch(
   },
   query: string
 ) {
-  const normalizedQuery = query.trim().toLowerCase();
-  if (!normalizedQuery) return true;
+  if (!query) return true;
 
   const orderId = item.orderId ?? item.id;
-  const normalizedOrderQuery = normalizedQuery.startsWith('#')
-    ? normalizedQuery.slice(1)
-    : normalizedQuery;
+  const normalizedOrderQuery = query.replace(/^#/, '');
   const orderReference = String(item.orderReference ?? '')
     .toLowerCase()
     .replace(/^#/, '');
@@ -155,7 +171,7 @@ function matchesManifestSearch(
     textValues.some((value) =>
       String(value ?? '')
         .toLowerCase()
-        .includes(normalizedQuery)
+        .includes(query)
     )
   );
 }
@@ -176,6 +192,9 @@ interface ActiveModalState extends SupportRiderPlan {
   totalCollected?: number;
   deliveryFee?: number;
   isTrustedCustomer?: boolean;
+  remittanceVariance?: number;
+  expectedNetRemittance?: number;
+  riderShortageCollected?: boolean;
 }
 
 const PHILIPPINE_TIME_ZONE = 'Asia/Manila';
@@ -370,7 +389,679 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
   );
 });
 
-export default function DrawerScreen() {
+interface Hop2Item {
+  key: string;
+  sourceType: 'Rider Delivery' | 'Walk-in Pickup';
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  facebookName?: string | null;
+  source?: string;
+  isTrustedCustomer: boolean;
+  amount: number;
+  riderName: string;
+  riderSignedBy?: string | null;
+  heldByStaffName: string;
+  heldPaymentMethod?: string | null;
+  heldByStaffAmount?: number | null;
+  digitalTransferMethod?: string | null;
+  digitalTransferAmount?: number | null;
+  digitalReferenceNote?: string | null;
+  totalCollected: number;
+  deliveryFee: number;
+  custodyStatus: string;
+  targetDeliveryTime?: string | null;
+  deliveryAddress?: string | null;
+  expectedNetRemittance?: number;
+  remittanceVariance?: number;
+  riderShortageCollected?: boolean;
+}
+
+const Hop2RowCard = React.memo(function Hop2RowCard({
+  item, isOwner, isVerifying, canRevert, onVerify, onRemit, onRevert,
+}: {
+  item: Hop2Item;
+  isOwner: boolean;
+  isVerifying: boolean;
+  canRevert: (heldBy?: string | null) => boolean;
+  onVerify: (target: DigitalVerifyTarget) => void;
+  onRemit: (item: Hop2Item) => void;
+  onRevert: (orderId: number, heldBy?: string | null) => void;
+}) {
+  return (
+    <View style={styles.itemCardDrawer}>
+      <View style={styles.cardHeaderRow}>
+        <View style={styles.rowCenterWrap}>
+          <Text style={styles.monoOrderId}>#{item.orderId}</Text>
+          {item.isTrustedCustomer && (
+            <View style={styles.vipBadge}>
+              <Text style={styles.vipBadgeText}>👑 VIP</Text>
+            </View>
+          )}
+          <View style={styles.sourceTag}>
+            <Text style={styles.sourceTagText}>{item.sourceType}</Text>
+          </View>
+        </View>
+        <Text style={styles.drawerAmountBig}>
+          ₱{item.amount.toLocaleString()}
+        </Text>
+      </View>
+
+      <Text style={styles.customerNameText}>{item.customerName}</Text>
+      <WalkInBadge
+        source={item.source}
+        customerName={item.customerName}
+        facebookName={item.facebookName}
+      />
+      <ScheduleBadge targetDeliveryTime={item.targetDeliveryTime} />
+      <RiderVariancePill
+        expected={item.expectedNetRemittance ?? 0}
+        variance={item.remittanceVariance ?? 0}
+        collected={item.riderShortageCollected}
+      />
+
+      <View style={styles.custodyMetaBox}>
+        <Text style={styles.custodyMetaLine}>
+          {Number(item.digitalTransferAmount ?? 0) > 0
+            ? '🏦 Awaiting Bank Check • Logged by: '
+            : '🟡 Held in Drawer by: '}
+          <Text style={styles.custodyMetaStrong}>
+            {item.heldByStaffName}
+          </Text>
+        </Text>
+        {item.digitalReferenceNote ? (
+          <Text style={styles.custodyMetaLine}>
+            Bank / Reference: {item.digitalReferenceNote}
+          </Text>
+        ) : null}
+        <Text style={styles.custodyMetaLine}>
+          🛵 Origin:{' '}
+          <Text style={styles.custodyMetaStrong}>
+            {item.riderSignedBy || item.riderName}
+          </Text>
+        </Text>
+      </View>
+
+      <View style={styles.cardActionRow}>
+        {Number(item.digitalTransferAmount ?? 0) > 0 ? (
+          isOwner ? (
+            <Pressable
+              style={({ pressed }) => [
+                styles.verifyDigitalBtn,
+                pressed && styles.btnPressed,
+                isVerifying && styles.disabledBtn,
+              ]}
+              disabled={isVerifying}
+              onPress={() =>
+                onVerify({
+                  orderId: item.orderId,
+                  orderReference: item.orderReference,
+                  customerName: item.customerName,
+                  amount: Number(item.digitalTransferAmount ?? item.amount),
+                  method: item.digitalTransferMethod,
+                  referenceNote: item.digitalReferenceNote,
+                  fulfillmentType: item.sourceType === 'Rider Delivery' ? 'Delivery' : 'Pickup',
+                  riderName: item.riderName,
+                })
+              }
+            >
+              {isVerifying ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <Text style={styles.verifyDigitalBtnText}>
+                  👑 Verify Digital Deposit
+                </Text>
+              )}
+            </Pressable>
+          ) : (
+            <View style={styles.awaitingOwnerBadge}>
+              <Text style={styles.awaitingOwnerBadgeText}>
+                🏦 Awaiting Owner Verification
+              </Text>
+            </View>
+          )
+        ) : (
+          <Pressable
+            style={({ pressed }) => [
+              styles.remitOwnerBtn,
+              pressed && styles.btnPressed,
+            ]}
+            onPress={() => onRemit(item)}
+          >
+            <Text style={styles.remitOwnerBtnText}>
+              👑 Remit / Approve to Owner
+            </Text>
+          </Pressable>
+        )}
+
+        {canRevert(item.heldByStaffName) && (
+          <Pressable
+            style={({ pressed }) => [
+              styles.undoIconBtn,
+              pressed && styles.btnPressed,
+            ]}
+            onPress={() =>
+              onRevert(
+                item.orderId,
+                item.heldByStaffName
+              )
+            }
+          >
+            <Text style={styles.undoIconBtnText}>↩️ Undo</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+});
+
+const RiderRowCard = React.memo(function RiderRowCard({
+  drop, assignmentOpen, onToggleAssignment, onCloseAssignment, onOpenSettlement, onRemit, canRevert, onRevert,
+}: {
+  drop: PendingSettlementDrop;
+  assignmentOpen: boolean;
+  onToggleAssignment: (orderId: number) => void;
+  onCloseAssignment: () => void;
+  onOpenSettlement: (drop: PendingSettlementDrop) => void;
+  onRemit: (drop: PendingSettlementDrop) => void;
+  canRevert: (heldBy?: string | null) => boolean;
+  onRevert: (orderId: number, heldBy?: string | null) => void;
+}) {
+  const isInDrawer = isPhysicalDrawerStatus(drop.custodyStatus);
+  const isAwaitingDigital = getPendingDigitalAmount(drop) > 0;
+  const isAwaitingOwner = isAwaitingOwnerStatus(drop.custodyStatus) || isAwaitingDigital;
+  const expected = expectedRiderRemittance(drop);
+  const displayedRemittance = isInDrawer
+    ? drop.heldByStaffAmount ?? drop.netRemittance
+    : isAwaitingDigital ? getPendingDigitalAmount(drop) : expected;
+  const remittanceLabel = isInDrawer ? 'Actual Cash Held' : isAwaitingDigital ? 'Digital Deposit' : 'Expected Net Remittance';
+  const targetOrderId = drop.orderId || drop.id;
+  const backupRider = describeSupportRider(drop);
+  const isUnassignedRider = isUnassignedRiderName(drop.riderName);
+
+  return (
+    <View
+      style={[
+        styles.itemCard,
+        isInDrawer && styles.itemCardDrawerHighlight,
+      ]}
+    >
+      <View style={styles.cardHeaderRow}>
+        <View style={styles.rowCenterWrap}>
+          <Text style={styles.monoOrderId}>#{String(drop.orderReference || targetOrderId).replace(/^#/, '')}</Text>
+          {drop.isTrustedCustomer && (
+            <View style={styles.vipBadge}>
+              <Text style={styles.vipBadgeText}>👑 VIP</Text>
+            </View>
+          )}
+          {isUnassignedRider ? (
+            <View style={{ backgroundColor: '#FEF3C7', borderColor: '#F59E0B', borderWidth: 1, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
+              <Text style={{ color: '#78350F', fontSize: 11, fontWeight: '900' }}>
+                ⚠️ No Rider
+              </Text>
+            </View>
+          ) : (
+            <Text style={styles.riderBadgeText}>🛵 {drop.riderName}</Text>
+          )}
+        </View>
+
+        {isInDrawer ? (
+          <View style={styles.custodyPillDrawer}>
+            <Text style={styles.custodyPillDrawerText}>
+              🟡 In Drawer • Held by {drop.heldByStaffName || 'Cashier'}
+            </Text>
+          </View>
+        ) : isAwaitingDigital ? (
+          <View style={styles.custodyPillDigital}>
+            <Text style={styles.custodyPillDigitalText}>
+              🏦 Awaiting Bank Check
+            </Text>
+            <Text style={styles.custodyReferenceText}>
+              {drop.digitalReferenceNote || 'Reference pending'}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.custodyPillUncollected}>
+            <Text style={styles.custodyPillUncollectedText}>
+              ⚪ Uncollected
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <Text style={styles.customerNameText}>{drop.customerName}</Text>
+      {backupRider && <Text style={styles.backupRiderBadgeText}>{backupRider}</Text>}
+      <WalkInBadge
+        source={drop.source}
+        customerName={drop.customerName}
+        facebookName={drop.facebookName}
+      />
+      <ScheduleBadge targetDeliveryTime={drop.targetDeliveryTime} />
+      <Text style={styles.addressSubText} numberOfLines={1}>
+        📍 {drop.deliveryAddress || 'Store Delivery'}
+      </Text>
+
+      {/* 3-Column Financial Split Box */}
+      <View style={styles.splitGrid}>
+        <View style={styles.splitCell}>
+          <Text style={styles.splitCellLabel}>Total Collected</Text>
+          <Text style={styles.splitCellVal}>
+            ₱{drop.totalCollected.toLocaleString()}
+          </Text>
+        </View>
+        <View style={styles.splitCell}>
+          <Text style={styles.splitCellLabel}>Rider Cut</Text>
+          <Text style={styles.splitCellFee}>
+            -₱{drop.riderDeliveryFee.toLocaleString()}
+          </Text>
+        </View>
+        <View style={[styles.splitCell, styles.splitCellNet]}>
+          <Text style={styles.splitCellNetLabel}>{remittanceLabel}</Text>
+          <Text style={styles.splitCellNetVal}>{formatPeso(displayedRemittance)}</Text>
+        </View>
+      </View>
+
+      <RiderVariancePill
+        expected={expected}
+        variance={drop.remittanceVariance ?? 0}
+        collected={drop.riderShortageCollected}
+      />
+
+      {!isAwaitingOwner && (
+        <View style={styles.riderAssignmentBox}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: assignmentOpen }}
+            style={styles.riderAssignmentButton}
+            onPress={() => onToggleAssignment(targetOrderId)}
+          >
+            <Text style={styles.riderBadgeText}>🛵 Assign / Change Riders</Text>
+          </Pressable>
+          {assignmentOpen && (
+            <RiderAssignmentPanel orderId={targetOrderId} onSaved={onCloseAssignment} />
+          )}
+        </View>
+      )}
+
+      {/* Action Row */}
+      <View style={styles.cardActionRow}>
+        {isAwaitingOwner ? (
+          <>
+            <Pressable
+              style={({ pressed }) => [
+                styles.remitOwnerBtn,
+                pressed && styles.btnPressed,
+              ]}
+              onPress={() => onRemit(drop)}
+            >
+              <Text style={styles.remitOwnerBtnText}>
+                👑 Remit to Owner
+              </Text>
+            </Pressable>
+
+            {canRevert(drop.heldByStaffName) && (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.undoIconBtn,
+                  pressed && styles.btnPressed,
+                ]}
+                onPress={() =>
+                  onRevert(
+                    targetOrderId,
+                    drop.heldByStaffName
+                  )
+                }
+              >
+                <Text style={styles.undoIconBtnText}>↩️ Undo</Text>
+              </Pressable>
+            )}
+          </>
+        ) : (
+          <Pressable
+            style={({ pressed }) => [
+              styles.settleGreenBtn,
+              pressed && styles.btnPressed,
+            ]}
+            onPress={() => onOpenSettlement(drop)}
+          >
+            <Text style={styles.settleGreenBtnText}>
+              {isUnassignedRider
+                ? '🛵 Assign Rider & Settle (Hop 1)'
+                : 'Settle Payment (Hop 1)'}
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+});
+
+const PickupRowCard = React.memo(function PickupRowCard({
+  pickup, isOwner, isVerifying, canRevert, onVerify, onRemit, onRevert, onCollect,
+}: {
+  pickup: PendingPickupSettlement;
+  isOwner: boolean;
+  isVerifying: boolean;
+  canRevert: (heldBy?: string | null) => boolean;
+  onVerify: (target: DigitalVerifyTarget) => void;
+  onRemit: (pickup: PendingPickupSettlement) => void;
+  onRevert: (orderId: number, heldBy?: string | null) => void;
+  onCollect: (pickup: PendingPickupSettlement) => void;
+}) {
+  const isInDrawer = isPhysicalDrawerStatus(pickup.custodyStatus);
+  const pendingDigitalAmount = getPendingDigitalAmount(pickup);
+  const pendingDigitalMethod =
+    getPendingDigitalMethod(pickup) || 'Digital Transfer';
+  const isAwaitingDigital = pendingDigitalAmount > 0;
+  const isAwaitingOwner =
+    isAwaitingDigital || isAwaitingOwnerStatus(pickup.custodyStatus);
+
+  return (
+    <View
+      style={[
+        styles.itemCard,
+        isAwaitingOwner && styles.itemCardDrawerHighlight,
+      ]}
+    >
+      <View style={styles.cardHeaderRow}>
+        <View style={styles.rowCenterWrap}>
+          <Text style={styles.monoOrderId}>#{pickup.orderId}</Text>
+          {pickup.isTrustedCustomer && (
+            <View style={styles.vipBadge}>
+              <Text style={styles.vipBadgeText}>👑 VIP</Text>
+            </View>
+          )}
+        </View>
+
+        {isAwaitingDigital ? (
+          <View style={styles.custodyPillDigital}>
+            <Text style={styles.custodyPillDigitalText}>
+              🏦 Awaiting Digital Check (₱
+              {pendingDigitalAmount.toLocaleString()} • {pendingDigitalMethod})
+            </Text>
+            {pickup.digitalReferenceNote ? (
+              <Text style={styles.custodyReferenceText}>
+                Ref: {pickup.digitalReferenceNote}
+              </Text>
+            ) : null}
+          </View>
+        ) : isInDrawer ? (
+          <View style={styles.custodyPillDrawer}>
+            <Text style={styles.custodyPillDrawerText}>
+              🟡 In Drawer • Held by {pickup.heldByStaffName || 'Cashier'}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.custodyPillUncollected}>
+            <Text style={styles.custodyPillUncollectedText}>
+              ⚪ Uncollected
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <Text style={styles.customerNameText}>
+        {pickup.customerName}
+      </Text>
+      <WalkInBadge
+        source={pickup.source}
+        customerName={pickup.customerName}
+        facebookName={pickup.facebookName}
+      />
+      <ScheduleBadge targetDeliveryTime={pickup.targetDeliveryTime} />
+      <Text style={styles.addressSubText}>
+        📞 {pickup.contactNumber || 'N/A'} • 🏪{' '}
+        {pickup.address || pickup.remarks || 'Counter Pickup'}
+      </Text>
+
+      <View style={styles.splitGrid}>
+        <View style={styles.splitCell}>
+          <Text style={styles.splitCellLabel}>Grand Total</Text>
+          <Text style={styles.splitCellVal}>
+            ₱{pickup.grandTotal.toLocaleString()}
+          </Text>
+        </View>
+        <View style={styles.splitCell}>
+          <Text style={styles.splitCellLabel}>Downpayment</Text>
+          <Text style={styles.splitCellVal}>
+            ₱{pickup.downpayment.toLocaleString()}
+          </Text>
+        </View>
+        <View style={[styles.splitCell, styles.splitCellNet]}>
+          <Text style={styles.splitCellNetLabel}>
+            {isAwaitingDigital ? 'Digital Deposit' : 'Balance Due'}
+          </Text>
+          <Text style={styles.splitCellNetVal}>
+            ₱{(isAwaitingDigital
+              ? pendingDigitalAmount
+              : pickup.balanceDue
+            ).toLocaleString()}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.cardActionRow}>
+        {isAwaitingOwner ? (
+          <>
+            {isAwaitingDigital ? (
+              isOwner ? (
+                <Pressable
+                  style={({ pressed }) => [
+                    styles.verifyDigitalBtn,
+                    pressed && styles.btnPressed,
+                    isVerifying && styles.disabledBtn,
+                  ]}
+                  disabled={isVerifying}
+                  onPress={() =>
+                    onVerify({
+                      orderId: pickup.orderId,
+                      orderReference: pickup.orderReference,
+                      customerName: pickup.customerName,
+                      amount: pendingDigitalAmount,
+                      method: pendingDigitalMethod,
+                      referenceNote: pickup.digitalReferenceNote,
+                      fulfillmentType: 'Pickup',
+                    })
+                  }
+                >
+                  {isVerifying ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.verifyDigitalBtnText}>
+                      👑 Verify Digital Deposit
+                    </Text>
+                  )}
+                </Pressable>
+              ) : (
+                <View style={styles.awaitingOwnerBadge}>
+                  <Text style={styles.awaitingOwnerBadgeText}>
+                    🏦 Awaiting Owner Verification
+                  </Text>
+                </View>
+              )
+            ) : (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.remitOwnerBtn,
+                  pressed && styles.btnPressed,
+                ]}
+                onPress={() => onRemit(pickup)}
+              >
+                <Text style={styles.remitOwnerBtnText}>
+                  👑 Remit to Owner
+                </Text>
+              </Pressable>
+            )}
+
+            {canRevert(pickup.heldByStaffName) && (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.undoIconBtn,
+                  pressed && styles.btnPressed,
+                ]}
+                onPress={() =>
+                  onRevert(
+                    pickup.orderId,
+                    pickup.heldByStaffName
+                  )
+                }
+              >
+                <Text style={styles.undoIconBtnText}>↩️ Undo</Text>
+              </Pressable>
+            )}
+          </>
+        ) : (
+          <Pressable
+            style={({ pressed }) => [
+              styles.settleGreenBtn,
+              pressed && styles.btnPressed,
+            ]}
+            onPress={() => onCollect(pickup)}
+          >
+            <Text style={styles.settleGreenBtnText}>
+              Collect at Counter
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+});
+
+const LalamoveRowCard = React.memo(function LalamoveRowCard({ item, onViewOrder, onRelease, onCollect }: {
+  item: PendingLalamoveSettlement;
+  onViewOrder: (orderId: number) => void;
+  onRelease: (item: PendingLalamoveSettlement) => void;
+  onCollect: (item: PendingLalamoveSettlement) => void;
+}) {
+  const isCleared = item.isClearedForRelease || item.balanceDue <= 0;
+
+  return (
+    <View style={styles.itemCard}>
+      <View style={styles.cardHeaderRow}>
+        <Text style={styles.monoOrderId}>#{item.orderId}</Text>
+        {isCleared ? (
+          <View style={styles.gateBadgeClear}>
+            <Text style={styles.gateBadgeClearText}>
+              🟢 CLEAR TO RELEASE
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.gateBadgeHold}>
+            <Text style={styles.gateBadgeHoldText}>
+              🛑 HOLD: UNPAID BALANCE
+            </Text>
+          </View>
+        )}
+      </View>
+
+      <Text style={styles.customerNameText}>{item.customerName}</Text>
+      {item.isTrustedCustomer && (
+        <View style={styles.vipBadge}>
+          <Text style={styles.vipBadgeText}>👑 VIP</Text>
+        </View>
+      )}
+      <WalkInBadge
+        source={item.source}
+        customerName={item.customerName}
+        facebookName={item.facebookName}
+      />
+      <ScheduleBadge targetDeliveryTime={item.targetDeliveryTime} />
+      <Text style={styles.addressSubText}>
+        📍 {item.deliveryAddress || 'Customer-booked pin'}
+      </Text>
+
+      <View style={styles.lalamoveBalanceBar}>
+        <Text style={styles.lalamoveBalanceLabel}>Balance Due:</Text>
+        <Text
+          style={[
+            styles.lalamoveBalanceVal,
+            isCleared ? styles.textEmerald : styles.textRose,
+          ]}
+        >
+          ₱{Math.round(Number(item.balanceDue || 0)).toLocaleString('en-US')}
+        </Text>
+      </View>
+
+      <View style={styles.cardActionRow}>
+        <Pressable
+          style={({ pressed }) => [
+            styles.viewOrderBtn,
+            pressed && styles.btnPressed,
+          ]}
+          onPress={() => onViewOrder(item.orderId)}
+        >
+          <Text style={styles.viewOrderBtnText} numberOfLines={1}>
+            👁️ View / Cancel Order
+          </Text>
+        </Pressable>
+        {isCleared ? (
+          <Pressable
+            style={({ pressed }) => [
+              styles.settleGreenBtn,
+              pressed && styles.btnPressed,
+            ]}
+            onPress={() => onRelease(item)}
+          >
+            <Text style={styles.settleGreenBtnText} numberOfLines={1}>
+              ✅ Release to Courier
+            </Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            style={({ pressed }) => [
+              styles.verifyPayBtn,
+              pressed && styles.btnPressed,
+            ]}
+            onPress={() => onCollect(item)}
+          >
+            <Text style={styles.verifyPayBtnText} numberOfLines={1}>
+              💳 Collect & Unlock
+            </Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+});
+
+const RiderShortageRow = React.memo(function RiderShortageRow({
+  item,
+  onCollect,
+}: {
+  item: RiderShortage;
+  onCollect: (item: RiderShortage) => void;
+}) {
+  const orderReference = String(item.orderReference || item.orderId).replace(/^#/, '');
+  return (
+    <View style={styles.shortageRow}>
+      <View style={styles.shortageRowText}>
+        <Text style={styles.shortageRider}>{item.riderName} • Owes {formatPeso(item.shortageAmount)}</Text>
+        <Text style={styles.shortageDetail}>#{orderReference} {item.customerName}</Text>
+        {item.remittanceVarianceNote && <Text style={styles.shortageDetail}>{item.remittanceVarianceNote}</Text>}
+      </View>
+      <Pressable accessibilityRole="button" style={styles.shortageButton} onPress={() => onCollect(item)}>
+        <Text style={styles.shortageButtonText}>✓ Collect Shortage</Text>
+      </Pressable>
+    </View>
+  );
+});
+
+type DrawerListRow =
+  | { kind: 'hop2'; item: Hop2Item }
+  | { kind: 'rider'; item: PendingSettlementDrop }
+  | { kind: 'pickup'; item: PendingPickupSettlement }
+  | { kind: 'downpayment'; item: DownpaymentTrackerItem }
+  | { kind: 'lalamove'; item: PendingLalamoveSettlement }
+  | { kind: 'shortage'; item: RiderShortage };
+
+function drawerRowKey(row: DrawerListRow): string {
+  if (row.kind === 'hop2') return row.item.key;
+  if (row.kind === 'downpayment' && row.item.paymentLogId != null) return 'payment-' + row.item.paymentLogId;
+  return row.kind + '-' + row.item.orderId;
+}
+
+export default function DrawerScreen({ isActive = true }: { isActive?: boolean }) {
   const { user, isOwner } = useAuth();
 
   const [activeTab, setActiveTab] = useState<DrawerTabKey>(
@@ -378,41 +1069,49 @@ export default function DrawerScreen() {
   );
   const [hop2SubFilter, setHop2SubFilter] = useState<'all' | 'digital' | 'cash'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearch = useDebouncedSearch(searchQuery);
+  const normalizedSearch = debouncedSearch.toLowerCase();
   const [dpFilter, setDpFilter] = useState<DpFilterKey>('unremitted');
-  const [dpVisibleCount, setDpVisibleCount] = useState<number>(25);
-
-  useEffect(() => {
-    setDpVisibleCount(25);
-  }, [dpFilter, searchQuery, activeTab]);
+  const [visibleCount, setVisibleCount] = useState(DRAWER_PAGE_SIZE);
+  const [shortageVisibleCount, setShortageVisibleCount] = useState(DRAWER_PAGE_SIZE);
+  const listRef = useRef<FlatList<DrawerListRow>>(null);
   const [digitalVerifyModalItem, setDigitalVerifyModalItem] = useState<DigitalVerifyTarget | null>(null);
+  const [shortageToCollect, setShortageToCollect] = useState<RiderShortage | null>(null);
 
   const {
-    data: riderDrops = [],
+    data: riderDrops = EMPTY_ROWS,
     isLoading: isLoadingRiders,
     isRefetching: isRefetchingRiders,
     refetch: refetchRiders,
-  } = usePendingRiderSettlements();
+  } = usePendingRiderSettlements(isActive);
 
   const {
-    data: pickupDrops = [],
+    data: pickupDrops = EMPTY_ROWS,
     isLoading: isLoadingPickups,
     isRefetching: isRefetchingPickups,
     refetch: refetchPickups,
-  } = usePendingPickupSettlements();
+  } = usePendingPickupSettlements(isActive);
 
   const {
-    data: lalamoveDrops = [],
+    data: lalamoveDrops = EMPTY_ROWS,
     isLoading: isLoadingLalamove,
     isRefetching: isRefetchingLalamove,
     refetch: refetchLalamove,
-  } = usePendingLalamoveSettlements();
+  } = usePendingLalamoveSettlements(isActive);
 
   const {
-    data: downpaymentItems = [],
+    data: downpaymentItems = EMPTY_ROWS,
     isLoading: isLoadingDownpayments,
     isRefetching: isRefetchingDownpayments,
     refetch: refetchDownpayments,
-  } = useDownpaymentTracker();
+  } = useDownpaymentTracker(isActive);
+
+  const {
+    data: openRiderShortages = EMPTY_ROWS,
+    isRefetching: isRefetchingShortages,
+    isError: isShortagesError,
+    refetch: refetchShortages,
+  } = useOpenRiderShortages(isActive && activeTab === 'riders');
 
   const sortedRiderDrops = useMemo(
     () => sortManifestItemsByDateAscending(riderDrops),
@@ -431,11 +1130,11 @@ export default function DrawerScreen() {
   const staffValidateMutation = useStaffValidateQrMutation();
   const rejectRiderMutation = useRejectRiderSignatureMutation();
   const ownerApproveMutation = useOwnerApproveQrMutation();
-  const revertCustodyMutation = useRevertCustodyMutation();
+  const { mutateAsync: revertCustody } = useRevertCustodyMutation();
   const counterCollectMutation = useCounterCollectPickupMutation();
-  const releaseLalamoveMutation = useReleaseLalamoveMutation();
+  const { mutateAsync: releaseLalamove } = useReleaseLalamoveMutation();
   const manualPaymentMutation = useSettleManualPaymentMutation();
-  const toggleDpRemittanceMutation = useToggleDownpaymentRemittanceMutation();
+  const { mutateAsync: toggleDpRemittance, isPending: isDpRemittancePending } = useToggleDownpaymentRemittanceMutation();
   const verifyDigitalMutation = useVerifyDigitalSettlementMutation();
 
   // Modal State
@@ -470,7 +1169,8 @@ export default function DrawerScreen() {
   const [directGcashRef, setDirectGcashRef] = useState('');
   const [showManualOverride, setShowManualOverride] = useState(false);
   const [overrideRiderName, setOverrideRiderName] = useState('');
-  const [overrideAmount, setOverrideAmount] = useState('');
+  const [actualCashReceived, setActualCashReceived] = useState('');
+  const [varianceNote, setVarianceNote] = useState('');
   const [logSupportRiderExpense, setLogSupportRiderExpense] = useState(true);
   const supportExpenseLabel = modalState?.workflow === 'hop1_rider' ? supportRiderExpenseLabel(modalState) : null;
 
@@ -481,6 +1181,12 @@ export default function DrawerScreen() {
   const [splitDigitalAmount, setSplitDigitalAmount] = useState('');
   const [splitDigitalMethod, setSplitDigitalMethod] = useState('GCash');
   const [splitDigitalRef, setSplitDigitalRef] = useState('');
+  const parsedCashReceived = parsePesoInput(actualCashReceived);
+  const parsedSplitCash = parsePesoInput(splitCashAmount);
+  const parsedSplitDigital = parsePesoInput(splitDigitalAmount);
+  const actualSplitRemittance = parsedSplitCash != null && parsedSplitDigital != null
+    ? Math.round((parsedSplitCash + parsedSplitDigital) * 100) / 100
+    : null;
   const normalizedRiderPayMethod = riderPayMethod.replace(/\s+/g, '').toLowerCase();
   const isDigitalHop1 = [
     'directgcash',
@@ -498,6 +1204,7 @@ export default function DrawerScreen() {
 
   // Poll QR Session Status when Hop 1 or Hop 2 QR token is active
   const shouldPollQr =
+    isActive &&
     Boolean(modalState) &&
     Boolean(sessionToken) &&
     (modalState?.workflow === 'hop1_rider' || modalState?.workflow === 'hop2_owner');
@@ -514,35 +1221,10 @@ export default function DrawerScreen() {
   } = useMemo(() => {
     let drawerSum = 0;
     let drawerCnt = 0;
-    let uncollSum = 0;
-    let uncollCnt = 0;
     let digitalSum = 0;
     let digitalCnt = 0;
 
-    const combined: {
-      key: string;
-      sourceType: 'Rider Delivery' | 'Walk-in Pickup';
-      orderId: number;
-      orderReference: string;
-      customerName: string;
-      facebookName?: string | null;
-      source?: string;
-      isTrustedCustomer: boolean;
-      amount: number;
-      riderName: string;
-      riderSignedBy?: string | null;
-      heldByStaffName: string;
-      heldPaymentMethod?: string | null;
-      heldByStaffAmount?: number | null;
-      digitalTransferMethod?: string | null;
-      digitalTransferAmount?: number | null;
-      digitalReferenceNote?: string | null;
-      totalCollected: number;
-      deliveryFee: number;
-      custodyStatus: string;
-      targetDeliveryTime?: string | null;
-      deliveryAddress?: string | null;
-    }[] = [];
+    const combined: Hop2Item[] = [];
 
     for (const r of sortedRiderDrops) {
       const physicalAmount = Number(r.heldByStaffAmount ?? 0);
@@ -550,7 +1232,7 @@ export default function DrawerScreen() {
       const digitalMethod = getPendingDigitalMethod(r);
       const isAwaitingOwner =
         isAwaitingOwnerStatus(r.custodyStatus) || digitalAmount > 0;
-      if (r.custodyStatus === 'InStaffDrawer' && physicalAmount > 0) {
+      if (isPhysicalDrawerStatus(r.custodyStatus) && physicalAmount > 0) {
         drawerSum += physicalAmount;
         drawerCnt += 1;
       }
@@ -585,10 +1267,10 @@ export default function DrawerScreen() {
               : r.custodyStatus || 'Uncollected',
           targetDeliveryTime: r.targetDeliveryTime,
           deliveryAddress: r.deliveryAddress,
+          expectedNetRemittance: expectedRiderRemittance(r),
+          remittanceVariance: r.remittanceVariance,
+          riderShortageCollected: r.riderShortageCollected,
         });
-      } else if (r.custodyStatus === 'Uncollected') {
-        uncollSum += Number(r.netRemittance || 0);
-        uncollCnt += 1;
       }
     }
 
@@ -598,7 +1280,7 @@ export default function DrawerScreen() {
       const digitalMethod = getPendingDigitalMethod(p);
       const isAwaitingOwner =
         isAwaitingOwnerStatus(p.custodyStatus) || digitalAmount > 0;
-      if (p.custodyStatus === 'InStaffDrawer' && physicalAmount > 0) {
+      if (isPhysicalDrawerStatus(p.custodyStatus) && physicalAmount > 0) {
         drawerSum += physicalAmount;
         drawerCnt += 1;
       }
@@ -634,17 +1316,12 @@ export default function DrawerScreen() {
           targetDeliveryTime: p.targetDeliveryTime,
           deliveryAddress: p.address,
         });
-      } else if (p.custodyStatus === 'Uncollected') {
-        uncollSum += Number(p.balanceDue ?? 0);
-        uncollCnt += 1;
       }
     }
 
     return {
       inStaffDrawerTotal: drawerSum,
       inStaffDrawerCount: drawerCnt,
-      uncollectedTotal: uncollSum,
-      uncollectedCount: uncollCnt,
       pendingDigitalTotal: digitalSum,
       pendingDigitalCount: digitalCnt,
       hop2CombinedItems: sortManifestItemsByDateAscending(combined),
@@ -679,55 +1356,60 @@ export default function DrawerScreen() {
   }, [hop2CombinedItems, hop2SubFilter, selectedCustodian]);
 
   const visibleHop2Items = useMemo(
-    () =>
-      custodianHop2Items.filter((item) =>
-        matchesManifestSearch(item, searchQuery)
-      ),
-    [custodianHop2Items, searchQuery]
+    () => activeTab === 'hop2'
+      ? custodianHop2Items.filter((item) => matchesManifestSearch(item, normalizedSearch))
+      : EMPTY_ROWS,
+    [activeTab, custodianHop2Items, normalizedSearch]
   );
 
   const custodianRiderDrops = useMemo(() => {
     if (!selectedCustodian) return sortedRiderDrops;
     return sortedRiderDrops.filter(
       (d) =>
-        (d.custodyStatus === 'InStaffDrawer' ||
-          d.custodyStatus === 'AwaitingOwnerDigitalVerification') &&
+        isAwaitingOwnerStatus(d.custodyStatus) &&
         (d.heldByStaffName || 'Cashier') === selectedCustodian
     );
   }, [sortedRiderDrops, selectedCustodian]);
 
   const visibleRiderDrops = useMemo(
-    () =>
-      custodianRiderDrops.filter((drop) =>
-        matchesManifestSearch(drop, searchQuery)
-      ),
-    [custodianRiderDrops, searchQuery]
+    () => activeTab === 'riders'
+      ? custodianRiderDrops.filter((drop) => matchesManifestSearch(drop, normalizedSearch))
+      : EMPTY_ROWS,
+    [activeTab, custodianRiderDrops, normalizedSearch]
+  );
+
+  const visibleRiderShortages = useMemo(
+    () => activeTab === 'riders'
+      ? openRiderShortages.filter((shortage) => matchesManifestSearch(shortage, normalizedSearch))
+      : EMPTY_ROWS,
+    [activeTab, openRiderShortages, normalizedSearch]
+  );
+  const openRiderShortagesTotal = useMemo(
+    () => openRiderShortages.reduce((total, item) => total + item.shortageAmount, 0),
+    [openRiderShortages]
   );
 
   const custodianPickupDrops = useMemo(() => {
     if (!selectedCustodian) return sortedPickupDrops;
     return sortedPickupDrops.filter(
       (p) =>
-        (p.custodyStatus === 'InStaffDrawer' ||
-          p.custodyStatus === 'AwaitingOwnerDigitalVerification') &&
+        isAwaitingOwnerStatus(p.custodyStatus) &&
         (p.heldByStaffName || 'Cashier') === selectedCustodian
     );
   }, [sortedPickupDrops, selectedCustodian]);
 
   const visiblePickupDrops = useMemo(
-    () =>
-      custodianPickupDrops.filter((pickup) =>
-        matchesManifestSearch(pickup, searchQuery)
-      ),
-    [custodianPickupDrops, searchQuery]
+    () => activeTab === 'pickups'
+      ? custodianPickupDrops.filter((pickup) => matchesManifestSearch(pickup, normalizedSearch))
+      : EMPTY_ROWS,
+    [activeTab, custodianPickupDrops, normalizedSearch]
   );
 
   const visibleLalamoveDrops = useMemo(
-    () =>
-      sortedLalamoveDrops.filter((item) =>
-        matchesManifestSearch(item, searchQuery)
-      ),
-    [sortedLalamoveDrops, searchQuery]
+    () => activeTab === 'lalamove'
+      ? sortedLalamoveDrops.filter((item) => matchesManifestSearch(item, normalizedSearch))
+      : EMPTY_ROWS,
+    [activeTab, sortedLalamoveDrops, normalizedSearch]
   );
 
   const dpSummary = useMemo(() => {
@@ -736,10 +1418,12 @@ export default function DrawerScreen() {
     let verifiedTotal = 0;
     let unremittedCashCount = 0;
     let unremittedCount = 0;
+    let totalCount = 0;
 
     for (const item of downpaymentItems) {
       const amount = Number(item.amount ?? item.downpaymentAmount ?? 0);
       if (amount <= 0) continue;
+      totalCount += 1;
       const isRemitted = Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
       if (isRemitted) {
         verifiedTotal += amount;
@@ -761,13 +1445,16 @@ export default function DrawerScreen() {
       verifiedTotal,
       unremittedCashCount,
       unremittedCount,
+      totalCount,
     };
   }, [downpaymentItems]);
 
+  const sortedDownpaymentItems = useMemo(
+    () => activeTab === 'downpayments' ? sortManifestItemsByDateAscending(downpaymentItems) : EMPTY_ROWS,
+    [activeTab, downpaymentItems]
+  );
   const filteredDownpaymentItems = useMemo(() => {
-    if (activeTab !== 'downpayments') return [];
-    const normalizedSearch = searchQuery.trim().toLowerCase();
-    return sortManifestItemsByDateAscending(downpaymentItems.filter((item) => {
+    return sortedDownpaymentItems.filter((item) => {
       const amount = Number(item.amount ?? item.downpaymentAmount ?? 0);
       if (amount <= 0) return false;
       const isRemitted = Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
@@ -793,8 +1480,35 @@ export default function DrawerScreen() {
         isTentativeEvent(item) ? 'TBD / Tentative' : null,
         item.isDraft ? 'Draft' : null,
       ].some((value) => String(value ?? '').toLowerCase().includes(normalizedSearch));
-    }));
-  }, [activeTab, downpaymentItems, dpFilter, searchQuery]);
+    });
+  }, [sortedDownpaymentItems, dpFilter, normalizedSearch]);
+
+  useEffect(() => {
+    setVisibleCount(DRAWER_PAGE_SIZE);
+    setShortageVisibleCount(DRAWER_PAGE_SIZE);
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, [activeTab, normalizedSearch, dpFilter, selectedCustodian, hop2SubFilter]);
+
+  const listRows = useMemo<DrawerListRow[]>(() => {
+    switch (activeTab) {
+      case 'hop2':
+        return visibleHop2Items.slice(0, visibleCount).map((item) => ({ kind: 'hop2', item }));
+      case 'riders':
+        return [
+          ...visibleRiderShortages.slice(0, shortageVisibleCount).map((item) => ({ kind: 'shortage' as const, item })),
+          ...visibleRiderDrops.slice(0, visibleCount).map((item) => ({ kind: 'rider' as const, item })),
+        ];
+      case 'pickups':
+        return visiblePickupDrops.slice(0, visibleCount).map((item) => ({ kind: 'pickup', item }));
+      case 'downpayments':
+        return filteredDownpaymentItems.slice(0, visibleCount).map((item) => ({ kind: 'downpayment', item }));
+      case 'lalamove':
+        return visibleLalamoveDrops.slice(0, visibleCount).map((item) => ({ kind: 'lalamove', item }));
+    }
+  }, [
+    activeTab, visibleCount, shortageVisibleCount, visibleHop2Items, visibleRiderDrops,
+    visibleRiderShortages, visiblePickupDrops, filteredDownpaymentItems, visibleLalamoveDrops,
+  ]);
 
   const activeListCount =
     activeTab === 'hop2'
@@ -814,9 +1528,9 @@ export default function DrawerScreen() {
         : activeTab === 'pickups'
           ? custodianPickupDrops.length
           : activeTab === 'downpayments'
-            ? downpaymentItems.filter((item) => Number(item.amount ?? item.downpaymentAmount ?? 0) > 0).length
+            ? dpSummary.totalCount
             : sortedLalamoveDrops.length;
-  const isSearching = searchQuery.trim().length > 0;
+  const isSearching = debouncedSearch.length > 0;
 
   // Mint or Resume QR Session when Hop 1 or Hop 2 modal opens
   useEffect(() => {
@@ -858,11 +1572,9 @@ export default function DrawerScreen() {
           onSuccess: (data) => {
             setSessionToken(data.token);
             const resolvedRider = data.assignedRiderName || modalState.riderName || '';
-            const isUnassigned =
-              !resolvedRider.trim() || resolvedRider.trim().toLowerCase() === 'unassigned';
+            const isUnassigned = isUnassignedRiderName(resolvedRider);
             setOverrideRiderName(isUnassigned ? '' : resolvedRider);
             setShowManualOverride(isUnassigned);
-            setOverrideAmount(String(data.expectedAmount || selectedHop1ExpectedAmount));
           },
           onError: (err: unknown) => {
             const axiosErr = err as { response?: { data?: { message?: string } } };
@@ -877,7 +1589,7 @@ export default function DrawerScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modalState?.orderId, modalState?.workflow, riderPayMethod, selectedHop1ExpectedAmount]);
 
-  const closeActiveModal = () => {
+  const closeActiveModal = useCallback(() => {
     setModalState(null);
     setSessionToken(null);
     setModalError(null);
@@ -885,27 +1597,33 @@ export default function DrawerScreen() {
     setOwnerPinOrPassword('');
     setDirectGcashRef('');
     setShowManualOverride(false);
+    setActualCashReceived('');
+    setVarianceNote('');
     setCounterRef('');
     setSplitCashAmount('');
     setSplitDigitalAmount('');
     setSplitDigitalRef('');
-  };
+  }, []);
 
-  const showSuccessFeedback = (msg: string) => {
+  const showSuccessFeedback = useCallback((msg: string) => {
     setFeedbackBanner(msg);
     setTimeout(() => {
       setFeedbackBanner(null);
     }, 4000);
-  };
+  }, []);
 
-  const canUserRevertCustody = (heldBy?: string | null): boolean => {
+  const canUserRevertCustody = useCallback((heldBy?: string | null): boolean => {
     if (isOwner) return true;
-    if (!user?.username || !heldBy) return false;
-    return user.username.toLowerCase() === heldBy.toLowerCase();
-  };
+    const custodian = heldBy?.trim().toLowerCase();
+    return Boolean(custodian && (
+      user?.username.toLowerCase() === custodian ||
+      user?.fullName.toLowerCase() === custodian ||
+      defaultStaffLabel.toLowerCase() === custodian
+    ));
+  }, [defaultStaffLabel, isOwner, user?.fullName, user?.username]);
 
   // Safeguard 3: Revert Custody to Uncollected
-  const handleConfirmRevertCustody = (orderId: number, heldBy?: string | null) => {
+  const handleConfirmRevertCustody = useCallback((orderId: number, heldBy?: string | null) => {
     if (!canUserRevertCustody(heldBy)) {
       Alert.alert(
         'Unauthorized',
@@ -924,7 +1642,7 @@ export default function DrawerScreen() {
           style: 'destructive',
           onPress: async () => {
             try {
-              await revertCustodyMutation.mutateAsync(orderId);
+              await revertCustody(orderId);
               closeActiveModal();
               showSuccessFeedback(
                 `↩️ Custody for Order #${orderId} reverted to Uncollected.`
@@ -940,9 +1658,9 @@ export default function DrawerScreen() {
         },
       ]
     );
-  };
+  }, [canUserRevertCustody, closeActiveModal, revertCustody, showSuccessFeedback]);
 
-  const handleOpenVerifyDigitalModal = (target: DigitalVerifyTarget) => {
+  const handleOpenVerifyDigitalModal = useCallback((target: DigitalVerifyTarget) => {
     if (!isOwner) {
       Alert.alert(
         'Owner Verification Required',
@@ -951,7 +1669,7 @@ export default function DrawerScreen() {
       return;
     }
     setDigitalVerifyModalItem(target);
-  };
+  }, [isOwner]);
 
   const handleConfirmDigitalVerifyModal = async () => {
     if (!digitalVerifyModalItem) return;
@@ -978,9 +1696,9 @@ export default function DrawerScreen() {
     setModalError(null);
 
     const expected = qrStatus?.expectedAmount ?? modalState.expectedAmount;
-    const countedVal = parseFloat(countedAmount);
+    const countedVal = parsePesoInput(countedAmount);
 
-    if (countedAmount.trim() === '' || isNaN(countedVal) || countedVal !== expected) {
+    if (countedVal == null || countedVal !== expected) {
       setModalError(
         `Counted bills (₱${(countedVal || 0).toLocaleString()}) do not match expected remittance (₱${expected.toLocaleString()}). Recount envelope before closing.`
       );
@@ -1027,40 +1745,42 @@ export default function DrawerScreen() {
       return;
     }
 
-    if (useOverride && !isDigitalHop1) {
-      const amt = parseFloat(overrideAmount);
-      if (!overrideRiderName.trim() || isNaN(amt) || amt < 0) {
-        setModalError('Please enter valid Rider Name and Counted Peso Amount.');
-        return;
-      }
+    const riderName = overrideRiderName.trim();
+    if (useOverride && !isDigitalHop1 && !/\p{L}/u.test(riderName)) {
+      setModalError('Enter a rider name containing letters.');
+      return;
     }
+    const isSplit = riderPayMethod === 'Split';
+    const actualAmountReceived = isSplit ? actualSplitRemittance : parsedCashReceived;
+    if (isSplit && ((parsedSplitCash ?? 0) <= 0 || (parsedSplitDigital ?? 0) <= 0)) {
+      setModalError('Enter positive cash and digital amounts for a split remittance.');
+      return;
+    }
+    if (!isDigitalHop1 && actualAmountReceived == null) {
+      setModalError('Enter the actual cash received using up to two decimal places.');
+      return;
+    }
+    const hasVariance = !isDigitalHop1 && actualAmountReceived != null &&
+      calculateRemittanceVariance(actualAmountReceived, selectedHop1ExpectedAmount) !== 0;
 
     try {
       await staffValidateMutation.mutateAsync({
         token: sessionToken,
-        manualOverrideRiderName:
-          useOverride || isDigitalHop1 ? overrideRiderName.trim() : undefined,
-        manualOverrideAmount:
-          useOverride || isDigitalHop1
-            ? (riderPayMethod === 'Split'
-                ? Number(splitCashAmount)
-                : selectedHop1ExpectedAmount)
-            : undefined,
+        manualOverrideRiderName: useOverride || isDigitalHop1 ? riderName || undefined : undefined,
+        actualAmountReceived: isDigitalHop1 ? undefined : actualAmountReceived ?? undefined,
+        varianceNote: hasVariance ? varianceNote.trim() || undefined : undefined,
         staffName: receivedByStaff.trim() || undefined,
-        cashAmount:
-          riderPayMethod === 'Split'
-            ? Number(splitCashAmount)
-            : isDigitalHop1 ? 0 : undefined,
+        cashAmount: isSplit ? parsedSplitCash ?? undefined : isDigitalHop1 ? 0 : undefined,
         digitalAmount:
-          riderPayMethod === 'Split'
-            ? Number(splitDigitalAmount)
+          isSplit
+            ? parsedSplitDigital ?? undefined
             : isDigitalHop1 ? selectedHop1ExpectedAmount : undefined,
         digitalMethod:
-          riderPayMethod === 'Split'
+          isSplit
             ? splitDigitalMethod
             : isDigitalHop1 ? riderPayMethod : undefined,
         digitalReferenceNumber:
-          riderPayMethod === 'Split'
+          isSplit
             ? splitDigitalRef.trim() || undefined
             : isDigitalHop1 ? directGcashRef.trim() || undefined : undefined,
         logSupportRiderExpense: supportExpenseLabel ? logSupportRiderExpense : undefined,
@@ -1160,7 +1880,7 @@ export default function DrawerScreen() {
     }
   };
 
-  const handleReleaseLalamoveCourier = (item: PendingLalamoveSettlement) => {
+  const handleReleaseLalamoveCourier = useCallback((item: PendingLalamoveSettlement) => {
     const targetId = item.id ?? item.orderId;
     Alert.alert(
       `Release Order #${item.orderId} to Lalamove?`,
@@ -1171,7 +1891,7 @@ export default function DrawerScreen() {
           text: 'Confirm Release',
           onPress: async () => {
             try {
-              await releaseLalamoveMutation.mutateAsync(targetId);
+              await releaseLalamove(targetId);
               showSuccessFeedback(
                 `📦 Order #${item.orderId} officially released to Lalamove courier!`
               );
@@ -1186,16 +1906,16 @@ export default function DrawerScreen() {
         },
       ]
     );
-  };
+  }, [releaseLalamove, showSuccessFeedback]);
 
-  const handleToggleDpRemittance = async (item: DownpaymentTrackerItem) => {
+  const handleToggleDpRemittance = useCallback(async (item: DownpaymentTrackerItem) => {
     if (!isOwner) {
       Alert.alert('Owner Only', 'Only the Owner can verify downpayment remittances.');
       return;
     }
 
     try {
-      await toggleDpRemittanceMutation.mutateAsync({
+      await toggleDpRemittance({
         paymentLogId: item.paymentLogId,
         orderId: item.orderId,
       });
@@ -1213,28 +1933,189 @@ export default function DrawerScreen() {
         axiosErr.response?.data?.message || 'Could not update downpayment remittance.',
       );
     }
-  };
+  }, [isOwner, showSuccessFeedback, toggleDpRemittance]);
 
   const isRefreshingAny =
     isRefetchingRiders ||
     isRefetchingPickups ||
     isRefetchingLalamove ||
-    isRefetchingDownpayments;
+    isRefetchingDownpayments ||
+    isRefetchingShortages;
 
-  const handleRefreshAll = () => {
-    void refetchRiders();
-    void refetchPickups();
-    void refetchLalamove();
-    void refetchDownpayments();
-  };
+  const handleRefreshAll = useCallback(() => {
+    const options = { cancelRefetch: false };
+    void refetchRiders(options);
+    void refetchPickups(options);
+    void refetchLalamove(options);
+    void refetchDownpayments(options);
+    if (activeTab === 'riders') void refetchShortages(options);
+  }, [activeTab, refetchRiders, refetchPickups, refetchLalamove, refetchDownpayments, refetchShortages]);
+
+  const openOwnerHandover = useCallback((details: Omit<ActiveModalState, 'workflow'>) => {
+    setCountedAmount('');
+    setOwnerPinOrPassword('');
+    setModalError(null);
+    setModalState({ ...details, workflow: 'hop2_owner' });
+  }, []);
+
+  const openDrawerRowHandover = useCallback((item: Hop2Item) => {
+    openOwnerHandover({ ...item, expectedAmount: item.amount });
+  }, [openOwnerHandover]);
+
+  const openRiderHandover = useCallback((drop: PendingSettlementDrop) => {
+    openOwnerHandover({
+      ...drop,
+      orderId: drop.orderId || drop.id,
+      expectedAmount: isPhysicalDrawerStatus(drop.custodyStatus)
+        ? drop.heldByStaffAmount ?? drop.netRemittance
+        : getPendingDigitalAmount(drop),
+      deliveryFee: drop.riderDeliveryFee,
+      expectedNetRemittance: expectedRiderRemittance(drop),
+    });
+  }, [openOwnerHandover]);
+
+  const openPickupHandover = useCallback((pickup: PendingPickupSettlement) => {
+    const amount = pickup.heldByStaffAmount ?? pickup.balanceDue;
+    openOwnerHandover({
+      ...pickup,
+      expectedAmount: amount,
+      riderName: 'Walk-in Store Pickup',
+      riderSignedBy: 'Walk-in Customer',
+      heldPaymentMethod: pickup.heldPaymentMethod || getPendingDigitalMethod(pickup) || 'Cash',
+      digitalTransferMethod: getPendingDigitalMethod(pickup),
+      digitalTransferAmount: getPendingDigitalAmount(pickup),
+      totalCollected: amount,
+      deliveryFee: 0,
+    });
+  }, [openOwnerHandover]);
+
+  const openRiderSettlement = useCallback((drop: PendingSettlementDrop) => {
+    const isUnassigned = isUnassignedRiderName(drop.riderName);
+    const expectedAmount = expectedRiderRemittance(drop);
+    setRiderPayMethod('Cash');
+    setLogSupportRiderExpense(true);
+    setDirectGcashRef('');
+    setShowManualOverride(isUnassigned);
+    setOverrideRiderName(isUnassigned ? '' : drop.riderName);
+    setActualCashReceived(String(expectedAmount));
+    setVarianceNote('');
+    setModalError(null);
+    setModalState({
+      ...drop,
+      workflow: 'hop1_rider',
+      orderId: drop.orderId || drop.id,
+      expectedAmount,
+      deliveryFee: drop.riderDeliveryFee,
+    });
+  }, []);
+
+  const openPickupCollection = useCallback((pickup: PendingPickupSettlement) => {
+    setCounterMethod('Cash');
+    setCounterRef('');
+    setModalError(null);
+    setModalState({
+      workflow: 'pickup_collect',
+      orderId: pickup.orderId,
+      customerName: pickup.customerName,
+      expectedAmount: pickup.balanceDue,
+      isTrustedCustomer: pickup.isTrustedCustomer,
+    });
+  }, []);
+
+  const openLalamoveCollection = useCallback((item: PendingLalamoveSettlement) => {
+    setCounterMethod('GCash');
+    setCounterRef('');
+    setModalError(null);
+    setModalState({
+      workflow: 'lalamove_pay',
+      orderId: item.orderId,
+      customerName: item.customerName,
+      expectedAmount: item.balanceDue,
+    });
+  }, []);
+
+  const toggleRiderAssignment = useCallback((orderId: number) => {
+    setRiderAssignmentOrderId((previous) => previous === orderId ? null : orderId);
+  }, []);
+  const closeRiderAssignment = useCallback(() => setRiderAssignmentOrderId(null), []);
+  const isVerifyingDigital = verifyDigitalMutation.isPending;
+
+  const renderListRow = useCallback<ListRenderItem<DrawerListRow>>(({ item: row }) => {
+    switch (row.kind) {
+      case 'hop2':
+        return (
+          <Hop2RowCard
+            item={row.item}
+            isOwner={isOwner}
+            isVerifying={isVerifyingDigital}
+            canRevert={canUserRevertCustody}
+            onVerify={handleOpenVerifyDigitalModal}
+            onRemit={openDrawerRowHandover}
+            onRevert={handleConfirmRevertCustody}
+          />
+        );
+      case 'shortage':
+        return <RiderShortageRow item={row.item} onCollect={setShortageToCollect} />;
+      case 'rider':
+        return (
+          <RiderRowCard
+            drop={row.item}
+            assignmentOpen={riderAssignmentOrderId === (row.item.orderId || row.item.id)}
+            onToggleAssignment={toggleRiderAssignment}
+            onCloseAssignment={closeRiderAssignment}
+            onOpenSettlement={openRiderSettlement}
+            onRemit={openRiderHandover}
+            canRevert={canUserRevertCustody}
+            onRevert={handleConfirmRevertCustody}
+          />
+        );
+      case 'pickup':
+        return (
+          <PickupRowCard
+            pickup={row.item}
+            isOwner={isOwner}
+            isVerifying={isVerifyingDigital}
+            canRevert={canUserRevertCustody}
+            onVerify={handleOpenVerifyDigitalModal}
+            onRemit={openPickupHandover}
+            onRevert={handleConfirmRevertCustody}
+            onCollect={openPickupCollection}
+          />
+        );
+      case 'downpayment':
+        return (
+          <DownpaymentRowCard
+            item={row.item}
+            isOwner={isOwner}
+            onToggle={handleToggleDpRemittance}
+            isPending={isDpRemittancePending}
+          />
+        );
+      case 'lalamove':
+        return (
+          <LalamoveRowCard
+            item={row.item}
+            onViewOrder={setSelectedDossierOrderId}
+            onRelease={handleReleaseLalamoveCourier}
+            onCollect={openLalamoveCollection}
+          />
+        );
+    }
+  }, [
+    isOwner, isVerifyingDigital, canUserRevertCustody, handleOpenVerifyDigitalModal,
+    openDrawerRowHandover, handleConfirmRevertCustody, riderAssignmentOrderId,
+    toggleRiderAssignment, closeRiderAssignment, openRiderSettlement, openRiderHandover,
+    openPickupHandover, openPickupCollection, handleToggleDpRemittance, isDpRemittancePending,
+    handleReleaseLalamoveCourier, openLalamoveCollection,
+  ]);
 
   // Hop 2 Speed Bump Validation Math
   const expectedHop2Amount =
     qrStatus?.expectedAmount ?? modalState?.expectedAmount ?? 0;
-  const parsedCounted = parseFloat(countedAmount);
+  const parsedCounted = parsePesoInput(countedAmount);
   const isCountedEntered = countedAmount.trim() !== '';
   const isCountedExactMatch =
-    isCountedEntered && !isNaN(parsedCounted) && parsedCounted === expectedHop2Amount;
+    parsedCounted != null && parsedCounted === expectedHop2Amount;
   const isDigitalHop2 =
     modalState?.workflow === 'hop2_owner' &&
     Number(modalState.digitalTransferAmount ?? 0) > 0 &&
@@ -1492,9 +2373,8 @@ export default function DrawerScreen() {
           )}
         </View>
         <Text style={styles.searchCountText}>
-          {activeTab === 'downpayments'
-            ? `Showing ${Math.min(dpVisibleCount, filteredDownpaymentItems.length)} of ${filteredDownpaymentItems.length} • Total matching: ${filteredDownpaymentItems.length}`
-            : `Showing ${activeListCount} of ${activeListTotal}`}
+          Showing {Math.min(visibleCount, activeListCount)} of {activeListCount}
+          {activeListCount < activeListTotal ? ` matching • ${activeListTotal} total` : ''}
         </Text>
       </View>
 
@@ -1506,7 +2386,15 @@ export default function DrawerScreen() {
       )}
 
       {/* Main Scrollable Content */}
-      <ScrollView
+      <FlatList
+        ref={listRef}
+        data={listRows}
+        keyExtractor={drawerRowKey}
+        renderItem={renderListRow}
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={5}
+        removeClippedSubviews={Platform.OS === 'android'}
         style={styles.listScroll}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
@@ -1518,1018 +2406,372 @@ export default function DrawerScreen() {
             colors={['#C81E1E']}
           />
         }
-      >
-        {/* ============================================================ */}
-        {/* TAB 1: 👑 DRAWER HANDOVER (HOP 2)                            */}
-        {/* ============================================================ */}
-        {activeTab === 'hop2' && (
+        ListHeaderComponent={
           <>
-            <View style={styles.sectionBannerBox}>
-              <Text style={styles.sectionBannerTitle}>
-                👑 Hop 2: Owner Settlement Verification Queue
-              </Text>
-              <Text style={styles.sectionBannerSub}>
-                Count physical cash envelopes or verify digital credits in the Owner account before closing each order.
-              </Text>
-            </View>
-
-            {hop2SubFilter === 'digital' && (
-              <View style={styles.digitalFilterBanner}>
-                <Text style={styles.digitalFilterBannerText}>
-                  🏦 Showing Pending Digital Checks only ({visibleHop2Items.length})
-                </Text>
-                <Pressable
-                  onPress={() => setHop2SubFilter('all')}
-                  style={styles.digitalFilterClearBtn}
-                >
-                  <Text style={styles.digitalFilterClearText}>✕ Show All</Text>
-                </Pressable>
-              </View>
-            )}
-
-            {hop2SubFilter === 'cash' && (
-              <View style={styles.digitalFilterBanner}>
-                <Text style={styles.digitalFilterBannerText}>
-                  💵 Showing Physical Cash Envelopes only ({visibleHop2Items.length})
-                </Text>
-                <Pressable
-                  onPress={() => setHop2SubFilter('all')}
-                  style={styles.digitalFilterClearBtn}
-                >
-                  <Text style={styles.digitalFilterClearText}>✕ Show All</Text>
-                </Pressable>
-              </View>
-            )}
-
-            {isLoadingRiders || isLoadingPickups ? (
-              <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#C81E1E" />
-                <Text style={styles.loadingText}>Loading drawer custody items...</Text>
-              </View>
-            ) : visibleHop2Items.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyEmoji}>{isSearching || selectedCustodian ? '🔍' : '✨'}</Text>
-                <Text style={styles.emptyTitle}>
-                  {isSearching
-                    ? 'No Matching Drawer Handovers'
-                    : selectedCustodian
-                      ? 'No Matches for Custodian'
-                      : hop2SubFilter === 'digital'
-                        ? 'No Pending Digital Checks'
-                        : hop2SubFilter === 'cash'
-                          ? 'No Physical Cash Envelopes'
-                          : 'Owner Verification Queue is Clear!'}
-                </Text>
-                <Text style={styles.emptySub}>
-                  {isSearching
-                    ? `No drawer handovers match “${searchQuery.trim()}”.`
-                    : selectedCustodian
-                    ? `No cash or digital handovers are logged by ${selectedCustodian}.`
-                    : hop2SubFilter === 'digital'
-                    ? 'No direct digital transfers are awaiting Owner verification.'
-                    : hop2SubFilter === 'cash'
-                    ? 'No physical cash envelopes are waiting for Owner verification.'
-                    : 'No cash envelopes or digital deposits are waiting for Owner verification.'}
-                </Text>
-              </View>
-            ) : (
-              visibleHop2Items.map((item) => (
-                <View key={item.key} style={styles.itemCardDrawer}>
-                  <View style={styles.cardHeaderRow}>
-                    <View style={styles.rowCenterWrap}>
-                      <Text style={styles.monoOrderId}>#{item.orderId}</Text>
-                      {item.isTrustedCustomer && (
-                        <View style={styles.vipBadge}>
-                          <Text style={styles.vipBadgeText}>👑 VIP</Text>
-                        </View>
-                      )}
-                      <View style={styles.sourceTag}>
-                        <Text style={styles.sourceTagText}>{item.sourceType}</Text>
-                      </View>
-                    </View>
-                    <Text style={styles.drawerAmountBig}>
-                      ₱{item.amount.toLocaleString()}
-                    </Text>
-                  </View>
-
-                  <Text style={styles.customerNameText}>{item.customerName}</Text>
-                  <WalkInBadge
-                    source={item.source}
-                    customerName={item.customerName}
-                    facebookName={item.facebookName}
-                  />
-                  <ScheduleBadge targetDeliveryTime={item.targetDeliveryTime} />
-
-                  <View style={styles.custodyMetaBox}>
-                    <Text style={styles.custodyMetaLine}>
-                      {Number(item.digitalTransferAmount ?? 0) > 0
-                        ? '🏦 Awaiting Bank Check • Logged by: '
-                        : '🟡 Held in Drawer by: '}
-                      <Text style={styles.custodyMetaStrong}>
-                        {item.heldByStaffName}
-                      </Text>
-                    </Text>
-                    {item.digitalReferenceNote ? (
-                      <Text style={styles.custodyMetaLine}>
-                        Bank / Reference: {item.digitalReferenceNote}
-                      </Text>
-                    ) : null}
-                    <Text style={styles.custodyMetaLine}>
-                      🛵 Origin:{' '}
-                      <Text style={styles.custodyMetaStrong}>
-                        {item.riderSignedBy || item.riderName}
-                      </Text>
-                    </Text>
-                  </View>
-
-                  <View style={styles.cardActionRow}>
-                    {Number(item.digitalTransferAmount ?? 0) > 0 ? (
-                      isOwner ? (
-                        <Pressable
-                          style={({ pressed }) => [
-                            styles.verifyDigitalBtn,
-                            pressed && styles.btnPressed,
-                            verifyDigitalMutation.isPending && styles.disabledBtn,
-                          ]}
-                          disabled={verifyDigitalMutation.isPending}
-                          onPress={() =>
-                            handleOpenVerifyDigitalModal({
-                              orderId: item.orderId,
-                              orderReference: item.orderReference,
-                              customerName: item.customerName,
-                              amount: Number(item.digitalTransferAmount ?? item.amount),
-                              method: item.digitalTransferMethod,
-                              referenceNote: item.digitalReferenceNote,
-                              fulfillmentType: item.sourceType === 'Rider Delivery' ? 'Delivery' : 'Pickup',
-                              riderName: item.riderName,
-                            })
-                          }
-                        >
-                          {verifyDigitalMutation.isPending ? (
-                            <ActivityIndicator size="small" color="#FFFFFF" />
-                          ) : (
-                            <Text style={styles.verifyDigitalBtnText}>
-                              👑 Verify Digital Deposit
-                            </Text>
-                          )}
-                        </Pressable>
-                      ) : (
-                        <View style={styles.awaitingOwnerBadge}>
-                          <Text style={styles.awaitingOwnerBadgeText}>
-                            🏦 Awaiting Owner Verification
-                          </Text>
-                        </View>
-                      )
-                    ) : (
-                      <Pressable
-                        style={({ pressed }) => [
-                          styles.remitOwnerBtn,
-                          pressed && styles.btnPressed,
-                        ]}
-                        onPress={() => {
-                          setCountedAmount('');
-                          setOwnerPinOrPassword('');
-                          setModalError(null);
-                          setModalState({
-                            workflow: 'hop2_owner',
-                            orderId: item.orderId,
-                            customerName: item.customerName,
-                            expectedAmount: item.amount,
-                            riderName: item.riderName,
-                            riderSignedBy: item.riderSignedBy,
-                            heldByStaffName: item.heldByStaffName,
-                            heldPaymentMethod: item.heldPaymentMethod,
-                            heldByStaffAmount: item.heldByStaffAmount,
-                            digitalTransferMethod: item.digitalTransferMethod,
-                            digitalTransferAmount: item.digitalTransferAmount,
-                            digitalReferenceNote: item.digitalReferenceNote,
-                            totalCollected: item.totalCollected,
-                            deliveryFee: item.deliveryFee,
-                          });
-                        }}
-                      >
-                        <Text style={styles.remitOwnerBtnText}>
-                          👑 Remit / Approve to Owner
-                        </Text>
-                      </Pressable>
-                    )}
-
-                    {canUserRevertCustody(item.heldByStaffName) && (
-                      <Pressable
-                        style={({ pressed }) => [
-                          styles.undoIconBtn,
-                          pressed && styles.btnPressed,
-                        ]}
-                        onPress={() =>
-                          handleConfirmRevertCustody(
-                            item.orderId,
-                            item.heldByStaffName
-                          )
-                        }
-                      >
-                        <Text style={styles.undoIconBtnText}>↩️ Undo</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                </View>
-              ))
-            )}
-          </>
-        )}
-
-        {/* ============================================================ */}
-        {/* TAB 2: 🛵 RIDERS (HOP 1)                                     */}
-        {/* ============================================================ */}
-        {activeTab === 'riders' && (
-          <>
-            <View style={styles.sectionBannerBox}>
-              <Text style={styles.sectionBannerTitle}>
-                🛵 Freelance Rider Collections (Hop 1)
-              </Text>
-              <Text style={styles.sectionBannerSub}>
-                Receive net meat remittances from returning riders into Staff Drawer custody.
-              </Text>
-            </View>
-
-            {isLoadingRiders ? (
-              <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#C81E1E" />
-                <Text style={styles.loadingText}>Loading rider drops...</Text>
-              </View>
-            ) : visibleRiderDrops.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyEmoji}>{isSearching || selectedCustodian ? '🔍' : '🎉'}</Text>
-                <Text style={styles.emptyTitle}>
-                  {isSearching
-                    ? 'No Matching Rider Drops'
-                    : selectedCustodian
-                      ? 'No Matches for Custodian'
-                      : 'All Rider Trips Settled!'}
-                </Text>
-                <Text style={styles.emptySub}>
-                  {isSearching
-                    ? `No rider drops match “${searchQuery.trim()}”.`
-                    : selectedCustodian
-                    ? `No rider remittances in drawer held by ${selectedCustodian}.`
-                    : 'No pending freelance rider remittances at the moment.'}
-                </Text>
-              </View>
-            ) : (
-              visibleRiderDrops.map((drop) => {
-                const isInDrawer = drop.custodyStatus === 'InStaffDrawer';
-                const isAwaitingDigital =
-                  drop.custodyStatus === 'AwaitingOwnerDigitalVerification';
-                const isAwaitingOwner = isInDrawer || isAwaitingDigital;
-                const targetOrderId = drop.orderId || drop.id;
-                const backupRider = describeSupportRider(drop);
-                const assignmentOpen = riderAssignmentOrderId === targetOrderId;
-                const isUnassignedRider =
-                  !drop.riderName?.trim() ||
-                  drop.riderName.trim().toLowerCase() === 'unassigned';
-
-                return (
-                  <View
-                    key={drop.id}
-                    style={[
-                      styles.itemCard,
-                      isInDrawer && styles.itemCardDrawerHighlight,
-                    ]}
-                  >
-                    <View style={styles.cardHeaderRow}>
-                      <View style={styles.rowCenterWrap}>
-                        <Text style={styles.monoOrderId}>#{String(drop.orderReference || targetOrderId).replace(/^#/, '')}</Text>
-                        {drop.isTrustedCustomer && (
-                          <View style={styles.vipBadge}>
-                            <Text style={styles.vipBadgeText}>👑 VIP</Text>
-                          </View>
-                        )}
-                        {isUnassignedRider ? (
-                          <View style={{ backgroundColor: '#FEF3C7', borderColor: '#F59E0B', borderWidth: 1, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 }}>
-                            <Text style={{ color: '#78350F', fontSize: 11, fontWeight: '900' }}>
-                              ⚠️ No Rider
-                            </Text>
-                          </View>
-                        ) : (
-                          <Text style={styles.riderBadgeText}>🛵 {drop.riderName}</Text>
-                        )}
-                      </View>
-
-                      {isInDrawer ? (
-                        <View style={styles.custodyPillDrawer}>
-                          <Text style={styles.custodyPillDrawerText}>
-                            🟡 In Drawer • Held by {drop.heldByStaffName || 'Cashier'}
-                          </Text>
-                        </View>
-                      ) : isAwaitingDigital ? (
-                        <View style={styles.custodyPillDigital}>
-                          <Text style={styles.custodyPillDigitalText}>
-                            🏦 Awaiting Bank Check
-                          </Text>
-                          <Text style={styles.custodyReferenceText}>
-                            {drop.digitalReferenceNote || 'Reference pending'}
-                          </Text>
-                        </View>
-                      ) : (
-                        <View style={styles.custodyPillUncollected}>
-                          <Text style={styles.custodyPillUncollectedText}>
-                            ⚪ Uncollected
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-
-                    <Text style={styles.customerNameText}>{drop.customerName}</Text>
-                    {backupRider && <Text style={styles.backupRiderBadgeText}>{backupRider}</Text>}
-                    <WalkInBadge
-                      source={drop.source}
-                      customerName={drop.customerName}
-                      facebookName={drop.facebookName}
-                    />
-                    <ScheduleBadge targetDeliveryTime={drop.targetDeliveryTime} />
-                    <Text style={styles.addressSubText} numberOfLines={1}>
-                      📍 {drop.deliveryAddress || 'Store Delivery'}
-                    </Text>
-
-                    {/* 3-Column Financial Split Box */}
-                    <View style={styles.splitGrid}>
-                      <View style={styles.splitCell}>
-                        <Text style={styles.splitCellLabel}>Total Collected</Text>
-                        <Text style={styles.splitCellVal}>
-                          ₱{drop.totalCollected.toLocaleString()}
-                        </Text>
-                      </View>
-                      <View style={styles.splitCell}>
-                        <Text style={styles.splitCellLabel}>Rider Cut</Text>
-                        <Text style={styles.splitCellFee}>
-                          -₱{drop.riderDeliveryFee.toLocaleString()}
-                        </Text>
-                      </View>
-                      {(() => {
-                        const effectiveNetRemittance =
-                          Number(drop.netRemittance ?? 0) > 0
-                            ? Number(drop.netRemittance)
-                            : drop.custodyStatus === 'Uncollected' || !drop.custodyStatus
-                              ? Math.max(0, Number(drop.totalCollected ?? 0) - Number(drop.riderDeliveryFee ?? 0))
-                              : Number(drop.netRemittance ?? 0);
-                        return (
-                          <View style={[styles.splitCell, styles.splitCellNet]}>
-                            <Text style={styles.splitCellNetLabel}>Net Remittance</Text>
-                            <Text style={styles.splitCellNetVal}>
-                              ₱{effectiveNetRemittance.toLocaleString()}
-                            </Text>
-                          </View>
-                        );
-                      })()}
-                    </View>
-
-                    {!isAwaitingOwner && (
-                      <View style={styles.riderAssignmentBox}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityState={{ expanded: assignmentOpen }}
-                          style={styles.riderAssignmentButton}
-                          onPress={() => setRiderAssignmentOrderId(assignmentOpen ? null : targetOrderId)}
-                        >
-                          <Text style={styles.riderBadgeText}>🛵 Assign / Change Riders</Text>
-                        </Pressable>
-                        {assignmentOpen && (
-                          <RiderAssignmentPanel orderId={targetOrderId} onSaved={() => setRiderAssignmentOrderId(null)} />
-                        )}
-                      </View>
-                    )}
-
-                    {/* Action Row */}
-                    <View style={styles.cardActionRow}>
-                      {isAwaitingOwner ? (
-                        <>
-                          <Pressable
-                            style={({ pressed }) => [
-                              styles.remitOwnerBtn,
-                              pressed && styles.btnPressed,
-                            ]}
-                            onPress={() => {
-                              setCountedAmount('');
-                              setOwnerPinOrPassword('');
-                              setModalError(null);
-                              setModalState({
-                                workflow: 'hop2_owner',
-                                orderId: targetOrderId,
-                                customerName: drop.customerName,
-                                expectedAmount:
-                                  Number(drop.heldByStaffAmount ?? 0) > 0
-                                    ? Number(drop.heldByStaffAmount)
-                                    : Number(drop.digitalTransferAmount ?? drop.netRemittance),
-                                riderName: drop.riderName,
-                                riderSignedBy: drop.riderSignedBy,
-                                heldByStaffName: drop.heldByStaffName,
-                                heldPaymentMethod: drop.heldPaymentMethod,
-                                heldByStaffAmount: drop.heldByStaffAmount,
-                                digitalTransferMethod: drop.digitalTransferMethod,
-                                digitalTransferAmount: drop.digitalTransferAmount,
-                                digitalReferenceNote: drop.digitalReferenceNote,
-                                totalCollected: drop.totalCollected,
-                                deliveryFee: drop.riderDeliveryFee,
-                              });
-                            }}
-                          >
-                            <Text style={styles.remitOwnerBtnText}>
-                              👑 Remit to Owner
-                            </Text>
-                          </Pressable>
-
-                          {canUserRevertCustody(drop.heldByStaffName) && (
-                            <Pressable
-                              style={({ pressed }) => [
-                                styles.undoIconBtn,
-                                pressed && styles.btnPressed,
-                              ]}
-                              onPress={() =>
-                                handleConfirmRevertCustody(
-                                  targetOrderId,
-                                  drop.heldByStaffName
-                                )
-                              }
-                            >
-                              <Text style={styles.undoIconBtnText}>↩️ Undo</Text>
-                            </Pressable>
-                          )}
-                        </>
-                      ) : (
-                        <Pressable
-                          style={({ pressed }) => [
-                            styles.settleGreenBtn,
-                            pressed && styles.btnPressed,
-                          ]}
-                          onPress={() => {
-                            setRiderPayMethod('Cash');
-                            setLogSupportRiderExpense(true);
-                            setDirectGcashRef('');
-                            setShowManualOverride(isUnassignedRider);
-                            setOverrideRiderName(isUnassignedRider ? '' : drop.riderName || '');
-                            const effectiveNetRemittance =
-                              Number(drop.netRemittance ?? 0) > 0
-                                ? Number(drop.netRemittance)
-                                : drop.custodyStatus === 'Uncollected' || !drop.custodyStatus
-                                  ? Math.max(0, Number(drop.totalCollected ?? 0) - Number(drop.riderDeliveryFee ?? 0))
-                                  : Number(drop.netRemittance ?? 0);
-                            setOverrideAmount(String(effectiveNetRemittance));
-                            setModalError(null);
-                            setModalState({
-                              workflow: 'hop1_rider',
-                              orderId: targetOrderId,
-                              customerName: drop.customerName,
-                              expectedAmount: effectiveNetRemittance,
-                              riderName: drop.riderName,
-                              totalCollected: drop.totalCollected,
-                              deliveryFee: drop.riderDeliveryFee,
-                              supportRiderName: drop.supportRiderName,
-                              supportRiderFee: drop.supportRiderFee,
-                              supportRiderExpenseLogged: drop.supportRiderExpenseLogged,
-                            });
-                          }}
-                        >
-                          <Text style={styles.settleGreenBtnText}>
-                            {isUnassignedRider
-                              ? '🛵 Assign Rider & Settle (Hop 1)'
-                              : 'Settle Payment (Hop 1)'}
-                          </Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  </View>
-                );
-              })
-            )}
-          </>
-        )}
-
-        {/* ============================================================ */}
-        {/* TAB 3: 🏪 STORE PICKUPS                                      */}
-        {/* ============================================================ */}
-        {activeTab === 'pickups' && (
-          <>
-            <View style={styles.sectionBannerBox}>
-              <Text style={styles.sectionBannerTitle}>
-                🏪 Walk-in Store Pickup Handovers
-              </Text>
-              <Text style={styles.sectionBannerSub}>
-                The &quot;Notebook Rule&quot;: Unsettled counter pickups remain visible until reconciled with the Owner.
-              </Text>
-            </View>
-
-            {isLoadingPickups ? (
-              <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#C81E1E" />
-                <Text style={styles.loadingText}>Loading store pickups...</Text>
-              </View>
-            ) : visiblePickupDrops.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyEmoji}>{isSearching || selectedCustodian ? '🔍' : '🎉'}</Text>
-                <Text style={styles.emptyTitle}>
-                  {isSearching
-                    ? 'No Matching Store Pickups'
-                    : selectedCustodian
-                      ? 'No Matches for Custodian'
-                      : 'No Pending Pickup Balances!'}
-                </Text>
-                <Text style={styles.emptySub}>
-                  {isSearching
-                    ? `No store pickups match “${searchQuery.trim()}”.`
-                    : selectedCustodian
-                    ? `No walk-in pickup orders in drawer held by ${selectedCustodian}.`
-                    : 'All walk-in store pickup orders have been settled.'}
-                </Text>
-              </View>
-            ) : (
-              visiblePickupDrops.map((pickup) => {
-                const isInDrawer = pickup.custodyStatus === 'InStaffDrawer';
-                const pendingDigitalAmount = getPendingDigitalAmount(pickup);
-                const pendingDigitalMethod =
-                  getPendingDigitalMethod(pickup) || 'Digital Transfer';
-                const isAwaitingDigital = pendingDigitalAmount > 0;
-                const isAwaitingOwner =
-                  isAwaitingDigital || isAwaitingOwnerStatus(pickup.custodyStatus);
-                const ownerVerificationAmount = isAwaitingDigital
-                  ? pendingDigitalAmount
-                  : Number(pickup.heldByStaffAmount ?? pickup.balanceDue ?? 0);
-
-                return (
-                  <View
-                    key={pickup.orderId}
-                    style={[
-                      styles.itemCard,
-                      isAwaitingOwner && styles.itemCardDrawerHighlight,
-                    ]}
-                  >
-                    <View style={styles.cardHeaderRow}>
-                      <View style={styles.rowCenterWrap}>
-                        <Text style={styles.monoOrderId}>#{pickup.orderId}</Text>
-                        {pickup.isTrustedCustomer && (
-                          <View style={styles.vipBadge}>
-                            <Text style={styles.vipBadgeText}>👑 VIP</Text>
-                          </View>
-                        )}
-                      </View>
-
-                      {isAwaitingDigital ? (
-                        <View style={styles.custodyPillDigital}>
-                          <Text style={styles.custodyPillDigitalText}>
-                            🏦 Awaiting Digital Check (₱
-                            {pendingDigitalAmount.toLocaleString()} • {pendingDigitalMethod})
-                          </Text>
-                          {pickup.digitalReferenceNote ? (
-                            <Text style={styles.custodyReferenceText}>
-                              Ref: {pickup.digitalReferenceNote}
-                            </Text>
-                          ) : null}
-                        </View>
-                      ) : isInDrawer ? (
-                        <View style={styles.custodyPillDrawer}>
-                          <Text style={styles.custodyPillDrawerText}>
-                            🟡 In Drawer • Held by {pickup.heldByStaffName || 'Cashier'}
-                          </Text>
-                        </View>
-                      ) : (
-                        <View style={styles.custodyPillUncollected}>
-                          <Text style={styles.custodyPillUncollectedText}>
-                            ⚪ Uncollected
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-
-                    <Text style={styles.customerNameText}>
-                      {pickup.customerName}
-                    </Text>
-                    <WalkInBadge
-                      source={pickup.source}
-                      customerName={pickup.customerName}
-                      facebookName={pickup.facebookName}
-                    />
-                    <ScheduleBadge targetDeliveryTime={pickup.targetDeliveryTime} />
-                    <Text style={styles.addressSubText}>
-                      📞 {pickup.contactNumber || 'N/A'} • 🏪{' '}
-                      {pickup.address || pickup.remarks || 'Counter Pickup'}
-                    </Text>
-
-                    <View style={styles.splitGrid}>
-                      <View style={styles.splitCell}>
-                        <Text style={styles.splitCellLabel}>Grand Total</Text>
-                        <Text style={styles.splitCellVal}>
-                          ₱{pickup.grandTotal.toLocaleString()}
-                        </Text>
-                      </View>
-                      <View style={styles.splitCell}>
-                        <Text style={styles.splitCellLabel}>Downpayment</Text>
-                        <Text style={styles.splitCellVal}>
-                          ₱{pickup.downpayment.toLocaleString()}
-                        </Text>
-                      </View>
-                      <View style={[styles.splitCell, styles.splitCellNet]}>
-                        <Text style={styles.splitCellNetLabel}>
-                          {isAwaitingDigital ? 'Digital Deposit' : 'Balance Due'}
-                        </Text>
-                        <Text style={styles.splitCellNetVal}>
-                          ₱{(isAwaitingDigital
-                            ? pendingDigitalAmount
-                            : pickup.balanceDue
-                          ).toLocaleString()}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View style={styles.cardActionRow}>
-                      {isAwaitingOwner ? (
-                        <>
-                          {isAwaitingDigital ? (
-                            isOwner ? (
-                              <Pressable
-                                style={({ pressed }) => [
-                                  styles.verifyDigitalBtn,
-                                  pressed && styles.btnPressed,
-                                  verifyDigitalMutation.isPending && styles.disabledBtn,
-                                ]}
-                                disabled={verifyDigitalMutation.isPending}
-                                onPress={() =>
-                                  handleOpenVerifyDigitalModal({
-                                    orderId: pickup.orderId,
-                                    orderReference: pickup.orderReference,
-                                    customerName: pickup.customerName,
-                                    amount: pendingDigitalAmount,
-                                    method: pendingDigitalMethod,
-                                    referenceNote: pickup.digitalReferenceNote,
-                                    fulfillmentType: 'Pickup',
-                                  })
-                                }
-                              >
-                                {verifyDigitalMutation.isPending ? (
-                                  <ActivityIndicator size="small" color="#FFFFFF" />
-                                ) : (
-                                  <Text style={styles.verifyDigitalBtnText}>
-                                    👑 Verify Digital Deposit
-                                  </Text>
-                                )}
-                              </Pressable>
-                            ) : (
-                              <View style={styles.awaitingOwnerBadge}>
-                                <Text style={styles.awaitingOwnerBadgeText}>
-                                  🏦 Awaiting Owner Verification
-                                </Text>
-                              </View>
-                            )
-                          ) : (
-                            <Pressable
-                              style={({ pressed }) => [
-                                styles.remitOwnerBtn,
-                                pressed && styles.btnPressed,
-                              ]}
-                              onPress={() => {
-                                setCountedAmount('');
-                                setOwnerPinOrPassword('');
-                                setModalError(null);
-                                setModalState({
-                                  workflow: 'hop2_owner',
-                                  orderId: pickup.orderId,
-                                  customerName: pickup.customerName,
-                                  expectedAmount: ownerVerificationAmount,
-                                  riderName: 'Walk-in Store Pickup',
-                                  riderSignedBy: 'Walk-in Customer',
-                                  heldByStaffName: pickup.heldByStaffName,
-                                  heldPaymentMethod:
-                                    pickup.heldPaymentMethod || pendingDigitalMethod,
-                                  heldByStaffAmount: pickup.heldByStaffAmount,
-                                  digitalTransferMethod: pendingDigitalMethod,
-                                  digitalTransferAmount: pendingDigitalAmount,
-                                  digitalReferenceNote: pickup.digitalReferenceNote,
-                                  totalCollected: ownerVerificationAmount,
-                                  deliveryFee: 0,
-                                });
-                              }}
-                            >
-                              <Text style={styles.remitOwnerBtnText}>
-                                👑 Remit to Owner
-                              </Text>
-                            </Pressable>
-                          )}
-
-                          {canUserRevertCustody(pickup.heldByStaffName) && (
-                            <Pressable
-                              style={({ pressed }) => [
-                                styles.undoIconBtn,
-                                pressed && styles.btnPressed,
-                              ]}
-                              onPress={() =>
-                                handleConfirmRevertCustody(
-                                  pickup.orderId,
-                                  pickup.heldByStaffName
-                                )
-                              }
-                            >
-                              <Text style={styles.undoIconBtnText}>↩️ Undo</Text>
-                            </Pressable>
-                          )}
-                        </>
-                      ) : (
-                        <Pressable
-                          style={({ pressed }) => [
-                            styles.settleGreenBtn,
-                            pressed && styles.btnPressed,
-                          ]}
-                          onPress={() => {
-                            setCounterMethod('Cash');
-                            setCounterRef('');
-                            setModalError(null);
-                            setModalState({
-                              workflow: 'pickup_collect',
-                              orderId: pickup.orderId,
-                              customerName: pickup.customerName,
-                              expectedAmount: pickup.balanceDue,
-                              isTrustedCustomer: pickup.isTrustedCustomer,
-                            });
-                          }}
-                        >
-                          <Text style={styles.settleGreenBtnText}>
-                            Collect at Counter
-                          </Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  </View>
-                );
-              })
-            )}
-          </>
-        )}
-
-        {/* ============================================================ */}
-        {/* TAB 4: 💵 DOWNPAYMENT & WALK-IN TRACKER                      */}
-        {/* ============================================================ */}
-        {activeTab === 'downpayments' && (
-          <>
-            <View style={styles.sectionBannerBox}>
-              <Text style={styles.sectionBannerTitle}>
-                💵 Downpayment & Walk-In DP Remittance Tracker
-              </Text>
-              <Text style={styles.sectionBannerSub}>
-                Verify that cash downpayments held by counter staff and digital deposits
-                reached the Owner.
-              </Text>
-            </View>
-
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={styles.dpFilterRow}
-            >
-              {([
-                {
-                  key: 'unremitted',
-                  label: `⏳ Unremitted (${dpSummary.unremittedCount})`,
-                },
-                { key: 'all', label: 'All DPs' },
-                { key: 'cash', label: '💵 Cash DP Only' },
-                { key: 'digital', label: '📱 Digital DP' },
-                { key: 'walkin', label: '🚶 Walk-In Only' },
-                { key: 'remitted', label: '✅ Remitted to Owner' },
-              ] as { key: DpFilterKey; label: string }[]).map((filter) => (
-                <Pressable
-                  key={filter.key}
-                  style={[
-                    styles.dpFilterPill,
-                    dpFilter === filter.key && styles.dpFilterPillActive,
-                  ]}
-                  onPress={() => setDpFilter(filter.key)}
-                >
-                  <Text
-                    style={[
-                      styles.dpFilterPillText,
-                      dpFilter === filter.key && styles.dpFilterPillTextActive,
-                    ]}
-                  >
-                    {filter.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
-
-            <View style={styles.dpSummaryBar}>
-              <View style={styles.dpSummaryCellCash}>
-                <Text style={styles.dpSummaryLabel}>⏳ Unremitted Cash DP</Text>
-                <Text style={styles.dpSummaryCashAmount}>
-                  ₱{dpSummary.unremittedCashTotal.toLocaleString()}
-                </Text>
-                <Text style={styles.dpSummaryHint}>Held by Staff</Text>
-              </View>
-              <View style={styles.dpSummaryCellDigital}>
-                <Text style={styles.dpSummaryLabel}>⏳ Unverified Digital DP</Text>
-                <Text style={styles.dpSummaryDigitalAmount}>
-                  ₱{dpSummary.unverifiedDigitalTotal.toLocaleString()}
-                </Text>
-              </View>
-              <View style={styles.dpSummaryCellVerified}>
-                <Text style={styles.dpSummaryLabel}>✅ Verified / Remitted</Text>
-                <Text style={styles.dpSummaryVerifiedAmount}>
-                  ₱{dpSummary.verifiedTotal.toLocaleString()}
-                </Text>
-              </View>
-            </View>
-
-            {isLoadingDownpayments ? (
-              <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#C81E1E" />
-                <Text style={styles.loadingText}>Loading downpayment tracker...</Text>
-              </View>
-            ) : filteredDownpaymentItems.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyEmoji}>💵</Text>
-                <Text style={styles.emptyTitle}>No Downpayments in This View</Text>
-                <Text style={styles.emptySub}>
-                  Try another filter or clear the manifest search.
-                </Text>
-              </View>
-            ) : (
+            {/* ============================================================ */}
+            {/* TAB 1: 👑 DRAWER HANDOVER (HOP 2)                            */}
+            {/* ============================================================ */}
+            {activeTab === 'hop2' && (
               <>
-                {filteredDownpaymentItems.slice(0, dpVisibleCount).map((item) => (
-                  <DownpaymentRowCard
-                    key={item.paymentLogId != null ? `log-${item.paymentLogId}` : `order-${item.orderId}`}
-                    item={item}
-                    isOwner={isOwner}
-                    onToggle={handleToggleDpRemittance}
-                    isPending={toggleDpRemittanceMutation.isPending}
-                  />
-                ))}
+                <View style={styles.sectionBannerBox}>
+                  <Text style={styles.sectionBannerTitle}>
+                    👑 Hop 2: Owner Settlement Verification Queue
+                  </Text>
+                  <Text style={styles.sectionBannerSub}>
+                    Count physical cash envelopes or verify digital credits in the Owner account before closing each order.
+                  </Text>
+                </View>
 
-                {filteredDownpaymentItems.length > dpVisibleCount && (
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.loadMoreButton,
-                      pressed && styles.btnPressed,
-                    ]}
-                    onPress={() => setDpVisibleCount((prev) => prev + 25)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Load next 25 downpayments, currently showing ${dpVisibleCount} of ${filteredDownpaymentItems.length}`}
-                  >
-                    <Text style={styles.loadMoreButtonText}>
-                      Load Next 25 ({dpVisibleCount} of {filteredDownpaymentItems.length} shown)
+                {hop2SubFilter === 'digital' && (
+                  <View style={styles.digitalFilterBanner}>
+                    <Text style={styles.digitalFilterBannerText}>
+                      🏦 Showing Pending Digital Checks only ({visibleHop2Items.length})
                     </Text>
+                    <Pressable
+                      onPress={() => setHop2SubFilter('all')}
+                      style={styles.digitalFilterClearBtn}
+                    >
+                      <Text style={styles.digitalFilterClearText}>✕ Show All</Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                {hop2SubFilter === 'cash' && (
+                  <View style={styles.digitalFilterBanner}>
+                    <Text style={styles.digitalFilterBannerText}>
+                      💵 Showing Physical Cash Envelopes only ({visibleHop2Items.length})
+                    </Text>
+                    <Pressable
+                      onPress={() => setHop2SubFilter('all')}
+                      style={styles.digitalFilterClearBtn}
+                    >
+                      <Text style={styles.digitalFilterClearText}>✕ Show All</Text>
+                    </Pressable>
+                  </View>
+                )}
+
+                {isLoadingRiders || isLoadingPickups ? (
+                  <View style={styles.centerBox}>
+                    <ActivityIndicator size="large" color="#C81E1E" />
+                    <Text style={styles.loadingText}>Loading drawer custody items...</Text>
+                  </View>
+                ) : visibleHop2Items.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyEmoji}>{isSearching || selectedCustodian ? '🔍' : '✨'}</Text>
+                    <Text style={styles.emptyTitle}>
+                      {isSearching
+                        ? 'No Matching Drawer Handovers'
+                        : selectedCustodian
+                          ? 'No Matches for Custodian'
+                          : hop2SubFilter === 'digital'
+                            ? 'No Pending Digital Checks'
+                            : hop2SubFilter === 'cash'
+                              ? 'No Physical Cash Envelopes'
+                              : 'Owner Verification Queue is Clear!'}
+                    </Text>
+                    <Text style={styles.emptySub}>
+                      {isSearching
+                        ? `No drawer handovers match “${debouncedSearch}”.`
+                        : selectedCustodian
+                        ? `No cash or digital handovers are logged by ${selectedCustodian}.`
+                        : hop2SubFilter === 'digital'
+                        ? 'No direct digital transfers are awaiting Owner verification.'
+                        : hop2SubFilter === 'cash'
+                        ? 'No physical cash envelopes are waiting for Owner verification.'
+                        : 'No cash envelopes or digital deposits are waiting for Owner verification.'}
+                    </Text>
+                  </View>
+                ) : null}
+              </>
+            )}
+
+            {/* ============================================================ */}
+            {/* TAB 2: 🛵 RIDERS (HOP 1)                                     */}
+            {/* ============================================================ */}
+            {activeTab === 'riders' && (
+              <>
+                <View style={styles.sectionBannerBox}>
+                  <Text style={styles.sectionBannerTitle}>
+                    🛵 Freelance Rider Collections (Hop 1)
+                  </Text>
+                  <Text style={styles.sectionBannerSub}>
+                    Receive net meat remittances from returning riders into Staff Drawer custody.
+                  </Text>
+                </View>
+
+                {isLoadingRiders ? (
+                  <View style={styles.centerBox}>
+                    <ActivityIndicator size="large" color="#C81E1E" />
+                    <Text style={styles.loadingText}>Loading rider drops...</Text>
+                  </View>
+                ) : visibleRiderDrops.length === 0 && visibleRiderShortages.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyEmoji}>{isSearching || selectedCustodian ? '🔍' : '🎉'}</Text>
+                    <Text style={styles.emptyTitle}>
+                      {isSearching
+                        ? 'No Matching Rider Drops'
+                        : selectedCustodian
+                          ? 'No Matches for Custodian'
+                          : 'All Rider Trips Settled!'}
+                    </Text>
+                    <Text style={styles.emptySub}>
+                      {isSearching
+                        ? `No rider drops match “${debouncedSearch}”.`
+                        : selectedCustodian
+                        ? `No rider remittances in drawer held by ${selectedCustodian}.`
+                        : 'No pending freelance rider remittances at the moment.'}
+                    </Text>
+                  </View>
+                ) : null}
+                {openRiderShortages.length > 0 && (
+                  <View style={styles.shortageHeader}>
+                    <Text style={styles.shortageRider}>
+                      ⚠️ Open Rider Shortages ({openRiderShortages.length} • {formatPeso(openRiderShortagesTotal)})
+                    </Text>
+                    {visibleRiderShortages.length === 0 && (
+                      <Text style={styles.shortageDetail}>No rider shortages match “{debouncedSearch}”.</Text>
+                    )}
+                    {visibleRiderShortages.length > shortageVisibleCount && (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setShortageVisibleCount((count) => count + DRAWER_PAGE_SIZE)}
+                        style={styles.shortageButton}
+                      >
+                        <Text style={styles.shortageButtonText}>Load Next {DRAWER_PAGE_SIZE} Shortages</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                )}
+                {isShortagesError && (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => void refetchShortages({ cancelRefetch: false })}
+                    style={styles.shortageHeader}
+                  >
+                    <Text style={styles.shortageRider}>Could not load rider shortages · Retry</Text>
                   </Pressable>
                 )}
               </>
             )}
-          </>
-        )}
 
-        {/* ============================================================ */}
-        {/* TAB 5: 📦 LALAMOVE GATE                                      */}
-        {/* ============================================================ */}
-        {activeTab === 'lalamove' && (
-          <>
-            <View style={styles.sectionBannerBox}>
-              <Text style={styles.sectionBannerTitle}>
-                📦 Lalamove Pre-Release Anti-Loss Gate
-              </Text>
-              <Text style={styles.sectionBannerSub}>
-                Third-party app drivers do not collect lechon payments. Release only when 100% paid.
-              </Text>
-            </View>
+            {/* ============================================================ */}
+            {/* TAB 3: 🏪 STORE PICKUPS                                      */}
+            {/* ============================================================ */}
+            {activeTab === 'pickups' && (
+              <>
+                <View style={styles.sectionBannerBox}>
+                  <Text style={styles.sectionBannerTitle}>
+                    🏪 Walk-in Store Pickup Handovers
+                  </Text>
+                  <Text style={styles.sectionBannerSub}>
+                    The &quot;Notebook Rule&quot;: Unsettled counter pickups remain visible until reconciled with the Owner.
+                  </Text>
+                </View>
 
-            {isLoadingLalamove ? (
-              <View style={styles.centerBox}>
-                <ActivityIndicator size="large" color="#C81E1E" />
-                <Text style={styles.loadingText}>Loading Lalamove gate...</Text>
-              </View>
-            ) : visibleLalamoveDrops.length === 0 ? (
-              <View style={styles.emptyBox}>
-                <Text style={styles.emptyEmoji}>{searchQuery.trim() ? '🔍' : '🎉'}</Text>
-                <Text style={styles.emptyTitle}>
-                  {searchQuery.trim()
-                    ? 'No Matching Lalamove Orders'
-                    : 'No Pending Lalamove Releases!'}
-                </Text>
-                <Text style={styles.emptySub}>
-                  {searchQuery.trim()
-                    ? `No courier orders match “${searchQuery.trim()}”.`
-                    : 'All customer-booked courier orders have been released.'}
-                </Text>
-              </View>
-            ) : (
-              visibleLalamoveDrops.map((item) => {
-                const isCleared = item.isClearedForRelease || item.balanceDue <= 0;
-
-                return (
-                  <View key={item.orderId} style={styles.itemCard}>
-                    <View style={styles.cardHeaderRow}>
-                      <Text style={styles.monoOrderId}>#{item.orderId}</Text>
-                      {isCleared ? (
-                        <View style={styles.gateBadgeClear}>
-                          <Text style={styles.gateBadgeClearText}>
-                            🟢 CLEAR TO RELEASE
-                          </Text>
-                        </View>
-                      ) : (
-                        <View style={styles.gateBadgeHold}>
-                          <Text style={styles.gateBadgeHoldText}>
-                            🛑 HOLD: UNPAID BALANCE
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-
-                    <Text style={styles.customerNameText}>{item.customerName}</Text>
-                    {item.isTrustedCustomer && (
-                      <View style={styles.vipBadge}>
-                        <Text style={styles.vipBadgeText}>👑 VIP</Text>
-                      </View>
-                    )}
-                    <WalkInBadge
-                      source={item.source}
-                      customerName={item.customerName}
-                      facebookName={item.facebookName}
-                    />
-                    <ScheduleBadge targetDeliveryTime={item.targetDeliveryTime} />
-                    <Text style={styles.addressSubText}>
-                      📍 {item.deliveryAddress || 'Customer-booked pin'}
+                {isLoadingPickups ? (
+                  <View style={styles.centerBox}>
+                    <ActivityIndicator size="large" color="#C81E1E" />
+                    <Text style={styles.loadingText}>Loading store pickups...</Text>
+                  </View>
+                ) : visiblePickupDrops.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyEmoji}>{isSearching || selectedCustodian ? '🔍' : '🎉'}</Text>
+                    <Text style={styles.emptyTitle}>
+                      {isSearching
+                        ? 'No Matching Store Pickups'
+                        : selectedCustodian
+                          ? 'No Matches for Custodian'
+                          : 'No Pending Pickup Balances!'}
                     </Text>
+                    <Text style={styles.emptySub}>
+                      {isSearching
+                        ? `No store pickups match “${debouncedSearch}”.`
+                        : selectedCustodian
+                        ? `No walk-in pickup orders in drawer held by ${selectedCustodian}.`
+                        : 'All walk-in store pickup orders have been settled.'}
+                    </Text>
+                  </View>
+                ) : null}
+              </>
+            )}
 
-                    <View style={styles.lalamoveBalanceBar}>
-                      <Text style={styles.lalamoveBalanceLabel}>Balance Due:</Text>
+            {/* ============================================================ */}
+            {/* TAB 4: 💵 DOWNPAYMENT & WALK-IN TRACKER                      */}
+            {/* ============================================================ */}
+            {activeTab === 'downpayments' && (
+              <>
+                <View style={styles.sectionBannerBox}>
+                  <Text style={styles.sectionBannerTitle}>
+                    💵 Downpayment & Walk-In DP Remittance Tracker
+                  </Text>
+                  <Text style={styles.sectionBannerSub}>
+                    Verify that cash downpayments held by counter staff and digital deposits
+                    reached the Owner.
+                  </Text>
+                </View>
+
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  keyboardShouldPersistTaps="handled"
+                  contentContainerStyle={styles.dpFilterRow}
+                >
+                  {([
+                    {
+                      key: 'unremitted',
+                      label: `⏳ Unremitted (${dpSummary.unremittedCount})`,
+                    },
+                    { key: 'all', label: 'All DPs' },
+                    { key: 'cash', label: '💵 Cash DP Only' },
+                    { key: 'digital', label: '📱 Digital DP' },
+                    { key: 'walkin', label: '🚶 Walk-In Only' },
+                    { key: 'remitted', label: '✅ Remitted to Owner' },
+                  ] as { key: DpFilterKey; label: string }[]).map((filter) => (
+                    <Pressable
+                      key={filter.key}
+                      style={[
+                        styles.dpFilterPill,
+                        dpFilter === filter.key && styles.dpFilterPillActive,
+                      ]}
+                      onPress={() => setDpFilter(filter.key)}
+                    >
                       <Text
                         style={[
-                          styles.lalamoveBalanceVal,
-                          isCleared ? styles.textEmerald : styles.textRose,
+                          styles.dpFilterPillText,
+                          dpFilter === filter.key && styles.dpFilterPillTextActive,
                         ]}
                       >
-                        ₱{Math.round(Number(item.balanceDue || 0)).toLocaleString('en-US')}
+                        {filter.label}
                       </Text>
-                    </View>
+                    </Pressable>
+                  ))}
+                </ScrollView>
 
-                    <View style={styles.cardActionRow}>
-                      <Pressable
-                        style={({ pressed }) => [
-                          styles.viewOrderBtn,
-                          pressed && styles.btnPressed,
-                        ]}
-                        onPress={() => setSelectedDossierOrderId(item.orderId)}
-                      >
-                        <Text style={styles.viewOrderBtnText} numberOfLines={1}>
-                          👁️ View / Cancel Order
-                        </Text>
-                      </Pressable>
-                      {isCleared ? (
-                        <Pressable
-                          style={({ pressed }) => [
-                            styles.settleGreenBtn,
-                            pressed && styles.btnPressed,
-                          ]}
-                          onPress={() => handleReleaseLalamoveCourier(item)}
-                        >
-                          <Text style={styles.settleGreenBtnText} numberOfLines={1}>
-                            ✅ Release to Courier
-                          </Text>
-                        </Pressable>
-                      ) : (
-                        <Pressable
-                          style={({ pressed }) => [
-                            styles.verifyPayBtn,
-                            pressed && styles.btnPressed,
-                          ]}
-                          onPress={() => {
-                            setCounterMethod('GCash');
-                            setCounterRef('');
-                            setModalError(null);
-                            setModalState({
-                              workflow: 'lalamove_pay',
-                              orderId: item.orderId,
-                              customerName: item.customerName,
-                              expectedAmount: item.balanceDue,
-                            });
-                          }}
-                        >
-                          <Text style={styles.verifyPayBtnText} numberOfLines={1}>
-                            💳 Collect & Unlock
-                          </Text>
-                        </Pressable>
-                      )}
-                    </View>
+                <View style={styles.dpSummaryBar}>
+                  <View style={styles.dpSummaryCellCash}>
+                    <Text style={styles.dpSummaryLabel}>⏳ Unremitted Cash DP</Text>
+                    <Text style={styles.dpSummaryCashAmount}>
+                      ₱{dpSummary.unremittedCashTotal.toLocaleString()}
+                    </Text>
+                    <Text style={styles.dpSummaryHint}>Held by Staff</Text>
                   </View>
-                );
-              })
+                  <View style={styles.dpSummaryCellDigital}>
+                    <Text style={styles.dpSummaryLabel}>⏳ Unverified Digital DP</Text>
+                    <Text style={styles.dpSummaryDigitalAmount}>
+                      ₱{dpSummary.unverifiedDigitalTotal.toLocaleString()}
+                    </Text>
+                  </View>
+                  <View style={styles.dpSummaryCellVerified}>
+                    <Text style={styles.dpSummaryLabel}>✅ Verified / Remitted</Text>
+                    <Text style={styles.dpSummaryVerifiedAmount}>
+                      ₱{dpSummary.verifiedTotal.toLocaleString()}
+                    </Text>
+                  </View>
+                </View>
+
+                {isLoadingDownpayments ? (
+                  <View style={styles.centerBox}>
+                    <ActivityIndicator size="large" color="#C81E1E" />
+                    <Text style={styles.loadingText}>Loading downpayment tracker...</Text>
+                  </View>
+                ) : filteredDownpaymentItems.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyEmoji}>💵</Text>
+                    <Text style={styles.emptyTitle}>No Downpayments in This View</Text>
+                    <Text style={styles.emptySub}>
+                      Try another filter or clear the manifest search.
+                    </Text>
+                  </View>
+                ) : null}
+              </>
+            )}
+
+            {/* ============================================================ */}
+            {/* TAB 5: 📦 LALAMOVE GATE                                      */}
+            {/* ============================================================ */}
+            {activeTab === 'lalamove' && (
+              <>
+                <View style={styles.sectionBannerBox}>
+                  <Text style={styles.sectionBannerTitle}>
+                    📦 Lalamove Pre-Release Anti-Loss Gate
+                  </Text>
+                  <Text style={styles.sectionBannerSub}>
+                    Third-party app drivers do not collect lechon payments. Release only when 100% paid.
+                  </Text>
+                </View>
+
+                {isLoadingLalamove ? (
+                  <View style={styles.centerBox}>
+                    <ActivityIndicator size="large" color="#C81E1E" />
+                    <Text style={styles.loadingText}>Loading Lalamove gate...</Text>
+                  </View>
+                ) : visibleLalamoveDrops.length === 0 ? (
+                  <View style={styles.emptyBox}>
+                    <Text style={styles.emptyEmoji}>{isSearching ? '🔍' : '🎉'}</Text>
+                    <Text style={styles.emptyTitle}>
+                      {isSearching
+                        ? 'No Matching Lalamove Orders'
+                        : 'No Pending Lalamove Releases!'}
+                    </Text>
+                    <Text style={styles.emptySub}>
+                      {isSearching
+                        ? `No courier orders match “${debouncedSearch}”.`
+                        : 'All customer-booked courier orders have been released.'}
+                    </Text>
+                  </View>
+                ) : null}
+              </>
             )}
           </>
-        )}
-      </ScrollView>
+        }
+        ListFooterComponent={activeListCount > visibleCount ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setVisibleCount((count) => count + DRAWER_PAGE_SIZE)}
+            style={({ pressed }) => [styles.loadMoreButton, pressed && styles.btnPressed]}
+          >
+            <Text style={styles.loadMoreButtonText}>
+              Load Next 25 ({visibleCount} of {activeListCount} shown)
+            </Text>
+          </Pressable>
+        ) : undefined}
+      />
 
       <OrderDossierModal
-        orderId={selectedDossierOrderId}
+        orderId={isActive ? selectedDossierOrderId : null}
         onClose={() => setSelectedDossierOrderId(null)}
       />
+
+      <Modal
+        visible={isActive && shortageToCollect != null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShortageToCollect(null)}
+      >
+        <View style={styles.modalOverlayCenter}>
+          {shortageToCollect && (
+            <View style={styles.shortageDialog}>
+              <RiderShortageCollectionForm
+                key={shortageToCollect.orderId}
+                orderId={shortageToCollect.orderId}
+                riderName={shortageToCollect.riderName}
+                shortageAmount={shortageToCollect.shortageAmount}
+                onClose={() => setShortageToCollect(null)}
+                onCollected={() => {
+                  showSuccessFeedback(`✓ Collected ${formatPeso(shortageToCollect.shortageAmount)} rider shortage from ${shortageToCollect.riderName}.`);
+                  setShortageToCollect(null);
+                }}
+              />
+            </View>
+          )}
+        </View>
+      </Modal>
 
       {/* ============================================================== */}
       {/* INTERACTIVE SETTLEMENT & SAFEGUARD WORKFLOWS MODAL             */}
       {/* ============================================================== */}
       <Modal
-        visible={Boolean(modalState)}
+        visible={isActive && Boolean(modalState)}
         animationType="slide"
         presentationStyle="pageSheet"
         onRequestClose={closeActiveModal}
@@ -2604,14 +2846,20 @@ export default function DrawerScreen() {
                   <View style={[styles.chainRow, styles.chainDivider]}>
                     <Text style={styles.chainExpectedLabel}>
                       {isDigitalHop2
-                        ? 'Expected Account Credit:'
-                        : 'Expected Turnover Amount:'}
+                        ? 'Expected Account Credit'
+                        : 'Actual Cash Held'}
                     </Text>
                     <Text style={styles.chainExpectedVal}>
                       ₱{expectedHop2Amount.toLocaleString()}
                     </Text>
                   </View>
                 </View>
+
+                <RiderVariancePill
+                  expected={modalState.expectedNetRemittance ?? 0}
+                  variance={modalState.remittanceVariance ?? 0}
+                  collected={modalState.riderShortageCollected}
+                />
 
                 {(isDigitalHop2 || isSplitHop2) && (
                   <View style={styles.digitalReferenceCard}>
@@ -2663,7 +2911,7 @@ export default function DrawerScreen() {
                         : `Count physical envelope bills (Expect ₱${expectedHop2Amount.toLocaleString()})`
                     }
                     placeholderTextColor="#A8A29E"
-                    keyboardType="numeric"
+                    keyboardType="decimal-pad"
                     value={countedAmount}
                     onChangeText={setCountedAmount}
                   />
@@ -2672,7 +2920,7 @@ export default function DrawerScreen() {
                     <View style={styles.mismatchAlertBox}>
                       <Text style={styles.mismatchAlertText}>
                         ⚠️ {isDigitalHop2 ? 'Verified digital amount' : 'Counted bills'} (₱
-                        {(isNaN(parsedCounted) ? 0 : parsedCounted).toLocaleString()}
+                        {(parsedCounted ?? 0).toLocaleString()}
                         ) does not match expected remittance (₱
                         {expectedHop2Amount.toLocaleString()}). {isDigitalHop2 ? 'Recheck the bank or wallet credit before closing.' : 'Recount envelope before closing.'}
                       </Text>
@@ -2772,10 +3020,10 @@ export default function DrawerScreen() {
                   </View>
                   <View style={[styles.chainRow, styles.chainDivider]}>
                     <Text style={styles.chainExpectedLabel}>
-                      Net Store Remittance:
+                      Expected Net Remittance
                     </Text>
                     <Text style={styles.chainExpectedVal}>
-                      ₱{expectedHop1Amount.toLocaleString()}
+                      {formatPeso(modalState.expectedAmount)}
                     </Text>
                   </View>
                 </View>
@@ -2815,11 +3063,13 @@ export default function DrawerScreen() {
                           active && styles.methodSegBtnActive,
                         ]}
                         onPress={() => {
+                          if (m.value === riderPayMethod) return;
+                          setSessionToken(null);
+                          setModalError(null);
                           setRiderPayMethod(m.value);
                           if (m.value === 'Split') {
-                            setSplitCashAmount(String(expectedHop1Amount));
+                            setSplitCashAmount(String(modalState.expectedAmount));
                             setSplitDigitalAmount('0');
-                            setOverrideAmount(String(expectedHop1Amount));
                           }
                         }}
                       >
@@ -2836,27 +3086,43 @@ export default function DrawerScreen() {
                   })}
                 </View>
 
+                {riderPayMethod === 'Cash' && (
+                  <RiderRemittanceFields
+                    expected={modalState.expectedAmount}
+                    amount={actualCashReceived}
+                    onChangeAmount={setActualCashReceived}
+                    note={varianceNote}
+                    onChangeNote={setVarianceNote}
+                  />
+                )}
+
                 {riderPayMethod === 'Split' && (
                   <View style={styles.directGcashBox}>
-                    <Text style={styles.fieldLabel}>Physical Cash to Drawer (₱)</Text>
+                    <Text style={styles.fieldLabel}>Actual Cash Received (₱)</Text>
                     <TextInput
+                      accessibilityLabel="Actual Cash Received (₱)"
                       style={styles.modalInput}
-                      keyboardType="numeric"
+                      keyboardType="decimal-pad"
                       value={splitCashAmount}
                       onChangeText={(value) => {
                         setSplitCashAmount(value);
-                        setOverrideAmount(value);
                         setSplitDigitalAmount(
-                          String(Math.max(0, expectedHop1Amount - (Number(value) || 0)))
+                          String(Math.max(0, calculateRemittanceVariance(modalState.expectedAmount, parsePesoInput(value) ?? 0)))
                         );
                       }}
                     />
                     <Text style={styles.fieldLabel}>Digital Transfer Amount (₱)</Text>
                     <TextInput
                       style={styles.modalInput}
-                      keyboardType="numeric"
+                      keyboardType="decimal-pad"
                       value={splitDigitalAmount}
                       onChangeText={setSplitDigitalAmount}
+                    />
+                    <RemittanceVarianceFields
+                      expected={modalState.expectedAmount}
+                      actual={actualSplitRemittance}
+                      note={varianceNote}
+                      onChangeNote={setVarianceNote}
                     />
                     <Text style={styles.fieldLabel}>Digital Channel</Text>
                     <View style={styles.methodSegmentRow}>
@@ -3074,26 +3340,6 @@ export default function DrawerScreen() {
                             onChangeText={setOverrideRiderName}
                           />
 
-                          <Text style={styles.fieldLabel}>
-                            {riderPayMethod === 'Split'
-                              ? 'Counted Physical Cash Received into Drawer (₱)'
-                              : 'Counted Peso Amount Received (₱)'}
-                          </Text>
-                          <TextInput
-                            style={styles.modalInput}
-                            keyboardType="numeric"
-                            value={overrideAmount}
-                            onChangeText={(value) => {
-                              setOverrideAmount(value);
-                              if (riderPayMethod === 'Split') {
-                                setSplitCashAmount(value);
-                                setSplitDigitalAmount(
-                                  String(Math.max(0, expectedHop1Amount - (Number(value) || 0)))
-                                );
-                              }
-                            }}
-                          />
-
                           <Pressable
                             style={[
                               styles.validateDrawerBtn,
@@ -3307,7 +3553,7 @@ export default function DrawerScreen() {
       {/* STYLED MODAL: VERIFY DIGITAL DEPOSIT (HOP 2)                   */}
       {/* ============================================================== */}
       <Modal
-        visible={Boolean(digitalVerifyModalItem)}
+        visible={isActive && Boolean(digitalVerifyModalItem)}
         transparent
         animationType="fade"
         onRequestClose={() => {
@@ -3663,6 +3909,38 @@ const styles = StyleSheet.create({
     color: '#57534E',
     marginTop: 2,
   },
+  shortageHeader: {
+    backgroundColor: '#FEF3C7',
+    borderColor: '#FCD34D',
+    borderRadius: 10,
+    borderWidth: 1,
+    gap: 5,
+    marginTop: 10,
+    padding: 10,
+  },
+  shortageRow: {
+    alignItems: 'center',
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+    borderRadius: 10,
+    borderWidth: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    padding: 10,
+  },
+  shortageRowText: { flex: 1, gap: 3, minWidth: 140 },
+  shortageRider: { color: '#78350F', fontSize: 13, fontWeight: '800' },
+  shortageDetail: { color: '#92400E', fontSize: 12, fontWeight: '600' },
+  shortageButton: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#92400E',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+  },
+  shortageButtonText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  shortageDialog: { maxWidth: 400, width: '100%' },
   itemCard: {
     backgroundColor: '#FFFFFF',
     borderRadius: 14,

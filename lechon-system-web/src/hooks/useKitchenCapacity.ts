@@ -3,7 +3,7 @@ import { useAuth } from "@/context/AuthContext";
 import { isAxiosError } from "axios";
 import apiClient from "@/services/apiClient";
 
-export type CapacityMode = "PeakHoliday" | "Weekend" | "Continuous";
+export type CapacityMode = "PeakHoliday" | "Weekend" | "Standard";
 export type CapacityStatus = "Open" | "LastSlot" | "Full" | "Overbooked";
 
 export interface KitchenBranch {
@@ -14,6 +14,8 @@ export interface KitchenBranch {
   safeBelliesPerPit: number;
   maxSqueezeBelliesPerPit: number;
   postDepartureBufferMinutes: number;
+  allowBellyPiggybackOnSmallMedium: boolean;
+  earliestSalangTime: string;
   isActive: boolean;
   isDefault: boolean;
 }
@@ -21,7 +23,7 @@ export interface KitchenBranch {
 export interface KitchenBatchPreset {
   id: number;
   branchCode: string;
-  scheduleType: Exclude<CapacityMode, "Continuous">;
+  scheduleType: Exclude<CapacityMode, "Standard">;
   batchCode: string;
   label: string;
   startTime: string;
@@ -30,6 +32,18 @@ export interface KitchenBatchPreset {
   maxPits: number;
   isActive: boolean;
   sortOrder: number;
+}
+
+export interface CapacityRosterItem {
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  size: string;
+  quantity: number;
+  salangTime: string;
+  riderDepartureTime: string;
+  batchCode: string;
+  batchLabel: string;
 }
 
 export interface CapacityBlock {
@@ -42,6 +56,12 @@ export interface CapacityBlock {
   maxPits: number;
   wholeCount: number;
   bellyCount: number;
+  piggybackedBellies: number;
+  overflowBellies: number;
+  spilloverPits: number;
+  directOrders: CapacityRosterItem[];
+  piggybackedItems: CapacityRosterItem[];
+  spilloverItems: CapacityRosterItem[];
   remainingPits: number;
   status: CapacityStatus;
 }
@@ -55,6 +75,8 @@ export interface KitchenCapacityDay {
   batches: CapacityBlock[];
   timeBlocks: CapacityBlock[];
   peakConcurrentPits: number;
+  jumboCount: number;
+  superJumboCount: number;
 }
 
 export interface CapacityItem {
@@ -83,6 +105,18 @@ export interface CapacitySuggestion {
   label: string;
 }
 
+export interface CrossBatchCollision {
+  collidingBatchCode: string;
+  collidingBatchLabel: string;
+  overlapMinutes: number;
+  incomingSalangTime: string;
+  collidingBatchCurrentPits: number;
+  collidingBatchProjectedPits: number;
+  collidingBatchMaxPits: number;
+  incomingSizes: string[];
+  recommendedFitSizes: string[];
+}
+
 export interface CapacityEvaluation {
   branchCode: string;
   batchCode: string | null;
@@ -96,6 +130,13 @@ export interface CapacityEvaluation {
   squeezedProjectedPits: number;
   requiresOwnerOverride: boolean;
   suggestedNextSlot: CapacitySuggestion | null;
+  piggybackedBellies: number;
+  overflowBellies: number;
+  violatesEarliestSalang: boolean;
+  computedSalangTime: string | null;
+  earliestAllowedSalangTime: string | null;
+  suggestedEarliestDeliveryOrDepartureTime: string | null;
+  crossBatchCollisions: CrossBatchCollision[];
 }
 
 const capacityKey = ["kitchen-capacity"] as const;

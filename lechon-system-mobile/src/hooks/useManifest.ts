@@ -15,6 +15,10 @@ export interface PendingSettlementDrop extends SupportRiderPlan {
   totalCollected: number;
   riderDeliveryFee: number;
   netRemittance: number;
+  expectedNetRemittance?: number;
+  remittanceVariance?: number;
+  remittanceVarianceNote?: string | null;
+  riderShortageCollected?: boolean;
   custodyStatus?: 'Uncollected' | 'InStaffDrawer' | 'Settled' | string;
   riderSignedBy?: string | null;
   heldByStaffName?: string | null;
@@ -148,6 +152,8 @@ export interface StaffValidatePayload {
   token: string;
   manualOverrideRiderName?: string;
   manualOverrideAmount?: number;
+  actualAmountReceived?: number;
+  varianceNote?: string;
   staffName?: string;
   cashAmount?: number;
   digitalAmount?: number;
@@ -189,51 +195,90 @@ export interface VerifyDigitalSettlementResponse {
   balanceDue?: number;
 }
 
-export const usePendingRiderSettlements = () => {
+export interface RiderShortage {
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  riderName: string;
+  expectedNetRemittance: number;
+  actualRemittedAmount: number;
+  shortageAmount: number;
+  remittanceVarianceNote?: string | null;
+}
+
+export interface CollectRiderShortagePayload {
+  orderId: number;
+  paymentMethod: string;
+  note?: string;
+}
+
+const manifestStaleTime = 25_000;
+
+export const useOpenRiderShortages = (enabled = true) => {
+  return useQuery<RiderShortage[]>({
+    queryKey: ['manifest', 'rider-shortages'],
+    queryFn: async ({ signal }) => {
+      const response = await apiClient.get<RiderShortage[]>('/logistics/rider-shortages', { signal });
+      return response.data;
+    },
+    enabled,
+    staleTime: manifestStaleTime,
+  });
+};
+
+export const usePendingRiderSettlements = (enabled = true) => {
   return useQuery<PendingSettlementDrop[]>({
     queryKey: ['manifest', 'pending-settlement'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get<PendingSettlementDrop[]>(
-        '/logistics/trips/pending-settlement'
+        '/logistics/trips/pending-settlement', { signal }
       );
       return response.data;
     },
+    enabled,
+    staleTime: manifestStaleTime,
   });
 };
 
-export const usePendingPickupSettlements = () => {
+export const usePendingPickupSettlements = (enabled = true) => {
   return useQuery<PendingPickupSettlement[]>({
     queryKey: ['manifest', 'pickups'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get<PendingPickupSettlement[]>(
-        '/logistics/settlements/pickups'
+        '/logistics/settlements/pickups', { signal }
       );
       return response.data;
     },
+    enabled,
+    staleTime: manifestStaleTime,
   });
 };
 
-export const usePendingLalamoveSettlements = () => {
+export const usePendingLalamoveSettlements = (enabled = true) => {
   return useQuery<PendingLalamoveSettlement[]>({
     queryKey: ['manifest', 'lalamove'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get<PendingLalamoveSettlement[]>(
-        '/logistics/settlements/lalamove'
+        '/logistics/settlements/lalamove', { signal }
       );
       return response.data;
     },
+    enabled,
+    staleTime: manifestStaleTime,
   });
 };
 
-export const useDownpaymentTracker = () => {
+export const useDownpaymentTracker = (enabled = true) => {
   return useQuery<DownpaymentTrackerItem[]>({
     queryKey: ['manifest', 'downpayments'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get<DownpaymentTrackerItem[]>(
-        '/logistics/downpayments'
+        '/logistics/downpayments', { signal }
       );
       return response.data;
     },
+    enabled,
+    staleTime: manifestStaleTime,
   });
 };
 
@@ -266,6 +311,22 @@ const invalidateAllSettlementCaches = async (
   ]);
 };
 
+export const useCollectRiderShortageMutation = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ orderId, paymentMethod, note }: CollectRiderShortagePayload) => {
+      await apiClient.post(`/logistics/rider-shortages/${orderId}/collect`, { paymentMethod, note });
+    },
+    onSuccess: async (_, { orderId }) => {
+      queryClient.setQueryData<RiderShortage[]>(['manifest', 'rider-shortages'], (rows) =>
+        rows?.filter((row) => row.orderId !== orderId)
+      );
+      await invalidateAllSettlementCaches(queryClient);
+    },
+  });
+};
+
 export const useCreateQrSessionMutation = () => {
   const queryClient = useQueryClient();
 
@@ -293,6 +354,8 @@ export const useStaffValidateQrMutation = () => {
         {
           manualOverrideRiderName: payload.manualOverrideRiderName,
           manualOverrideAmount: payload.manualOverrideAmount,
+          actualAmountReceived: payload.actualAmountReceived,
+          varianceNote: payload.varianceNote,
           staffName: payload.staffName,
           cashAmount: payload.cashAmount,
           digitalAmount: payload.digitalAmount,

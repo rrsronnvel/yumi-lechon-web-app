@@ -11,6 +11,7 @@ export interface TemplateOrderData {
   deliveryAddress?: string;
   landmark?: string | null;
   items: TemplateOrderItem[];
+  freebiesSummary?: string | null;
   subtotal: number;
   deliveryFee: number;
   grandTotal: number;
@@ -132,6 +133,9 @@ export const generateBookingConfirmation = (order: TemplateOrderData): string =>
     groupedItems.length > 0
       ? groupedItems.map((i) => `• (${i.quantity}x) ${i.categoryName}`).join("\n")
       : "• Lechon Order";
+  const freebiesLine = order.freebiesSummary?.trim()
+    ? `\nFreebies: ${order.freebiesSummary.trim()}`
+    : "";
 
   const baseAddress = order.deliveryAddress?.trim()
     ? `📍 Address: ${order.deliveryAddress}`
@@ -140,6 +144,12 @@ export const generateBookingConfirmation = (order: TemplateOrderData): string =>
   const landmarkLine = order.landmark?.trim()
     ? `\n🧭 Landmark: ${order.landmark.trim()}`
     : "";
+
+  const subtotal = Number(order.subtotal || 0);
+  const deliveryFee = Number(order.deliveryFee || 0);
+  const grandTotal = Number(order.grandTotal || 0);
+  const downpayment = Number(order.downpayment || 0);
+  const balanceDue = Number(order.balanceDue ?? Math.max(0, grandTotal - downpayment));
 
   return `🐷 YUMI'S LECHON - ORDER CONFIRMATION
 
@@ -151,15 +161,15 @@ Kumpirmado na po ang inyong reservation:
 ${baseAddress}${landmarkLine}
 
 📋 ORDER SUMMARY:
-${itemsList}
+${itemsList}${freebiesLine}
 ${order.remarks ? `Bilin/Remarks: ${order.remarks}\n` : ""}
 💰 FINANCIAL SUMMARY:
-• Lechon & Items: ₱${order.subtotal.toLocaleString()}
-• Delivery Fee: ₱${order.deliveryFee.toLocaleString()}
-• Grand Total: ₱${order.grandTotal.toLocaleString()}
-• Downpayment Received: ₱${order.downpayment.toLocaleString()}
+• Lechon & Items: ₱${subtotal.toLocaleString()}
+• Delivery Fee: ₱${deliveryFee.toLocaleString()}
+• Grand Total: ₱${grandTotal.toLocaleString()}
+• Downpayment Received: ₱${downpayment.toLocaleString()}
 
-👉 REMAINING BALANCE TO PAY: ₱${order.balanceDue.toLocaleString()}
+👉 REMAINING BALANCE TO PAY: ₱${balanceDue.toLocaleString()}
 
 Maraming salamat po sa pagtitiwala sa Yumi's Lechon! Kung mayroon po kayong karagdagang bilin, reply lang po rito.`;
 };

@@ -84,13 +84,36 @@ describe("Daily Dispatch Planner rider assignment", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(Tab: typeof KitchenViewTab | typeof RiderViewTab, date = "2026-11-28") {
+  async function render(Tab: typeof KitchenViewTab | typeof RiderViewTab, date = "2026-11-28", mode: "edit" | "clean" = "edit") {
     await act(async () => root.render(
       <QueryClientProvider client={queryClient}>
-        <AuthProvider><Tab selectedDate={date} canEdit={false} canAssignRiders /></AuthProvider>
+        <AuthProvider><Tab selectedDate={date} mode={mode} canEdit={false} canAssignRiders /></AuthProvider>
       </QueryClientProvider>,
     ));
   }
+
+  it.each([
+    ["Kitchen", KitchenViewTab],
+    ["Rider", RiderViewTab],
+  ] as const)("keeps heavyweight badges and head pills in the %s export size cell while preserving NO DP rows", async (_view, Tab) => {
+    const superJumbo = { ...unassigned, size: "S. Jumbo", minimumWeightKg: 41, quantity: 2, unitTotal: 2, totalToCollect: 35000 };
+    rows = [superJumbo, { ...superJumbo, id: 22, unitIndex: 2 }, {
+      ...unassigned, id: 23, orderId: 102, orderReference: "112826-002", size: "Jumbo", minimumWeightKg: 37,
+    }];
+
+    await render(Tab, "2026-11-28", "clean");
+    await waitFor(() => expect(container.textContent).toContain("S. JUMBO"));
+
+    const sizeCells = [...container.querySelectorAll("tbody td")];
+    const superJumboCells = sizeCells.filter((cell) => cell.textContent?.includes("🔥 S. JUMBO"));
+    const jumboCell = sizeCells.find((cell) => cell.textContent?.includes("🔥 JUMBO"));
+    expect(jumboCell?.textContent).toContain("4.5h");
+    expect(superJumboCells.every((cell) => cell.textContent?.includes("5h"))).toBe(true);
+    expect(superJumboCells.map((cell) => cell.textContent).join(" ")).toMatch(/Head 1\/2.*Head 2\/2/);
+    for (const cell of superJumboCells) {
+      expect(cell.closest("tr")?.classList).toContain("bg-amber-50");
+    }
+  });
 
   function waitFor(check: () => void) {
     return vi.waitFor(async () => {

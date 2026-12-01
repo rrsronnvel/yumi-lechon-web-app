@@ -656,7 +656,7 @@ export default function DashboardPage() {
                     <Badge
                       variant="outline"
                       className={`text-[10px] font-semibold ${
-                        sanitizeFreebiesSummary(item.freebiesSummary) === "🚫 No Freebies"
+                        sanitizeFreebiesSummary(item.freebiesSummary)?.includes("🚫 No")
                           ? "bg-rose-100 text-rose-800 border-rose-300"
                           : sanitizeFreebiesSummary(item.freebiesSummary)?.includes("Raw Innards") ||
                               sanitizeFreebiesSummary(item.freebiesSummary)?.includes(":")

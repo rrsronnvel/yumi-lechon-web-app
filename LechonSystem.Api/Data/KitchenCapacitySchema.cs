@@ -23,6 +23,12 @@ public static class KitchenCapacitySchema
                     IsDefault bit NOT NULL DEFAULT (0)
                 );
             END;
+            IF COL_LENGTH('KitchenBranches', 'AllowBellyPiggybackOnSmallMedium') IS NULL
+                ALTER TABLE KitchenBranches ADD AllowBellyPiggybackOnSmallMedium bit NOT NULL
+                    CONSTRAINT DF_KitchenBranches_AllowBellyPiggybackOnSmallMedium DEFAULT (1);
+            IF COL_LENGTH('KitchenBranches', 'EarliestSalangTime') IS NULL
+                ALTER TABLE KitchenBranches ADD EarliestSalangTime nvarchar(10) NOT NULL
+                    CONSTRAINT DF_KitchenBranches_EarliestSalangTime DEFAULT (N'03:00');
             IF OBJECT_ID(N'KitchenBatchPresets', N'U') IS NULL
             BEGIN
                 CREATE TABLE KitchenBatchPresets (
@@ -61,7 +67,7 @@ public static class KitchenCapacitySchema
 
             INSERT INTO KitchenBatchPresets
                 (BranchCode, ScheduleType, BatchCode, Label, StartTime, EndTime, AnchorTime, SortOrder)
-            SELECT N'CARMONA', s.ScheduleType, s.BatchCode, s.Label, s.StartTime, s.EndTime, s.AnchorTime, s.SortOrder
+            SELECT branch.Code, s.ScheduleType, s.BatchCode, s.Label, s.StartTime, s.EndTime, s.AnchorTime, s.SortOrder
             FROM (VALUES
                 (N'PeakHoliday', N'PEAK_B1', N'Batch 1 (7:00 AM)',  '00:00', '08:30', '07:00', 1),
                 (N'PeakHoliday', N'PEAK_B2', N'Batch 2 (10:00 AM)', '08:31', '12:00', '10:00', 2),
@@ -73,9 +79,14 @@ public static class KitchenCapacitySchema
                 (N'Weekend', N'WKND_B3', N'Slot 3 (1:00 PM – 3:00 PM)',   '13:00', '15:59', '14:00', 3),
                 (N'Weekend', N'WKND_B4', N'Slot 4 (4:00 PM – 6:00 PM)',   '16:00', '23:59', '17:00', 4)
             ) s(ScheduleType, BatchCode, Label, StartTime, EndTime, AnchorTime, SortOrder)
-            WHERE NOT EXISTS (
+            CROSS JOIN KitchenBranches branch
+            WHERE (branch.Code = N'CARMONA' OR NOT EXISTS (
+                SELECT 1 FROM KitchenBatchPresets configured
+                WHERE configured.BranchCode = branch.Code AND configured.ScheduleType = s.ScheduleType
+            ))
+            AND NOT EXISTS (
                 SELECT 1 FROM KitchenBatchPresets b
-                WHERE b.BranchCode = N'CARMONA' AND b.BatchCode = s.BatchCode
+                WHERE b.BranchCode = branch.Code AND b.BatchCode = s.BatchCode
             );
             """);
         await transaction.CommitAsync();

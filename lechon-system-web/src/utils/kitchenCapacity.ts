@@ -15,15 +15,23 @@ export const capacityStatusText: Record<CapacityStatus, string> = {
 };
 
 export function getCapacityApproval(result: CapacityEvaluation | undefined, isOwner: boolean, approvalMatches: boolean) {
-  const requiresOverride = result?.requiresOwnerOverride === true;
+  const requiresOverride = result?.requiresOwnerOverride === true || result?.violatesEarliestSalang === true;
   const approved = requiresOverride && isOwner && approvalMatches;
   return { approved, blocked: requiresOverride && !approved };
 }
 
-export function formatCapacityTime(time: string) {
-  const [hours, minutes] = time.split(":").map(Number);
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return time;
-  return `${hours % 12 || 12}${minutes ? `:${String(minutes).padStart(2, "0")}` : ""} ${hours >= 12 ? "PM" : "AM"}`;
+export function formatCapacityTime(time: string, showMinutes = false) {
+  const match = /^(?:\d{4}-\d{2}-\d{2}T)?(\d{1,2}):(\d{2})/.exec(time);
+  if (!match) return time;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  return `${hours % 12 || 12}${minutes || showMinutes ? `:${match[2]}` : ""} ${hours >= 12 ? "PM" : "AM"}`;
+}
+
+export function formatCapacityDuration(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return [hours ? `${hours}h` : "", remainder ? `${remainder}m` : ""].filter(Boolean).join(" ") || "0m";
 }
 
 function localMinuteStamp(date: string, time: string) {

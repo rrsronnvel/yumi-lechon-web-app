@@ -39,7 +39,7 @@ export function useKitchenCapacityBooking({
   const departure = getCapacityDepartureTime(targetTime, riderDepartureTime, fulfillment);
   const date = targetTime.slice(0, 10);
   const departureDate = departure.slice(0, 10);
-  const kitchenDate = fulfillment === 2 && departureDate < date ? departureDate : date;
+  const kitchenDate = departureDate && departureDate < date ? departureDate : date;
   const enabled = !disabled && !isDraft && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(targetTime);
   const day = useKitchenCapacityDay(kitchenDate, branchSelection, enabled);
   const branch = branchSelection ?? day.data?.branch.code;
@@ -52,7 +52,10 @@ export function useKitchenCapacityBooking({
   } : null;
   const evaluation = useKitchenCapacityEvaluation(request);
   const result = evaluation.data;
-  const approvalKey = JSON.stringify([request, result?.projectedPits, result?.maxPits]);
+  const approvalKey = JSON.stringify([
+    request, result?.projectedPits, result?.maxPits,
+    result?.violatesEarliestSalang, result?.computedSalangTime, result?.earliestAllowedSalangTime,
+  ]);
   const { approved, blocked } = getCapacityApproval(result, isOwner, approval === approvalKey);
 
   return {

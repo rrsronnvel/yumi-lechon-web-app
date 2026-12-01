@@ -15,7 +15,7 @@ export function countKitchenRoster(items: RoastingScheduleItem[]) {
   return { heads, orders: new Set(items.map(orderKey)).size };
 }
 
-type RiderLine = { categoryName: string; quantity: number; weight?: string };
+type RiderLine = { categoryName: string; quantity: number; weight?: string; headTotal: number };
 type RiderOrder = RoastingScheduleItem & { lines: RiderLine[]; wholeLechonQty: number };
 
 export function groupRiderRoster(items: RoastingScheduleItem[]): RiderOrder[] {
@@ -36,6 +36,7 @@ export function groupRiderRoster(items: RoastingScheduleItem[]): RiderOrder[] {
         categoryName: name,
         quantity,
         weight: item.weight,
+        headTotal: item.unitTotal ?? 1,
       });
       if (Number(item.minimumWeightKg ?? item.minWeight ?? 0) > 0 && !item.isBelly && !/belly/i.test(name)) {
         group.wholeLechonQty += quantity;
