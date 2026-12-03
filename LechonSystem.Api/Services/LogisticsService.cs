@@ -703,9 +703,7 @@ namespace LechonSystem.Api.Services
                             && !string.Equals(orderMethod, "None", StringComparison.OrdinalIgnoreCase)
                 ? orderMethod
                 : firstPaymentMethod;
-            return string.IsNullOrWhiteSpace(rawMethod)
-                ? "None"
-                : PaymentChannels.Normalize(rawMethod, rawMethod.Trim());
+            return PaymentChannels.Normalize(rawMethod, "Cash");
         }
 
         // ==========================================

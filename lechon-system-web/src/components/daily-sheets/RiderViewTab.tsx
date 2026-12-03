@@ -4,7 +4,7 @@ import { useRidersQuery } from "@/hooks/useRiders";
 import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { InlineScheduleEditorModal } from "./InlineScheduleEditorModal";
 import { InlineRiderSelect, SplitRiderButton } from "./InlineRiderSelect";
-import { DispatchHeadPill, DispatchSizeBadge } from "./DispatchSizeBadge";
+import { DispatchExtrasBadge, DispatchHeadPill, DispatchSizeBadge } from "./DispatchSizeBadge";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
 import { Pencil, Copy } from "lucide-react";
 import { toast } from "sonner";
@@ -20,7 +20,7 @@ import {
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
-import { groupRiderRoster } from "@/utils/dispatchRoster";
+import { groupRiderRoster, rosterNeedsDownpayment } from "@/utils/dispatchRoster";
 import { getHeavyweightSize } from "@/utils/heavyweightSizes";
 import { backupRiderLabel, namedRider } from "@/utils/splitMoto";
 
@@ -84,7 +84,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
     return <div className="p-8 text-center text-muted-foreground font-medium">Loading logistics schedule...</div>;
   if (isError)
     return <div className="p-8 text-center text-red-500 font-medium">Failed to load logistics schedule.</div>;
-  const allOrders = groupRiderRoster(dailySheets?.items ?? []);
+  const allOrders = groupRiderRoster((dailySheets?.items ?? []).filter((item) => !item.isTimeTbd));
 
   if (allOrders.length === 0)
     return <div className="p-8 text-center text-muted-foreground">No deliveries scheduled for the selected date.</div>;
@@ -215,10 +215,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
               const downpayment = Number(item.downpayment) || 0;
               const amountToCollect = Number(item.totalToCollect) || 0;
               const isWalkIn = isWalkInOrder(item);
-              const needsDpConfirmation =
-                downpayment === 0 &&
-                !item.isTrustedCustomer &&
-                amountToCollect > 0;
+              const needsDpConfirmation = rosterNeedsDownpayment(item);
 
               const isStorePickup =
                 item.fulfillment === 0 ||
@@ -237,7 +234,8 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
                 item.riderName === "Lalamove" ||
                 item.riderName === "Lalamove Courier";
 
-              const editableCellClass = isEdit
+              const canEditSchedule = isEdit && !item.isNonLechon;
+              const editableCellClass = canEditSchedule
                 ? "cursor-pointer transition-colors hover:bg-amber-100/70 group"
                 : "";
               const lead = namedRider(item.riderName);
@@ -259,7 +257,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
 
                   {/* 2. Size */}
                   <td className="space-y-1 px-1.5 py-2 text-center font-bold text-slate-800 border-r border-slate-300 break-words whitespace-normal leading-tight text-xs">
-                    {item.lines.map((line, index) => (
+                    {item.isNonLechon ? <DispatchExtrasBadge /> : item.lines.map((line, index) => (
                       <div key={index} className="flex flex-col items-center gap-0.5">
                         {getHeavyweightSize(line.categoryName) ? (
                           <DispatchSizeBadge name={line.categoryName} quantity={line.quantity} />
@@ -280,7 +278,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
 
                   {/* 3. Weight */}
                   <td className="px-1.5 py-2 text-center font-medium text-slate-700 border-r border-slate-300 whitespace-nowrap text-[11px]">
-                    {item.lines.map((line, index) => <div key={index}>{formatWeightDisplay(line.weight)}</div>)}
+                    {item.isNonLechon ? "-" : item.lines.map((line, index) => <div key={index}>{formatWeightDisplay(line.weight)}</div>)}
                   </td>
 
                   {/* 4. Departure / Pickup Time (Anti-Complacency Guard: ONLY shows RiderDepartureTime ?? TargetDeliveryTime) */}
@@ -364,7 +362,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
 
                   {/* 8. Remarks (Wrap naturally without truncation!) */}
                   <td
-                    onClick={() => handleCellClick(item)}
+                    onClick={() => canEditSchedule && handleCellClick(item)}
                     className={`px-1.5 py-2 text-slate-800 border-r border-slate-300 text-[10.5px] sm:text-[11px] font-medium leading-tight break-words ${editableCellClass}`}
                     title={[promoBadge, freebiesSummary && freebiesSummary !== promoBadge ? freebiesSummary : null, sanitizedRemarks].filter(Boolean).join(" • ") || undefined}
                   >
@@ -397,7 +395,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
                         )}
                         <span className="block break-words">{sanitizedRemarks || "-"}</span>
                       </div>
-                      {isEdit && (
+                      {canEditSchedule && (
                         <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0 mt-0.5" />
                       )}
                     </div>
@@ -410,6 +408,9 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
 
                   {/* 10. Add-ons */}
                   <td className="px-1.5 py-2 text-right font-medium text-slate-700 border-r border-slate-300 whitespace-nowrap text-[11px]">
+                    {item.addOns && item.addOns !== "-" && (
+                      <div className="whitespace-normal break-words">{item.addOns}</div>
+                    )}
                     {formatPHP(addOns)}
                   </td>
 

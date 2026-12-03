@@ -47,6 +47,7 @@ import RiderAssignmentPanel from '../components/orders/RiderAssignmentPanel';
 import RiderRemittanceFields, { RemittanceVarianceFields, RiderVariancePill } from '../components/orders/RiderRemittanceFields';
 import RiderShortageCollectionForm from '../components/orders/RiderShortageCollectionForm';
 import { isWalkInOrder } from '../utils/walkIn';
+import { isStoreCounterCash } from '../utils/paymentChannelHelper';
 import { isTentativeEvent, sortManifestItemsByDateAscending, type ManifestListItem } from '../utils/manifestDates';
 import { describeSupportRider, supportRiderExpenseLabel, type SupportRiderPlan } from '../utils/riderAssignment';
 import { calculateRemittanceVariance, expectedRiderRemittance, formatPeso, parsePesoInput } from '../utils/riderRemittance';
@@ -95,11 +96,6 @@ function isAwaitingOwnerStatus(status?: string | null): boolean {
 function isUnassignedRiderName(name?: string | null): boolean {
   const normalized = name?.trim().toLowerCase();
   return !normalized || normalized === 'unassigned';
-}
-
-function isCashDownpayment(item: DownpaymentTrackerItem): boolean {
-  const method = (item.paymentMethod || item.downpaymentMethod || '').trim().toLowerCase();
-  return method === 'cash' || method === 'countercash';
 }
 
 function isDigitalDownpayment(item: DownpaymentTrackerItem): boolean {
@@ -277,14 +273,12 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
   onToggle,
   isPending,
 }: DownpaymentRowCardProps) {
-  const isWalkIn = isWalkInOrder({
-    source: item.bookingSource,
-    customerName: item.customerName,
-  });
+  const source = item.bookingSource?.trim() ||
+    (isWalkInOrder({ customerName: item.customerName }) ? 'Walk-in' : 'Source not recorded');
   const method = item.paymentMethod || item.downpaymentMethod || 'Unspecified';
   const amount = Number(item.amount ?? item.downpaymentAmount ?? 0);
   const isRemitted = Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
-  const isCash = isCashDownpayment(item);
+  const isCash = isStoreCounterCash(item);
   const reference = String(item.orderReference || item.orderId).replace(/^#/, '');
   const encodedBy = item.encodedBy
     ? item.encodedBy.startsWith('@')
@@ -312,14 +306,9 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
       <View style={styles.cardHeaderRow}>
         <View style={styles.rowCenterWrap}>
           <Text style={styles.monoOrderId}>#{reference}</Text>
-          {isWalkIn && (
-            <View style={styles.dpWalkInBadge}>
-              <Text style={styles.dpWalkInBadgeText}>🚶 Walk-in</Text>
-            </View>
-          )}
           {item.isDraft && (
-            <View style={styles.dpWalkInBadge}>
-              <Text style={styles.dpWalkInBadgeText}>📝 Tentative Draft</Text>
+            <View style={styles.dpBookingBadge}>
+              <Text style={styles.dpBookingBadgeText}>📝 Tentative Draft</Text>
             </View>
           )}
           <View style={styles.dpInstallmentPill}>
@@ -343,9 +332,18 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
         📅 Event: {eventDateStr} • Encoded by {encodedBy}
       </Text>
       <Text style={styles.dpMetaText}>
-        📞 {item.phoneNumber || 'No phone'} •{' '}
-        {item.bookingSource || 'Source not recorded'}
+        📞 {item.phoneNumber || 'No phone'}
       </Text>
+      <View style={styles.rowCenterWrap}>
+        <View style={styles.dpBookingBadge}>
+          <Text style={styles.dpBookingBadgeText}>{source}</Text>
+        </View>
+        {isCash && (
+          <View style={[styles.dpBookingBadge, styles.dpCashBadge]}>
+            <Text style={[styles.dpBookingBadgeText, styles.dpCashBadgeText]}>🏪 Cash @ Store</Text>
+          </View>
+        )}
+      </View>
 
       {isRemitted ? (
         <View style={styles.dpRemittedPanel}>
@@ -1431,7 +1429,7 @@ export default function DrawerScreen({ isActive = true }: { isActive?: boolean }
       }
 
       unremittedCount += 1;
-      if (isCashDownpayment(item)) {
+      if (isStoreCounterCash(item)) {
         unremittedCashTotal += amount;
         unremittedCashCount += 1;
       } else if (isDigitalDownpayment(item)) {
@@ -1460,7 +1458,7 @@ export default function DrawerScreen({ isActive = true }: { isActive?: boolean }
       const isRemitted = Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
       const matchesFilter =
         dpFilter === 'all' ||
-        (dpFilter === 'cash' && isCashDownpayment(item)) ||
+        (dpFilter === 'cash' && isStoreCounterCash(item)) ||
         (dpFilter === 'digital' && isDigitalDownpayment(item)) ||
         (dpFilter === 'walkin' &&
           isWalkInOrder({ source: item.bookingSource, customerName: item.customerName })) ||
@@ -2622,9 +2620,9 @@ export default function DrawerScreen({ isActive = true }: { isActive?: boolean }
                       label: `⏳ Unremitted (${dpSummary.unremittedCount})`,
                     },
                     { key: 'all', label: 'All DPs' },
-                    { key: 'cash', label: '💵 Cash DP Only' },
-                    { key: 'digital', label: '📱 Digital DP' },
-                    { key: 'walkin', label: '🚶 Walk-In Only' },
+                    { key: 'cash', label: '💵 Cash DP (Store Counter)' },
+                    { key: 'digital', label: '📱 Digital DP (GCash/Maya/Bank)' },
+                    { key: 'walkin', label: '🚶 Walk-In Bookings' },
                     { key: 'remitted', label: '✅ Remitted to Owner' },
                   ] as { key: DpFilterKey; label: string }[]).map((filter) => (
                     <Pressable
@@ -4958,7 +4956,7 @@ const styles = StyleSheet.create({
     borderColor: '#F59E0B',
     borderWidth: 1.5,
   },
-  dpWalkInBadge: {
+  dpBookingBadge: {
     backgroundColor: '#EDE9FE',
     borderColor: '#A78BFA',
     borderWidth: 1,
@@ -4966,10 +4964,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 2,
   },
-  dpWalkInBadgeText: {
+  dpBookingBadgeText: {
     color: '#5B21B6',
     fontSize: 10,
     fontWeight: '900',
+  },
+  dpCashBadge: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FCD34D',
+  },
+  dpCashBadgeText: {
+    color: '#92400E',
   },
   dpInstallmentPill: {
     backgroundColor: '#F3F4F6',

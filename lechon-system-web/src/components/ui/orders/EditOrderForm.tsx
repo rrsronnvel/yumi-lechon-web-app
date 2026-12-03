@@ -3,9 +3,10 @@ import { useAuth } from '@/context/AuthContext';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm, useFieldArray, useWatch } from "react-hook-form";
 import { useEditOrder } from "@/hooks/useEditOrder";
+import { AssistedByAdminField } from "./AssistedByAdminField";
 import { useKitchenCapacityBooking } from "@/hooks/useKitchenCapacityBooking";
 import { getCapacityDepartureTime } from "@/utils/kitchenCapacity";
-import { useDeliveryPricing } from "@/hooks/useCms";
+import { useDeliveryPricing, type ItemCategory } from "@/hooks/useCms";
 import {
   calculateRiderDepartureTime,
   SOURCE_PILLS,
@@ -48,9 +49,7 @@ import type { PaymentChannel } from "./PaymentChannelPills";
 import {
   applyPromoCustomCounts,
   applyPromoToFreebiesConfig,
-  arePromoCountsEqual,
   createDefaultFreebiesConfig,
-  createPromoPackageCounts,
   FreebiesConfig,
   getPigsWithFreebies,
   normalizeFreebiesConfig,
@@ -58,7 +57,6 @@ import {
   updatePigsWithFreebies,
   formatPromoOrderFreebiesSummary,
   getPromoDateKind,
-  parsePromoIncludedItems,
 } from "@/utils/freebiesHelper";
 
 interface AddOnItem {
@@ -67,6 +65,23 @@ interface AddOnItem {
   quantity: number;
   name: string;
 }
+
+type EditMenuCategory = ItemCategory & { price?: number };
+const EMPTY_CATEGORIES: EditMenuCategory[] = [];
+
+const getBellyItems = (
+  items: { itemCategoryId: number; quantity: number }[],
+  categories: EditMenuCategory[],
+) => {
+  const grouped = new Map<number, number>();
+  for (const item of items) {
+    const category = categories.find((candidate) => candidate.id === Number(item.itemCategoryId));
+    if (!category || !/belly/i.test(category.name)) continue;
+    const kg = Number(category.name.match(/([2-5])\s*kg/i)?.[1]) || Number(category.minimumWeightKg);
+    if (kg >= 2 && kg <= 5) grouped.set(kg, (grouped.get(kg) || 0) + (Number(item.quantity) || 0));
+  }
+  return Array.from(grouped, ([kg, quantity]) => ({ kg, quantity }));
+};
 
 const formatLocalDateTimeInput = (dateStrOrObj: string | Date | undefined | null): string => {
   if (!dateStrOrObj) return "";
@@ -96,21 +111,22 @@ export default function EditOrderForm({
   const [freebiesConfig, setFreebiesConfig] = useState<FreebiesConfig>(() =>
     createDefaultFreebiesConfig(0),
   );
-  const appliedFreebiesDiscount = useRef(0);
   const [selectedPromo, setSelectedPromo] = useState<PromoPackage | null>(null);
   const [showSecondaryPhone, setShowSecondaryPhone] = useState(false);
   const [isNonLechonMode, setIsNonLechonMode] = useState(false);
   const [assignedRiderName, setAssignedRiderName] = useState(
     order?.assignedRiderName || order?.riderName || "",
   );
+  const hydratedOrderId = useRef<number | null>(null);
   const previousWholePigCount = useRef(0);
-  const pendingHydratedWholePigCount = useRef<number | null>(null);
+  const cartChangedByUser = useRef(false);
+  const freebiesEdited = useRef(false);
 
   // 1. Fetch live CMS categories
-  const { data: categories = [], isLoading: isCategoriesLoading } = useQuery({
+  const { data: categories = EMPTY_CATEGORIES, isLoading: isCategoriesLoading } = useQuery({
     queryKey: ["inventory", "categories"],
     queryFn: async () => {
-      const response = await apiClient.get("/inventory/categories");
+      const response = await apiClient.get<EditMenuCategory[]>("/inventory/categories");
       return response.data;
     },
   });
@@ -140,6 +156,7 @@ export default function EditOrderForm({
     facebookName: string;
     source: string;
     eventType: string;
+    assistedByAdmin: string;
     landmark: string;
     targetDeliveryTime: string;
     riderDepartureTime: string;
@@ -169,6 +186,7 @@ export default function EditOrderForm({
       facebookName: "",
       source: "Business FB Page",
       eventType: "",
+      assistedByAdmin: "",
       landmark: "",
       targetDeliveryTime: "",
       riderDepartureTime: "",
@@ -216,12 +234,13 @@ export default function EditOrderForm({
   });
 
   useEffect(() => {
-    if (order) {
+    if (order && !isCategoriesLoading && hydratedOrderId.current !== order.id) {
+      hydratedOrderId.current = order.id;
+      cartChangedByUser.current = false;
+      freebiesEdited.current = false;
       setAssignedRiderName(order.assignedRiderName || order.riderName || "");
       const formattedDate = formatLocalDateTimeInput(order.targetDeliveryTime);
-      const formattedDeparture = formatLocalDateTimeInput(
-        order.riderDepartureTime || order.targetDeliveryTime,
-      );
+      const formattedDeparture = formatLocalDateTimeInput(order.riderDepartureTime);
 
       // 🚀 THE BULLETPROOF TRANSLATOR
       const rawFulfill = String(order.fulfillment).toLowerCase();
@@ -338,19 +357,24 @@ export default function EditOrderForm({
           const category = categories.find(
             (candidate: any) => candidate.id === Number(item.itemCategoryId),
           );
-          return category?.minimumWeightKg >= 13
+          return (category?.minimumWeightKg ?? 0) >= 13
             ? total + (Number(item.quantity) || 0)
             : total;
         },
         0,
       );
+      const savedFreebiesConfig = order.editSnapshot
+        ? order.editSnapshot.freebiesConfigJson : order.freebiesConfigJson;
+      const savedFreebiesSummary = order.editSnapshot
+        ? order.editSnapshot.freebiesSummary : order.freebiesSummary;
       let hydratedFreebies = parseFreebiesConfig(
-        order.freebiesConfigJson,
+        savedFreebiesConfig,
         hydratedWholePigCount,
+        getBellyItems(mappedOrderItems, categories),
       );
       if (
-        !order.freebiesConfigJson &&
-        String(order.freebiesSummary || "")
+        !savedFreebiesConfig &&
+        String(savedFreebiesSummary || "")
           .toLowerCase()
           .includes("no freebies")
       ) {
@@ -360,13 +384,8 @@ export default function EditOrderForm({
           0,
         );
       }
-      appliedFreebiesDiscount.current =
-        (hydratedWholePigCount -
-          getPigsWithFreebies(hydratedFreebies, hydratedWholePigCount)) *
-        noFreebiesDiscountPerPig;
       setFreebiesConfig(hydratedFreebies);
       previousWholePigCount.current = hydratedWholePigCount;
-      pendingHydratedWholePigCount.current = hydratedWholePigCount;
 
       const hydratedPhones = (order.contactNumber || "")
         .split(",")
@@ -377,12 +396,13 @@ export default function EditOrderForm({
 
       form.reset({
         id: order.id,
-        isDraft: order.isDraft ?? false,
+        isDraft: order.editSnapshot?.isTentativeDraft ?? order.isDraft ?? false,
         isTimeTbd: order.isTimeTbd ?? false,
         customerName: order.customerName || "",
         facebookName: order.facebookName || "",
         source: order.source || "Business FB Page",
         eventType: order.eventType || "",
+        assistedByAdmin: order.assistedByAdmin ?? "",
         landmark: order.landmark || "",
         targetDeliveryTime: formattedDate,
         riderDepartureTime: formattedDeparture,
@@ -391,30 +411,25 @@ export default function EditOrderForm({
         deliveryAddress: order.deliveryAddress || "",
         remarks: order.remarks || "",
         price: order.price || 0,
-        deliveryFee:
-          resolvedFulfillment === 0 || resolvedFulfillment === 2
-            ? 0
-            : order.deliveryFee || 0,
-        distanceKm:
-          resolvedFulfillment === 0 || resolvedFulfillment === 2
-            ? 0
-            : order.distanceKm || 0,
-        discount: order.discount || 0,
+        deliveryFee: order.deliveryFee ?? 0,
+        distanceKm: order.distanceKm ?? 0,
+        discount: order.discount ?? 0,
         downpayment: order.downpayment || 0,
         downpaymentMethod:
           order.downpayment > 0
             ? order.downpaymentMethod || "GCash"
             : "None",
-        freebiesSummary: order.freebiesSummary || null,
-        freebiesConfigJson: order.freebiesConfigJson || null,
-        promoPackageCode: order.promoPackageCode || null,
-        promoPackageLabel: order.promoPackageLabel || null,
+        freebiesSummary: savedFreebiesSummary ?? null,
+        freebiesConfigJson: savedFreebiesConfig ?? null,
+        promoPackageCode: order.promoPackageCode ?? null,
+        promoPackageLabel: (order.editSnapshot
+          ? order.editSnapshot.promoPackageLabel : order.promoPackageLabel) ?? null,
         fulfillment: resolvedFulfillment,
         dynamicAddOns: hydratedAddOns,
         items: mappedOrderItems,
       });
     }
-  }, [order, form, categories, liveAddOns, noFreebiesDiscountPerPig]);
+  }, [order, form, categories, liveAddOns, isCategoriesLoading]);
 
   // THE SMART BALANCE & BOUNCER STATE (Deeply Reactive via useWatch)
   const watchedItems = useWatch({
@@ -454,6 +469,7 @@ export default function EditOrderForm({
     "targetDeliveryTime",
     "source",
     "eventType",
+    "assistedByAdmin",
   ]);
 
   const capacityItems = (watchedItems ?? []).flatMap((item) => {
@@ -569,10 +585,10 @@ export default function EditOrderForm({
 
   const repeatCustomerBooking = duplicateEvaluation.repeatCustomerMatches[0];
 
-  // 3. THE FEE BOUNCER: If changed to Pickup (0) or Lalamove (2), force fee & distance to 0!
-  useEffect(() => {
-    const currentFulfillment = Number(fulfillment);
-    if (currentFulfillment === 0 || currentFulfillment === 2) {
+  const handleFulfillmentChange = (nextFulfillment: number) => {
+    if (Number(form.getValues("fulfillment")) === nextFulfillment) return;
+    form.setValue("fulfillment", nextFulfillment, { shouldDirty: true, shouldValidate: true });
+    if (nextFulfillment === 0 || nextFulfillment === 2) {
       form.setValue("deliveryFee", 0, {
         shouldValidate: true,
         shouldDirty: true,
@@ -582,26 +598,19 @@ export default function EditOrderForm({
         shouldDirty: true,
       });
     }
-    if (watchedIsTimeTbd || isNonLechonMode) {
-      form.setValue("riderDepartureTime", "", {
-        shouldValidate: true,
-        shouldDirty: true,
-      });
-    } else if (currentFulfillment === 0 && targetDeliveryTime) {
-      form.setValue("riderDepartureTime", targetDeliveryTime, {
-        shouldValidate: true,
-        shouldDirty: true,
-      });
-    }
-  }, [fulfillment, targetDeliveryTime, watchedIsTimeTbd, isNonLechonMode, form]);
+  };
 
-  useEffect(() => {
-    if (!isNonLechonMode) return;
+  const handleOrderTypeChange = (nonLechon: boolean) => {
+    if (isNonLechonMode === nonLechon) return;
+    setIsNonLechonMode(nonLechon);
+    if (!nonLechon) return;
+    cartChangedByUser.current = true;
+    freebiesEdited.current = true;
     replaceItems([]);
     form.setValue("eventType", "", { shouldDirty: true });
     form.setValue("riderDepartureTime", "", { shouldDirty: true });
     setFreebiesConfig(createDefaultFreebiesConfig(0));
-  }, [isNonLechonMode, form, replaceItems]);
+  };
 
   // Quick-offset nudge helper for RiderDepartureTime
   const handleNudgeDeparture = (offsetMinutes: number) => {
@@ -666,39 +675,40 @@ export default function EditOrderForm({
         const category = categories.find(
           (candidate: any) => candidate.id === Number(item?.itemCategoryId),
         );
-        return category?.minimumWeightKg >= 13
+        return (category?.minimumWeightKg ?? 0) >= 13
           ? total + (Number(item?.quantity) || 0)
           : total;
       }, 0),
     [watchedItems, categories],
   );
 
-  const bellyItems = useMemo(() => {
-    const grouped = new Map<number, number>();
-    (watchedItems || []).forEach((item: any) => {
-      const category = categories.find(
-        (candidate: any) => candidate.id === Number(item?.itemCategoryId),
-      );
-      if (!category || !/belly/i.test(category.name || "")) return;
-      const kg = Number((category.name || "").match(/([2-5])\s*kg/i)?.[1]) || Number(category.minimumWeightKg);
-      if (kg < 2 || kg > 5) return;
-      grouped.set(kg, (grouped.get(kg) || 0) + (Number(item?.quantity) || 0));
-    });
-    return Array.from(grouped, ([kg, quantity]) => ({ kg, quantity }));
-  }, [watchedItems, categories]);
+  const bellyItems = useMemo(() => getBellyItems(watchedItems ?? [], categories), [watchedItems, categories]);
 
   useEffect(() => {
-    if (pendingHydratedWholePigCount.current !== null) {
-      if (pendingHydratedWholePigCount.current === wholePigCount) {
-        previousWholePigCount.current = wholePigCount;
-        pendingHydratedWholePigCount.current = null;
-      }
-      return;
-    }
-    if (previousWholePigCount.current === wholePigCount) return;
+    if (!cartChangedByUser.current || previousWholePigCount.current === wholePigCount) return;
+    cartChangedByUser.current = false;
     const previousCount = previousWholePigCount.current;
     previousWholePigCount.current = wholePigCount;
+    const promoCode = form.getValues("promoPackageCode");
+    const promo = selectedPromo?.code === promoCode ? selectedPromo : null;
+    const promoDiscount = promoCode === "DEC_OPT3_LESS_2K" ? 2000
+      : promoCode === "REGULAR_LESS_2K" ? noFreebiesDiscountPerPig : promo?.discountAmount || 0;
+    if (promoDiscount > 0) {
+      form.setValue("discount", promoDiscount * wholePigCount, { shouldDirty: true, shouldValidate: true });
+    }
+    if (wholePigCount === 0 && promoCode) {
+      form.setValue("promoPackageCode", "", { shouldDirty: true });
+      form.setValue("promoPackageLabel", null, { shouldDirty: true });
+    }
     setFreebiesConfig((current) => {
+      if (promo && wholePigCount > 0) {
+        if (current.promoCustomized && current.promoCounts && previousCount > 0 && promoDiscount === 0) {
+          const scaledCounts = Object.fromEntries(Object.entries(current.promoCounts)
+            .map(([item, count]) => [item, Math.round(count * wholePigCount / previousCount)]));
+          return applyPromoCustomCounts(current, scaledCounts, wholePigCount, promo, bellyItems);
+        }
+        return applyPromoToFreebiesConfig(current, promo, wholePigCount, bellyItems);
+      }
       if (current.optOut) {
         return updatePigsWithFreebies(current, wholePigCount, 0);
       }
@@ -713,53 +723,65 @@ export default function EditOrderForm({
         previousPigsWithFreebies + delta,
       );
     });
-  }, [wholePigCount]);
+  }, [bellyItems, form, noFreebiesDiscountPerPig, selectedPromo, wholePigCount]);
+
+  const markCartEdited = () => {
+    freebiesEdited.current = true;
+    cartChangedByUser.current = true;
+  };
 
   const handleFreebiesChange = useCallback((nextConfig: FreebiesConfig) => {
+    freebiesEdited.current = true;
     setFreebiesConfig(nextConfig);
-    const currentPigsWithDiscount = nextConfig.optOut
-      ? wholePigCount
-      : Math.max(0, wholePigCount - getPigsWithFreebies(nextConfig, wholePigCount));
-    const nextFreebiesDiscount = currentPigsWithDiscount * noFreebiesDiscountPerPig;
-    form.setValue("discount", nextFreebiesDiscount, {
-      shouldDirty: true,
-      shouldValidate: true,
-    });
-    appliedFreebiesDiscount.current = nextFreebiesDiscount;
-    if (getPromoDateKind(targetDeliveryTime) === "regular" && wholePigCount > 0) {
+    const previousPigsWithFreebies = getPigsWithFreebies(freebiesConfig, wholePigCount);
+    const nextPigsWithFreebies = getPigsWithFreebies(nextConfig, wholePigCount);
+    if (previousPigsWithFreebies !== nextPigsWithFreebies &&
+        getPromoDateKind(targetDeliveryTime) === "regular" && wholePigCount > 0) {
+      form.setValue("discount", (wholePigCount - nextPigsWithFreebies) * noFreebiesDiscountPerPig, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
       form.setValue(
         "promoPackageCode",
-        nextConfig.optOut ? "REGULAR_LESS_2K" : "REGULAR_7",
+        nextPigsWithFreebies === 0 ? "REGULAR_LESS_2K" : nextPigsWithFreebies === wholePigCount ? "REGULAR_7" : "",
         { shouldDirty: true },
       );
       form.setValue(
         "promoPackageLabel",
-        nextConfig.optOut
+        nextPigsWithFreebies === 0
           ? "No Freebies (Less ₱2,000)"
-          : "Standard 7 Freebies",
+          : nextPigsWithFreebies === wholePigCount ? "Standard 7 Freebies" : null,
         { shouldDirty: true },
       );
     }
-  }, [form, noFreebiesDiscountPerPig, targetDeliveryTime, wholePigCount]);
+  }, [form, freebiesConfig, noFreebiesDiscountPerPig, targetDeliveryTime, wholePigCount]);
 
   const handlePromoChange = useCallback((promo: PromoPackage) => {
+    const previousCode = form.getValues("promoPackageCode");
+    if (previousCode === promo.code) return;
+    freebiesEdited.current = true;
     setSelectedPromo(promo);
     form.setValue("promoPackageCode", promo.code, { shouldDirty: true });
     form.setValue("promoPackageLabel", promo.name, { shouldDirty: true });
-    form.setValue("discount", promo.discountAmount * wholePigCount, {
-      shouldDirty: true,
-      shouldValidate: true,
-    });
-    appliedFreebiesDiscount.current = promo.discountAmount * wholePigCount;
+    if (promo.code === "DEC_OPT3_LESS_2K" || promo.discountAmount > 0 ||
+        previousCode === "DEC_OPT3_LESS_2K" ||
+        (selectedPromo && selectedPromo.code === previousCode && selectedPromo.discountAmount > 0)) {
+      const discountPerWhole = promo.code === "DEC_OPT3_LESS_2K" ? 2000 : promo.discountAmount;
+      form.setValue("discount", discountPerWhole * wholePigCount, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+    }
     setFreebiesConfig((current) =>
       applyPromoToFreebiesConfig(current, promo, wholePigCount, bellyItems),
     );
-  }, [bellyItems, form, wholePigCount]);
+  }, [bellyItems, form, selectedPromo, wholePigCount]);
 
   const handlePromoCustomizationChange = useCallback((
     customized: boolean,
     counts: Record<string, number>,
   ) => {
+    freebiesEdited.current = true;
     setFreebiesConfig((current) => {
       const next = applyPromoCustomCounts(
         current,
@@ -775,41 +797,7 @@ export default function EditOrderForm({
     });
   }, [bellyItems, selectedPromo, wholePigCount]);
 
-  useEffect(() => {
-    if (!selectedPromo || getPromoDateKind(targetDeliveryTime) === "regular") return;
-    const promoDiscount = selectedPromo.discountAmount * wholePigCount;
-    form.setValue("discount", promoDiscount, { shouldDirty: true });
-    appliedFreebiesDiscount.current = promoDiscount;
-    setFreebiesConfig((current) => {
-      if (current.promoCustomized && selectedPromo.discountAmount <= 0) {
-        return normalizeFreebiesConfig(current, wholePigCount, bellyItems);
-      }
-      const expected = createPromoPackageCounts(
-        parsePromoIncludedItems(selectedPromo.includedItemsJson),
-        wholePigCount,
-      );
-      if (current.rawInnards && selectedPromo.discountAmount <= 0) {
-        expected.Dinuguan = 0;
-      }
-      const expectedOptOut = wholePigCount > 0 && selectedPromo.discountAmount > 0;
-      if (
-        current.optOut === expectedOptOut &&
-        arePromoCountsEqual(current.promoCounts ?? {}, expected) &&
-        arePromoCountsEqual(
-          current.counts ?? {},
-          expectedOptOut ? {} : expected,
-        )
-      ) {
-        return current;
-      }
-      return applyPromoToFreebiesConfig(current, selectedPromo, wholePigCount, bellyItems);
-    });
-  }, [bellyItems, form, selectedPromo, targetDeliveryTime, wholePigCount]);
-  const currentFulfillment = Number(fulfillment);
-  const activeDeliveryFee =
-    currentFulfillment === 0 || currentFulfillment === 2
-      ? 0
-      : Number(deliveryFee) || 0;
+  const activeDeliveryFee = Number(deliveryFee) || 0;
   const activeDiscount = Number(discount) || 0;
   const downpaymentReceived = Number(downpayment) || 0;
 
@@ -822,6 +810,11 @@ export default function EditOrderForm({
 
   function onSubmit(data: any) {
     if (capacity.blocked) return;
+    const promoEdited = form.getFieldState("promoPackageCode").isDirty ||
+      form.getFieldState("promoPackageLabel").isDirty;
+    const targetEdited = form.getFieldState("targetDeliveryTime").isDirty;
+    const departureEdited = targetEdited || form.getFieldState("riderDepartureTime").isDirty ||
+      form.getFieldState("fulfillment").isDirty || form.getFieldState("isTimeTbd").isDirty;
     const normalizedTargetDeliveryTime = data.targetDeliveryTime
       ? normalizeLocalDateTimeInput(data.targetDeliveryTime)
       : "";
@@ -984,13 +977,9 @@ export default function EditOrderForm({
       .map((a: any) => `${a.quantity || 1}x ${a.name}`)
       .join(", ");
 
-    const finalDeliveryFee =
-      fulfillmentNum === 0 || fulfillmentNum === 2
-        ? 0
-        : Number(data.deliveryFee) || 0;
-
-    const effectiveRiderDeparture =
-      data.isTimeTbd || isNonLechonMode
+    const effectiveRiderDeparture = !departureEdited
+      ? order.riderDepartureTime ?? null
+      : data.isTimeTbd || isNonLechonMode
         ? null
         : getCapacityDepartureTime(data.targetDeliveryTime ?? "", data.riderDepartureTime, fulfillmentNum) || null;
 
@@ -1005,23 +994,26 @@ export default function EditOrderForm({
       contactNumber: secondaryPhone
         ? `${primaryPhone},${secondaryPhone}`
         : primaryPhone,
-      isDraft,
+      isDraft: Boolean(data.isDraft),
       isTimeTbd: Boolean(data.isTimeTbd),
       facebookName: data.facebookName?.trim() || null,
       source: data.source?.trim() || "POS Terminal",
       eventType: isNonLechonMode ? null : data.eventType?.trim() || null,
+      assistedByAdmin: form.getFieldState("assistedByAdmin").isDirty ? data.assistedByAdmin.trim() || null : undefined,
       landmark: data.landmark?.trim() || null,
-      targetDeliveryTime: data.targetDeliveryTime ? data.targetDeliveryTime : null,
+      targetDeliveryTime: targetEdited ? data.targetDeliveryTime || null : order.targetDeliveryTime ?? null,
       riderDepartureTime: effectiveRiderDeparture,
       price: isNonLechonMode ? addOnsTotal : lechonSubtotal,
       fulfillment: fulfillmentNum,
       deliveryAddress:
         data.deliveryAddress?.trim() || (fulfillmentNum === 0 ? "Store Pickup" : null),
-      deliveryFee: finalDeliveryFee,
+      deliveryFee: Number(data.deliveryFee) || 0,
       addOns: combinedAddOns,
       downpaymentMethod:
         Number(data.downpayment) > 0 ? data.downpaymentMethod : "None",
-      freebiesSummary: isNonLechonMode
+      freebiesSummary: !freebiesEdited.current
+        ? data.freebiesSummary
+        : isNonLechonMode
         ? null
         : formatPromoOrderFreebiesSummary(
             data.promoPackageCode,
@@ -1033,12 +1025,13 @@ export default function EditOrderForm({
             selectedPromo?.includedItemsJson,
             selectedPromo?.seasonScope,
           ),
-      freebiesConfigJson:
-        !isNonLechonMode && (wholePigCount > 0 || bellyItems.length > 0)
+      freebiesConfigJson: !freebiesEdited.current
+        ? data.freebiesConfigJson
+        : !isNonLechonMode && (wholePigCount > 0 || bellyItems.length > 0)
           ? JSON.stringify(normalizeFreebiesConfig(freebiesConfig, wholePigCount, bellyItems))
           : null,
-      promoPackageCode: isNonLechonMode ? null : data.promoPackageCode || null,
-      promoPackageLabel: isNonLechonMode ? null : data.promoPackageLabel || null,
+      promoPackageCode: promoEdited ? data.promoPackageCode ?? "" : undefined,
+      promoPackageLabel: promoEdited ? data.promoPackageLabel || null : undefined,
       grandTotal: dynamicGrandTotal,
       assignedRiderName: assignedRiderName.trim(),
       updatedBy: user ? (user.fullName ? `${user.fullName} (@${user.username})` : user.username) : undefined,
@@ -1183,10 +1176,10 @@ export default function EditOrderForm({
           </div>
 
           <div className="grid grid-cols-2 rounded-lg border border-stone-200 bg-stone-100 p-1" role="group" aria-label="Order item mode">
-            <button type="button" aria-pressed={!isNonLechonMode} onClick={() => setIsNonLechonMode(false)} className={cn("rounded-md px-2 py-2 text-xs font-semibold transition-colors", !isNonLechonMode ? "bg-white text-[#C81E1E] shadow-xs" : "text-stone-600")}>
+            <button type="button" aria-pressed={!isNonLechonMode} onClick={() => handleOrderTypeChange(false)} className={cn("rounded-md px-2 py-2 text-xs font-semibold transition-colors", !isNonLechonMode ? "bg-white text-[#C81E1E] shadow-xs" : "text-stone-600")}>
               🐷 Whole / Belly Lechon
             </button>
-            <button type="button" aria-pressed={isNonLechonMode} onClick={() => setIsNonLechonMode(true)} className={cn("rounded-md px-2 py-2 text-xs font-semibold transition-colors", isNonLechonMode ? "bg-white text-amber-800 shadow-xs" : "text-stone-600")}>
+            <button type="button" aria-pressed={isNonLechonMode} onClick={() => handleOrderTypeChange(true)} className={cn("rounded-md px-2 py-2 text-xs font-semibold transition-colors", isNonLechonMode ? "bg-white text-amber-800 shadow-xs" : "text-stone-600")}>
               🍲 Non-Lechon / Extras Only
             </button>
           </div>
@@ -1385,6 +1378,16 @@ export default function EditOrderForm({
 
             <FormField
               control={form.control}
+              name="assistedByAdmin"
+              render={({ field }) => (
+                <FormItem className="col-span-1 sm:col-span-2">
+                  <AssistedByAdminField value={field.value} onChange={field.onChange} />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
               name="fulfillment"
               render={({ field }) => (
                 <FormItem className="col-span-1 sm:col-span-2">
@@ -1395,9 +1398,7 @@ export default function EditOrderForm({
                     <div className="grid grid-cols-3 w-full p-1 bg-stone-100 rounded-lg border border-stone-200 gap-1 overflow-hidden">
                       <button
                         type="button"
-                        onClick={() => {
-                          field.onChange(1);
-                        }}
+                        onClick={() => handleFulfillmentChange(1)}
                         className={cn(
                           "min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 h-10 px-1 sm:px-2 text-xs font-semibold rounded-md transition-all cursor-pointer overflow-hidden",
                           Number(field.value) === 1
@@ -1411,17 +1412,7 @@ export default function EditOrderForm({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          field.onChange(0);
-                          form.setValue("deliveryFee", 0, {
-                            shouldValidate: true,
-                            shouldDirty: true,
-                          });
-                          form.setValue("distanceKm", 0, {
-                            shouldValidate: true,
-                            shouldDirty: true,
-                          });
-                        }}
+                        onClick={() => handleFulfillmentChange(0)}
                         className={cn(
                           "min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 h-10 px-1 sm:px-2 text-xs font-semibold rounded-md transition-all cursor-pointer overflow-hidden",
                           Number(field.value) === 0
@@ -1435,17 +1426,7 @@ export default function EditOrderForm({
 
                       <button
                         type="button"
-                        onClick={() => {
-                          field.onChange(2);
-                          form.setValue("deliveryFee", 0, {
-                            shouldValidate: true,
-                            shouldDirty: true,
-                          });
-                          form.setValue("distanceKm", 0, {
-                            shouldValidate: true,
-                            shouldDirty: true,
-                          });
-                        }}
+                        onClick={() => handleFulfillmentChange(2)}
                         className={cn(
                           "min-w-0 flex items-center justify-center gap-1 sm:gap-1.5 h-10 px-1 sm:px-2 text-xs font-semibold rounded-md transition-all cursor-pointer overflow-hidden",
                           Number(field.value) === 2
@@ -1685,6 +1666,7 @@ export default function EditOrderForm({
                 size="sm"
                 className="h-8 text-xs border-dashed border-stone-300 text-stone-700 hover:text-[#C81E1E] hover:border-[#C81E1E]/40 hover:bg-amber-50/50 cursor-pointer"
                 onClick={() => {
+                  markCartEdited();
                   appendItem({
                     id: 0,
                     itemCategoryId: lechonOptions[0]?.id || 1,
@@ -1730,6 +1712,7 @@ export default function EditOrderForm({
                           {...form.register(`items.${index}.quantity` as const, {
                             valueAsNumber: true,
                             onChange: (e) => {
+                              markCartEdited();
                               const val = parseInt(e.target.value, 10);
                               form.setValue(
                                 `items.${index}.quantity`,
@@ -1752,6 +1735,7 @@ export default function EditOrderForm({
                             {
                               valueAsNumber: true,
                               onChange: (e) => {
+                                markCartEdited();
                                 const val = parseInt(e.target.value, 10);
                                 form.setValue(`items.${index}.itemCategoryId`, val, {
                                   shouldValidate: true,
@@ -1777,6 +1761,7 @@ export default function EditOrderForm({
                           size="icon"
                           className="h-10 w-10 text-rose-500 hover:text-rose-700 hover:bg-rose-50 shrink-0 cursor-pointer"
                           onClick={() => {
+                            markCartEdited();
                             removeItem(index);
                           }}
                         >
@@ -1927,6 +1912,7 @@ export default function EditOrderForm({
                   wholePigCount={wholePigCount}
                   value={watchedPromoPackageCode}
                   autoSelectDefault={false}
+                  scaleCustomizationOnQuantityChange={false}
                   onChange={handlePromoChange}
                   onResolved={setSelectedPromo}
                   promoCustomized={freebiesConfig.promoCustomized}
@@ -1940,6 +1926,7 @@ export default function EditOrderForm({
                   config={freebiesConfig}
                   onChange={handleFreebiesChange}
                   hideWholeLechon={getPromoDateKind(targetDeliveryTime) !== "regular"}
+                  preserveBellyHydration
                 />
                 {getPromoDateKind(targetDeliveryTime) !== "regular" && !watchedPromoPackageCode && (
                   <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
@@ -2102,32 +2089,14 @@ export default function EditOrderForm({
                                   parseFloat(e.target.value) || 0,
                                 );
                                 field.onChange(km);
-                                if (km > 0) {
+                                if (e.target.value !== "") {
                                   const fee = Math.round(
-                                    km * ratePerKm + baseFare,
+                                    km > 0 ? km * ratePerKm + baseFare : 0,
                                   );
                                   form.setValue("deliveryFee", fee, {
                                     shouldValidate: true,
                                     shouldDirty: true,
                                   });
-                                }
-                                if (targetDeliveryTime) {
-                                  const dt = new Date(targetDeliveryTime);
-                                  if (!isNaN(dt.getTime())) {
-                                    const dep = calculateRiderDepartureTime(
-                                      dt,
-                                      km,
-                                      Number(fulfillment),
-                                    );
-                                    form.setValue(
-                                      "riderDepartureTime",
-                                      formatLocalDateTimeInput(dep),
-                                      {
-                                        shouldValidate: true,
-                                        shouldDirty: true,
-                                      },
-                                    );
-                                  }
                                 }
                               }}
                               className="h-10 bg-white border-stone-300 font-mono font-medium"

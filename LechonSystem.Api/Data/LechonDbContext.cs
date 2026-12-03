@@ -36,6 +36,9 @@ public class LechonDbContext : DbContext
     public DbSet<KitchenBatchPreset> KitchenBatchPresets => Set<KitchenBatchPreset>();
     public DbSet<ExpenseRecord> Expenses => Set<ExpenseRecord>();
     public DbSet<PromoPackage> PromoPackages => Set<PromoPackage>();
+    public DbSet<SalesAdmin> SalesAdmins => Set<SalesAdmin>();
+    public DbSet<PiggybackPoleLink> PiggybackPoleLinks => Set<PiggybackPoleLink>();
+    public DbSet<PiggybackStandaloneBelly> PiggybackStandaloneBellies => Set<PiggybackStandaloneBelly>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -47,6 +50,7 @@ public class LechonDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        modelBuilder.Entity<SalesAdmin>().ToTable("SalesAdmins", "dbo");
         modelBuilder.Entity<KitchenBranch>().HasIndex(branch => branch.Code).IsUnique();
         modelBuilder.Entity<KitchenBatchPreset>()
             .HasIndex(batch => new { batch.BranchCode, batch.BatchCode }).IsUnique();
@@ -219,5 +223,20 @@ public class LechonDbContext : DbContext
         order.Property(entity => entity.RiderShortageCollectedBy)
             .IsUnicode()
             .HasMaxLength(150);
+
+        var poleLink = modelBuilder.Entity<PiggybackPoleLink>();
+        poleLink.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        poleLink.HasIndex(entity => new { entity.ScheduleDate, entity.HostOrderId, entity.HostHeadIndex })
+            .HasDatabaseName("UQ_PiggybackPoleLinks_Date_Host")
+            .IsUnique();
+        poleLink.HasIndex(entity => new { entity.ScheduleDate, entity.BellyOrderId, entity.BellyUnitIndex })
+            .HasDatabaseName("UQ_PiggybackPoleLinks_Date_Belly")
+            .IsUnique();
+
+        var standaloneBelly = modelBuilder.Entity<PiggybackStandaloneBelly>();
+        standaloneBelly.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        standaloneBelly.HasIndex(entity => new { entity.ScheduleDate, entity.BellyOrderId, entity.BellyUnitIndex })
+            .HasDatabaseName("UQ_PiggybackStandaloneBellies_Date_Belly")
+            .IsUnique();
     }
 }

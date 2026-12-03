@@ -40,6 +40,7 @@ public class OrderDirectoryDto
     public string? PromoPackageLabel { get; set; }
     public decimal BalanceDue { get; set; }
     public bool IsTrustedCustomer { get; set; }
+    public bool NeedsDownpayment => !IsCancelled && Services.OrderAttention.NeedsDownpayment(GrandTotal, BalanceDue, Downpayment, IsTrustedCustomer);
     public bool IsCancelled { get; set; }
     public string? CancellationReason { get; set; }
     public string CreatedBy { get; set; } = "System";

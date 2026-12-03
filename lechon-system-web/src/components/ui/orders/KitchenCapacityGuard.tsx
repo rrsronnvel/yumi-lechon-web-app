@@ -1,14 +1,22 @@
 import type { useKitchenCapacityBooking } from "@/hooks/useKitchenCapacityBooking";
+import type { SlotRecommendation } from "@/hooks/useKitchenCapacity";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { capacityStatusText, capacityTone, formatCapacityDuration, formatCapacityTime, getBatchSlotTimes, toCapacityFormTime } from "@/utils/kitchenCapacity";
+import { capacityStatusText, capacityTone, formatCapacityDuration, formatCapacityTime, toCapacityFormTime } from "@/utils/kitchenCapacity";
 import { cn } from "@/lib/utils";
 
 interface KitchenCapacityGuardProps {
   capacity: ReturnType<typeof useKitchenCapacityBooking>;
   onScheduleChange: (targetTime: string, riderDepartureTime: string) => void;
 }
+
+const slotStyle: Record<SlotRecommendation["status"], { icon: string; tone: string }> = {
+  Open: { icon: "🟢", tone: capacityTone.Open },
+  Limited: { icon: "🟡", tone: capacityTone.LastSlot },
+  Full: { icon: "🔴", tone: capacityTone.Full },
+  EarlySalang: { icon: "🔴", tone: capacityTone.Full },
+};
 
 export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapacityGuardProps) {
   if (!capacity.enabled) return null;
@@ -20,6 +28,11 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
     ? formatCapacityTime(result.computedSalangTime, true)
     : null;
   const fullCapacity = Boolean(result && result.projectedPits > result.maxPits);
+  const recommendations = result?.isPeakRecommenderDay ? result.slotRecommendations ?? [] : [];
+  const openSlots = recommendations.filter((slot) => slot.status === "Open" || slot.status === "Limited");
+  const advisorVisible = result?.isPeakRecommenderDay && (fullCapacity || result.violatesEarliestSalang);
+  const earliest = result?.earliestConflictFreeDeparture;
+  const fittingSizes = result?.smallerSizesThatFitRequestedTime ?? [];
   const overrideLabel = result?.canFitWithOwnerSqueeze
     ? `Allow Squeeze (up to ${day?.branch.maxSqueezeBelliesPerPit ?? 4} bellies/pit, ${result.squeezedProjectedPits}/${result.maxPits} pits)`
     : "Force-Book";
@@ -28,6 +41,22 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
     capacity.setApproved(false);
     onScheduleChange(targetTime, riderDepartureTime);
   };
+  const chooseRecommendation = (slot: Pick<SlotRecommendation, "suggestedDeliveryTime" | "departureTime">, code?: string) => {
+    chooseSlot(toCapacityFormTime(date, slot.suggestedDeliveryTime), toCapacityFormTime(date, slot.departureTime), code);
+  };
+  const renderSlot = (slot: SlotRecommendation) => (
+    <button
+      key={slot.slotCode}
+      type="button"
+      title={slot.reason}
+      aria-label={`${slot.label}, ${slot.status === "EarlySalang" ? "Early Salang" : slot.status}, ${slot.projectedPeakPits} of ${slot.maxPits} pits`}
+      aria-pressed={capacity.riderDepartureTime === toCapacityFormTime(date, slot.departureTime)}
+      className={cn("rounded-md border px-2 py-1.5 text-left font-semibold aria-pressed:ring-2 aria-pressed:ring-stone-800 aria-pressed:ring-offset-1", slotStyle[slot.status].tone)}
+      onClick={() => chooseRecommendation(slot, slot.slotCode)}
+    >
+      {slot.label} · {slotStyle[slot.status].icon} {slot.projectedPeakPits}/{slot.maxPits}
+    </button>
+  );
 
   return (
     <section className="space-y-2 rounded-lg border border-stone-200 bg-stone-50 p-3 text-xs" aria-label="Roasting capacity">
@@ -43,22 +72,9 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
           </select>
         </Label>
       )}
-      {day?.mode === "PeakHoliday" && (
-        <div className="flex flex-wrap gap-1.5" aria-label="Peak holiday batches">
-          {day.batches.map((slot) => (
-            <button
-              key={slot.batchCode}
-              type="button"
-              aria-pressed={capacity.batchCode === slot.batchCode}
-              className={cn("rounded-md border px-2 py-1.5 text-left font-semibold", capacityTone[slot.status], capacity.batchCode === slot.batchCode && "ring-2 ring-stone-800 ring-offset-1")}
-              onClick={() => {
-                const times = getBatchSlotTimes(date, slot, capacity.targetTime, capacity.riderDepartureTime);
-                chooseSlot(times.targetTime, times.riderDepartureTime, slot.batchCode);
-              }}
-            >
-              {formatCapacityTime(slot.anchorTime)} · {slot.remainingPits} left
-            </button>
-          ))}
+      {recommendations.length > 0 && (
+        <div className="flex flex-wrap gap-1.5" aria-label="Departure recommendations for this cart">
+          {recommendations.map(renderSlot)}
         </div>
       )}
       {day?.isHalfDayHoliday && <p className="font-semibold text-amber-900">Dec 25 Half-Day Ops (Cooking until 12:00 NN)</p>}
@@ -76,7 +92,7 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
                 <>{capacityStatusText[result.status]} ({result.projectedPits}/{result.maxPits} pits)</>
               )}
             </span>
-            {result.suggestedNextSlot && (
+            {result.suggestedNextSlot && !advisorVisible && (
               <Button size="xs" type="button" variant="outline" title={result.suggestedNextSlot.label} onClick={() => {
                 const slot = result.suggestedNextSlot;
                 if (slot) chooseSlot(toCapacityFormTime(slot.date, slot.targetTime), toCapacityFormTime(slot.date, slot.riderDepartureTime), slot.batchCode);
@@ -99,6 +115,32 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
             <p>Suggested {capacity.targetTime === capacity.riderDepartureTime ? "departure" : "delivery"} time · {formatCapacityTime(result.suggestedEarliestDeliveryOrDepartureTime, true)}</p>
           )}
         </div>
+      )}
+      {advisorVisible && (
+        <section aria-label="Smart Pit Advisor" className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-amber-950">
+          <h3 className="font-black">Smart Pit Advisor</h3>
+          {earliest && (
+            <div className="space-y-1">
+              <p className="font-semibold">⚡ Earliest Conflict-Free Departure</p>
+              <Button size="xs" type="button" variant="outline" className="h-auto whitespace-normal text-left" onClick={() => chooseRecommendation(earliest)}>
+                Apply {formatCapacityTime(earliest.departureTime, true)} Departure · Salang {formatCapacityTime(earliest.salangTime, true)} · {earliest.projectedPeakPits}/{earliest.maxPits}
+              </Button>
+              <p>{earliest.note}</p>
+            </div>
+          )}
+          {openSlots.length > 0 && (
+            <div className="space-y-1">
+              <p className="font-semibold">Open Standard Slots</p>
+              <div className="flex flex-wrap gap-1.5">{openSlots.map(renderSlot)}</div>
+            </div>
+          )}
+          <div className="space-y-1">
+            <p className="font-semibold">Keep This Time (Sizes That Still Fit)</p>
+            {fittingSizes.length > 0 ? <div className="flex flex-wrap gap-1">
+              {fittingSizes.map((size) => <span key={size} className="rounded border border-amber-300 bg-white px-1.5 py-0.5">{size}</span>)}
+            </div> : <p>No size fits at this time.</p>}
+          </div>
+        </section>
       )}
       {Boolean(result?.crossBatchCollisions?.length) && (
         <div role="status" className="space-y-1.5 rounded-md border border-amber-400 bg-amber-50 px-2.5 py-2 text-amber-950">

@@ -125,6 +125,7 @@ export interface DownpaymentTrackerItem {
   amount?: number;
   downpaymentMethod?: string | null;
   paymentMethod?: string | null;
+  receivedAtStore?: boolean;
   targetDeliveryTime?: string | null;
   eventDate?: string | null;
   isDateTbd?: boolean;

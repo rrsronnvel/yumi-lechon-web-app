@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import {
   ApiEnvironment,
   getApiEnvironment,
@@ -7,7 +8,14 @@ import {
   ENV_STORAGE_KEY,
   LEGACY_ENV_STORAGE_KEY,
 } from "@/services/apiClient";
-import { clearAuthSession, readAuthSession, TOKEN_STORAGE_KEY, USER_STORAGE_KEY, type UserProfile } from "@/services/authSession";
+import {
+  AUTH_SESSION_CHANGED_EVENT,
+  clearAuthSession,
+  isAuthStorageKey,
+  readAuthState,
+  saveAuthSession,
+  type UserProfile,
+} from "@/services/authSession";
 export type { UserProfile } from "@/services/authSession";
 
 export interface AuthContextType {
@@ -15,6 +23,7 @@ export interface AuthContextType {
   user: UserProfile | null;
   isAuthenticated: boolean;
   isOwner: boolean;
+  sessionRejected: boolean;
   apiEnv: ApiEnvironment;
   apiBaseUrl: string;
   switchApiEnv: (env: ApiEnvironment) => void;
@@ -25,8 +34,19 @@ export interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [session, setSession] = useState(() => readAuthSession());
+  const [{ session, rejectedByServer }, setAuthState] = useState(() => readAuthState());
   const [apiEnv, setApiEnv] = useState<ApiEnvironment>(() => getApiEnvironment());
+  const queryClient = useContext(QueryClientContext);
+  const activeToken = useRef(session?.token);
+
+  const syncSession = useCallback(() => {
+    const nextState = readAuthState();
+    if (activeToken.current && activeToken.current !== nextState.session?.token) {
+      queryClient?.clear();
+    }
+    activeToken.current = nextState.session?.token;
+    setAuthState(nextState);
+  }, [queryClient]);
 
   const switchApiEnv = useCallback((env: ApiEnvironment) => {
     setApiEnv(env);
@@ -34,47 +54,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = useCallback((newToken: string, newUser: UserProfile) => {
-    localStorage.setItem(TOKEN_STORAGE_KEY, newToken);
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(newUser));
-    const authenticatedSession = readAuthSession();
-    setSession(authenticatedSession);
-    if (!authenticatedSession) throw new Error("The server returned an invalid shift session.");
-  }, []);
+    saveAuthSession(newToken, newUser);
+    syncSession();
+  }, [syncSession]);
 
   const logout = useCallback(() => {
     clearAuthSession();
-    setSession(null);
+    syncSession();
     window.location.href = "/login";
-  }, []);
+  }, [syncSession]);
 
-  // Sync state if localStorage changes in other tabs
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === TOKEN_STORAGE_KEY || e.key === USER_STORAGE_KEY || e.key === null) {
-        setSession(readAuthSession());
-      } else if (e.key === ENV_STORAGE_KEY || e.key === LEGACY_ENV_STORAGE_KEY) {
-        if (e.newValue === "local" || e.newValue === "cloud") {
-          setApiEnv(e.newValue);
-        }
+      if (isAuthStorageKey(e.key)) syncSession();
+      if (e.key === null || e.key === ENV_STORAGE_KEY || e.key === LEGACY_ENV_STORAGE_KEY) {
+        setApiEnv(getApiEnvironment());
       }
     };
 
     window.addEventListener("storage", handleStorageChange);
-    return () => window.removeEventListener("storage", handleStorageChange);
-  }, []);
+    window.addEventListener(AUTH_SESSION_CHANGED_EVENT, syncSession);
+    syncSession();
+    return () => {
+      window.removeEventListener("storage", handleStorageChange);
+      window.removeEventListener(AUTH_SESSION_CHANGED_EVENT, syncSession);
+    };
+  }, [syncSession]);
 
-  useEffect(() => {
-    if (!session) return;
-    const remaining = session.expiresAt - Date.now();
-    if (remaining > 2_147_483_647) return;
-    const timeout = window.setTimeout(() => setSession(readAuthSession()), Math.max(0, remaining));
-    return () => window.clearTimeout(timeout);
-  }, [session]);
-
-  const currentSession = session && Date.now() < session.expiresAt ? session : null;
-  const token = currentSession?.token ?? null;
-  const user = currentSession?.user ?? null;
-  const isAuthenticated = currentSession !== null;
+  const token = session?.token ?? null;
+  const user = session?.user ?? null;
+  const isAuthenticated = session !== null;
   const isOwner = user?.role === "Owner";
 
   return (
@@ -84,6 +93,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         isAuthenticated,
         isOwner,
+        sessionRejected: rejectedByServer,
         apiEnv,
         apiBaseUrl: getApiBaseUrl(),
         switchApiEnv,

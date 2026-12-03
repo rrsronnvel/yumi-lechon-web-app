@@ -25,6 +25,7 @@ interface FreebiesSelectorProps {
   onChange: (config: FreebiesConfig) => void;
   hideWholeLechon?: boolean;
   bellyAutoSwapNotice?: boolean;
+  preserveBellyHydration?: boolean;
 }
 
 export default function FreebiesSelector({
@@ -35,6 +36,7 @@ export default function FreebiesSelector({
   onChange,
   hideWholeLechon = false,
   bellyAutoSwapNotice = false,
+  preserveBellyHydration = false,
 }: FreebiesSelectorProps) {
   // 1. ALL HOOKS UNCONDITIONALLY AT THE VERY TOP
   const [isExpanded, setIsExpanded] = useState(false);
@@ -87,10 +89,10 @@ export default function FreebiesSelector({
     // A pasted "Liver Sauce Only" allocation is applied by the parent after
     // the cart's Belly rows render. Do not race that pending allocation by
     // writing the standard Belly defaults from this signature-sync effect.
-    if (!bellyAutoSwapNotice && config.bellySignature !== getBellySignature(bellyItems)) {
+    if (!preserveBellyHydration && !bellyAutoSwapNotice && config.bellySignature !== getBellySignature(bellyItems)) {
       onChange(normalized);
     }
-  }, [bellyAutoSwapNotice, bellyItems, config.bellySignature, normalized, onChange]);
+  }, [preserveBellyHydration, bellyAutoSwapNotice, bellyItems, config.bellySignature, normalized, onChange]);
 
   // 2. EARLY RETURN STRICTLY AFTER ALL HOOKS
   if (wholePigCount <= 0 && bellyItems.length === 0) return null;

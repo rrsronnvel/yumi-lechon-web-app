@@ -84,6 +84,7 @@ export interface UpdateOrderPayload {
   contactNumber: string;
   source: string;
   eventType?: string;
+  assistedByAdmin?: string | null;
   deliveryAddress?: string | null;
   landmark?: string;
   remarks?: string;

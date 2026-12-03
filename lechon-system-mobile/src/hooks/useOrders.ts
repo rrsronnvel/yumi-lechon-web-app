@@ -38,6 +38,7 @@ export interface OrderDirectoryDto extends SupportRiderPlan {
   promoPackageLabel?: string | null;
   balanceDue: number;
   isTrustedCustomer: boolean;
+  needsDownpayment?: boolean;
   isCancelled: boolean;
   cancellationReason?: string | null;
   createdBy: string;
@@ -114,6 +115,12 @@ export interface OrderDetailsDto extends SupportRiderPlan {
   freebiesConfigJson?: string | null;
   promoPackageCode?: string | null;
   promoPackageLabel?: string | null;
+  editSnapshot?: {
+    isTentativeDraft: boolean;
+    freebiesSummary: string | null;
+    freebiesConfigJson: string | null;
+    promoPackageLabel: string | null;
+  };
   discount: number;
   grandTotal: number;
   balanceDue: number;
@@ -332,6 +339,7 @@ export const useCancelOrderMutation = () => {
       await queryClient.invalidateQueries({ queryKey: ['orders', 'details'] });
       await queryClient.invalidateQueries({ queryKey: ['orders', 'audit-logs'] });
       await queryClient.invalidateQueries({ queryKey: ['kitchen-capacity'] });
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       await queryClient.invalidateQueries({ queryKey: ['manifest'] });
     },
   });

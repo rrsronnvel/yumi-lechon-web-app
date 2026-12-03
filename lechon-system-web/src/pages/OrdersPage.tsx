@@ -40,6 +40,7 @@ import { useVoidPaymentMutation } from "@/hooks/useVoidPayment";
 import { useLogPayment } from "@/hooks/useLogPayment";
 import { useOrderAuditLogs } from "@/hooks/useOrderAuditLogs";
 import { isCashInStaffCustody } from "@/hooks/useManifest";
+import { needsDownpayment } from "@/utils/orderAttention";
 import { useUpdateCustomerNotesMutation } from "@/hooks/useCustomers";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
@@ -868,11 +869,7 @@ export default function OrdersPage() {
           ) : (
             visibleOrders.map((order) => {
               const daysUntilDelivery = getDaysUntilDelivery(order.targetDeliveryTime);
-              const isNoDp =
-                Number(order.downpayment || 0) === 0 &&
-                !order.isTrustedCustomer &&
-                Number(order.balanceDue || 0) > 0 &&
-                !isCashInStaffCustody(order.settlementCustodyStatus) && order.settlementCustodyStatus !== "Settled";
+              const isNoDp = needsDownpayment(order);
               const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
               const isTimeAlert = Boolean(
                 order.isTimeTbd ||
@@ -1010,11 +1007,7 @@ export default function OrdersPage() {
                 );
 
                 const daysUntilDelivery = getDaysUntilDelivery(order.targetDeliveryTime);
-                const isNoDp =
-                  Number(order.downpayment || 0) === 0 &&
-                  !order.isTrustedCustomer &&
-                  Number(order.balanceDue || 0) > 0 &&
-                  !isCashInStaffCustody(order.settlementCustodyStatus) && order.settlementCustodyStatus !== "Settled";
+                const isNoDp = needsDownpayment(order);
 
                 const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
                 const isAdvanceNoDp = isNoDp && daysUntilDelivery > 2;

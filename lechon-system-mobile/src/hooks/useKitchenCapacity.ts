@@ -20,6 +20,44 @@ export interface KitchenBatch {
   piggybackedBellies?: number;
   overflowBellies?: number;
   spilloverPits?: number;
+  fitsSummary?: string;
+  fittingSizes?: string[];
+  piggybackBellySlotsFree?: number;
+  lockedPoleItems?: CapacityRosterItem[];
+  standaloneBellies?: CapacityRosterItem[];
+}
+
+export interface SuggestedPiggybackHost {
+  priorityLabel: string;
+  hostSize: string;
+  hostSalangTime: string;
+  hostOrderReference: string;
+  hostCustomerName: string;
+  matchType?: 'HostExact' | 'HostEarly' | string | null;
+  shiftMinutes?: number | null;
+  syncedSalangTime?: string | null;
+  bellyPullOffTime?: string | null;
+}
+
+export interface CapacityRosterItem {
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  size: string;
+  quantity: number;
+  salangTime: string;
+  riderDepartureTime: string;
+  batchCode: string;
+  batchLabel: string;
+  suggestedPiggybackHost?: SuggestedPiggybackHost | null;
+  isLocked?: boolean;
+  poleLabel?: string | null;
+  bellyPullOffTime?: string | null;
+  matchType?: string | null;
+  hostShiftMinutes?: number | null;
+  bellyShiftMinutes?: number | null;
+  bellyPriorityLabel?: string | null;
+  isExplicitStandalone?: boolean;
 }
 
 interface KitchenCapacityDay {
@@ -106,6 +144,7 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
   return {
     day: day.data,
     kitchenDate,
+    riderDepartureTime: timing?.riderDepartureTime,
     projection,
     isChecking,
     isBlocked,

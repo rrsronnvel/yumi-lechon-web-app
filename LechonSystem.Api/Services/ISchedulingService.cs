@@ -18,4 +18,9 @@ public interface ISchedulingService
     Task<KitchenPrepRequestDto> CreateKitchenPrepRequestAsync(CreateKitchenPrepRequestDto dto, string createdBy);
     Task<bool> DeleteKitchenPrepRequestAsync(int id);
     Task<bool> RealignOrderScheduleDatesAsync(int orderId);
+    Task<PiggybackPoleLinkDto> CreatePiggybackPoleLinkAsync(CreatePiggybackPoleLinkRequest request);
+    Task<bool> DeletePiggybackPoleLinkAsync(int linkId);
+    Task<bool> SetStandaloneBellyAsync(SetPiggybackStandaloneRequest request);
+    Task PrepareOrderSchedulesForRescheduleAsync(Order order);
+    Task ReconcileOrderPiggybackLinksAsync(int orderId, bool forceUnlink = false);
 }

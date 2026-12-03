@@ -69,15 +69,15 @@ public static class KitchenCapacitySchema
                 (BranchCode, ScheduleType, BatchCode, Label, StartTime, EndTime, AnchorTime, SortOrder)
             SELECT branch.Code, s.ScheduleType, s.BatchCode, s.Label, s.StartTime, s.EndTime, s.AnchorTime, s.SortOrder
             FROM (VALUES
-                (N'PeakHoliday', N'PEAK_B1', N'Batch 1 (7:00 AM)',  '00:00', '08:30', '07:00', 1),
-                (N'PeakHoliday', N'PEAK_B2', N'Batch 2 (10:00 AM)', '08:31', '12:00', '10:00', 2),
-                (N'PeakHoliday', N'PEAK_B3', N'Batch 3 (2:00 PM)',  '12:01', '15:30', '14:00', 3),
-                (N'PeakHoliday', N'PEAK_B4', N'Batch 4 (5:00 PM)',  '15:31', '18:30', '17:00', 4),
-                (N'PeakHoliday', N'PEAK_B5', N'Batch 5 (8:00 PM)',  '18:31', '23:59', '20:00', 5),
-                (N'Weekend', N'WKND_B1', N'Slot 1 (7:00 AM – 9:00 AM)',   '00:00', '09:59', '08:00', 1),
-                (N'Weekend', N'WKND_B2', N'Slot 2 (10:00 AM – 12:00 PM)', '10:00', '12:59', '11:00', 2),
-                (N'Weekend', N'WKND_B3', N'Slot 3 (1:00 PM – 3:00 PM)',   '13:00', '15:59', '14:00', 3),
-                (N'Weekend', N'WKND_B4', N'Slot 4 (4:00 PM – 6:00 PM)',   '16:00', '23:59', '17:00', 4)
+                (N'PeakHoliday', N'PEAK_B1', N'7 AM',  '00:00', '08:30', '07:00', 1),
+                (N'PeakHoliday', N'PEAK_B2', N'10 AM', '08:31', '12:00', '10:00', 2),
+                (N'PeakHoliday', N'PEAK_B3', N'2 PM',  '12:01', '15:30', '14:00', 3),
+                (N'PeakHoliday', N'PEAK_B4', N'5 PM',  '15:31', '18:30', '17:00', 4),
+                (N'PeakHoliday', N'PEAK_B5', N'8 PM',  '18:31', '23:59', '20:00', 5),
+                (N'Weekend', N'WKND_B1', N'7 AM',  '00:00', '09:59', '07:00', 1),
+                (N'Weekend', N'WKND_B2', N'10 AM', '10:00', '12:59', '10:00', 2),
+                (N'Weekend', N'WKND_B3', N'2 PM',  '13:00', '15:59', '14:00', 3),
+                (N'Weekend', N'WKND_B4', N'5 PM',  '16:00', '23:59', '17:00', 4)
             ) s(ScheduleType, BatchCode, Label, StartTime, EndTime, AnchorTime, SortOrder)
             CROSS JOIN KitchenBranches branch
             WHERE (branch.Code = N'CARMONA' OR NOT EXISTS (
@@ -88,6 +88,26 @@ public static class KitchenCapacitySchema
                 SELECT 1 FROM KitchenBatchPresets b
                 WHERE b.BranchCode = branch.Code AND b.BatchCode = s.BatchCode
             );
+
+            -- Match only the previous default labels/anchors, keeping CMS-edited schedules and other settings.
+            UPDATE b
+            SET Label = s.NewLabel, AnchorTime = s.NewAnchor
+            FROM KitchenBatchPresets b
+            JOIN (VALUES
+                (N'PeakHoliday', N'PEAK_B1', N'Batch 1 (7:00 AM)',  '07:00', N'7 AM',  '07:00'),
+                (N'PeakHoliday', N'PEAK_B2', N'Batch 2 (10:00 AM)', '10:00', N'10 AM', '10:00'),
+                (N'PeakHoliday', N'PEAK_B3', N'Batch 3 (2:00 PM)',  '14:00', N'2 PM',  '14:00'),
+                (N'PeakHoliday', N'PEAK_B4', N'Batch 4 (5:00 PM)',  '17:00', N'5 PM',  '17:00'),
+                (N'PeakHoliday', N'PEAK_B5', N'Batch 5 (8:00 PM)',  '20:00', N'8 PM',  '20:00'),
+                (N'Weekend', N'WKND_B1', N'Slot 1 (7:00 AM – 9:00 AM)',   '08:00', N'7 AM',  '07:00'),
+                (N'Weekend', N'WKND_B2', N'Slot 2 (10:00 AM – 12:00 PM)', '11:00', N'10 AM', '10:00'),
+                (N'Weekend', N'WKND_B3', N'Slot 3 (1:00 PM – 3:00 PM)',   '14:00', N'2 PM',  '14:00'),
+                (N'Weekend', N'WKND_B4', N'Slot 4 (4:00 PM – 6:00 PM)',   '17:00', N'5 PM',  '17:00')
+            ) s(ScheduleType, BatchCode, OldLabel, OldAnchor, NewLabel, NewAnchor)
+                ON b.ScheduleType = s.ScheduleType AND b.BatchCode = s.BatchCode
+                AND b.Label COLLATE Latin1_General_100_BIN2 = s.OldLabel
+                AND b.AnchorTime = CONVERT(time, s.OldAnchor)
+                AND CONVERT(time, s.NewAnchor) BETWEEN b.StartTime AND b.EndTime;
             """);
         await transaction.CommitAsync();
     }

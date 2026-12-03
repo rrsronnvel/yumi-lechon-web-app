@@ -14,6 +14,7 @@ namespace LechonSystem.Api.Services;
 
 public class AuthService : IAuthService
 {
+    private const int ShiftDurationSeconds = 12 * 60 * 60;
     private readonly LechonDbContext _context;
     private readonly IConfiguration _configuration;
 
@@ -32,6 +33,7 @@ public class AuthService : IAuthService
 
         var normalizedUsername = request.Username.Trim().ToLowerInvariant();
         var user = await _context.Users
+            .AsNoTracking()
             .FirstOrDefaultAsync(u => u.Username.ToLower() == normalizedUsername);
 
         if (user == null)
@@ -58,7 +60,7 @@ public class AuthService : IAuthService
 
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(jwtKey);
-        var expiresAt = DateTime.UtcNow.AddHours(12);
+        var expiresAt = DateTime.UtcNow.AddSeconds(ShiftDurationSeconds);
 
         var tokenDescriptor = new SecurityTokenDescriptor
         {
@@ -67,6 +69,7 @@ public class AuthService : IAuthService
                 new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
                 new Claim(ClaimTypes.Name, user.Username),
                 new Claim(ClaimTypes.Role, user.Role),
+                new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
                 new Claim("fullName", user.FullName)
             }),
             Expires = expiresAt,
@@ -84,7 +87,8 @@ public class AuthService : IAuthService
             Username = user.Username,
             FullName = user.FullName,
             Role = user.Role,
-            ExpiresAt = expiresAt
+            ExpiresAt = expiresAt,
+            ExpiresInSeconds = ShiftDurationSeconds
         };
     }
 

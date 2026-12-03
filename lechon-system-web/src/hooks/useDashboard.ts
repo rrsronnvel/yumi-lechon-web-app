@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/services/apiClient';
 import { useAuth } from '@/context/AuthContext';
+import { getRadarAttentionFlags, type AttentionFlag } from '@/utils/orderAttention';
 
 // 1. TypeScript Contracts (Matching your .NET DTO models)
 export interface PendingConfirmationDto {
@@ -12,6 +13,10 @@ export interface PendingConfirmationDto {
   targetDeliveryTime: string;
   phoneNumber: string;
   totalAmount: number;
+  balanceDue: number;
+  itemsSummary: string;
+  daysUntil: number;
+  attentionFlags: AttentionFlag[];
 }
 
 export interface DeliveryVerificationDto {
@@ -81,8 +86,11 @@ export function usePendingConfirmations() {
     enabled: isAuthenticated,
     queryKey: ['dashboard', 'pending-confirmations'],
     queryFn: async () => {
-      const response = await apiClient.get('/dashboard/tasks/pending-confirmations');
-      return response.data;
+      const response = await apiClient.get<PendingConfirmationDto[]>('/dashboard/tasks/pending-confirmations');
+      return response.data.flatMap((order) => {
+        const attentionFlags = getRadarAttentionFlags(order);
+        return attentionFlags.length ? [{ ...order, attentionFlags }] : [];
+      });
     },
   });
 }

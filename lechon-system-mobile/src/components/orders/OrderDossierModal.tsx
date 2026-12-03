@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   StyleSheet,
   Modal,
@@ -28,6 +28,7 @@ import { useUpdateCustomerNotesMutation } from '../../hooks/usePos';
 import { parsePromoItems, usePromoCatalog } from '../../hooks/usePromos';
 import { generateBookingConfirmation } from '../../utils/messengerTemplates';
 import EditOrderModal from './EditOrderModal';
+import { QuickAssistedAdmin } from './AssistedByAdminField';
 import { useAuth } from '../../context/AuthContext';
 import { formatManifestFreebiesSummary } from '../../utils/freebiesHelper';
 import { sanitizeMojibake } from '../../utils/sanitizeDisplayText';
@@ -40,12 +41,14 @@ import RiderCashSettlementForm from './RiderCashSettlementForm';
 import { RiderVariancePill } from './RiderRemittanceFields';
 import RiderShortageCollectionForm from './RiderShortageCollectionForm';
 import { getPaymentChannelBadgeText } from '../../utils/paymentChannelHelper';
+import { isWalkInOrder } from '../../utils/walkIn';
 
 export { getPaymentChannelBadgeText };
 
 interface OrderDossierModalProps {
   orderId: number | null;
   fallbackOrder?: OrderDirectoryDto | null;
+  initialAction?: 'details' | 'edit' | 'cancel';
   onClose: () => void;
 }
 
@@ -67,6 +70,7 @@ const PAYMENT_METHODS: { label: string; value: PaymentMethod }[] = [
 export default function OrderDossierModal({
   orderId,
   fallbackOrder,
+  initialAction,
   onClose,
 }: OrderDossierModalProps) {
   const { isOwner, user } = useAuth();
@@ -120,10 +124,12 @@ export default function OrderDossierModal({
   const [isCancelExpanded, setIsCancelExpanded] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const scrollToCancellation = useRef(false);
 
   useEffect(() => {
     setCopiedBannerVisible(false);
-    setIsEditModalOpen(false);
+    setIsEditModalOpen(initialAction === 'edit');
     setIsRiderAssignmentOpen(false);
     setIsRiderCashFormOpen(false);
     setIsCollectShortageOpen(false);
@@ -142,10 +148,11 @@ export default function OrderDossierModal({
     setPaymentToVoid(null);
     setVoidReason('');
     setVoidError(null);
-    setIsCancelExpanded(false);
+    setIsCancelExpanded(initialAction === 'cancel');
+    scrollToCancellation.current = initialAction === 'cancel';
     setCancelReason('');
     setCancelError(null);
-  }, [orderId]);
+  }, [orderId, initialAction]);
 
   const activeOrder = orderDetails || fallbackOrder;
   const supportRider = activeOrder && describeSupportRider(activeOrder);
@@ -707,6 +714,7 @@ export default function OrderDossierModal({
           </View>
         ) : (
           <ScrollView
+            ref={scrollRef}
             style={styles.scrollArea}
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
@@ -905,6 +913,15 @@ export default function OrderDossierModal({
                     </View>
                   )}
                 </View>
+
+                {orderId != null && (
+                  <QuickAssistedAdmin
+                    key={orderId}
+                    orderId={orderId}
+                    value={orderDetails ? orderDetails.assistedByAdmin : fallbackOrder?.assistedByAdmin}
+                    canEdit={isOwner || user?.role === 'Cashier'}
+                  />
+                )}
 
                 <View style={styles.infoBlock}>
                   <Text style={styles.infoLabel}>Target Delivery Date &amp; Time</Text>
@@ -1688,6 +1705,13 @@ export default function OrderDossierModal({
                         </>
                       )}
 
+                      {!isWalkInOrder({ source: orderDetails?.source ?? fallbackOrder?.source }) &&
+                        (paymentMethod === 'Cash' || (isSplitPayment && paymentMethod2 === 'Cash')) && (
+                          <Text style={styles.cashDownpaymentNote}>
+                            🏪 Cash DP will be tracked as Received at Store Counter
+                          </Text>
+                        )}
+
                       <Pressable
                         style={({ pressed }) => [
                           styles.savePaymentBtn,
@@ -1751,7 +1775,11 @@ export default function OrderDossierModal({
 
             {/* Card 4: Protected Order Cancellation Gate */}
             {!isCancelled && routingStatus !== 'Delivered' && (
-              <View style={styles.cancelSection}>
+              <View style={styles.cancelSection} onLayout={() => {
+                if (!scrollToCancellation.current) return;
+                scrollToCancellation.current = false;
+                scrollRef.current?.scrollToEnd({ animated: false });
+              }}>
                 {!isCancelExpanded ? (
                   <Pressable
                     style={({ pressed }) => [
@@ -1905,7 +1933,7 @@ export default function OrderDossierModal({
 
         {/* Edit Order Modal */}
         <EditOrderModal
-          visible={isEditModalOpen}
+          visible={isEditModalOpen && Boolean(orderDetails)}
           order={orderDetails || null}
           onClose={() => setIsEditModalOpen(false)}
           onSaved={() => {
@@ -2811,6 +2839,11 @@ const styles = StyleSheet.create({
   },
   paymentFieldGroup: {
     gap: 6,
+  },
+  cashDownpaymentNote: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
   },
   amountHeaderRow: {
     flexDirection: 'row',

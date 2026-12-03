@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download, Loader2 } from "lucide-react";
 import apiClient from "@/services/apiClient";
@@ -26,6 +26,7 @@ interface ReportsAnalytics {
   };
   adminPerformance: {
     adminName: string;
+    isUnassigned: boolean;
     totalOrdersAssisted: number;
     totalSalesGenerated: number;
     completedOrdersCount: number;
@@ -264,12 +265,16 @@ export default function ReportsPage() {
             <ReportTable
               headers={["Admin Name", "Orders Assisted", "Total Sales", "Completed / Commission-Ready"]}
               rows={data.adminPerformance.map((row) => [
-                row.adminName,
+                row.isUnassigned ? (
+                  <span className="rounded-full bg-stone-100 px-2.5 py-1 text-xs text-stone-600">
+                    {row.adminName}
+                  </span>
+                ) : row.adminName,
                 row.totalOrdersAssisted.toLocaleString(),
                 money(row.totalSalesGenerated),
                 row.completedOrdersCount.toLocaleString(),
               ])}
-              emptyMessage="No active admin-assisted orders in this date range."
+              emptyMessage="No active orders in this date range."
             />
           </TabsContent>
 
@@ -326,7 +331,7 @@ function ReportTable({
   emptyMessage = "No report rows for this date range.",
 }: {
   headers: string[];
-  rows: string[][];
+  rows: ReactNode[][];
   emptyMessage?: string;
 }) {
   return (
@@ -340,9 +345,9 @@ function ReportTable({
             {rows.length === 0 ? (
               <tr><td colSpan={headers.length} className="px-4 py-10 text-center text-stone-500">{emptyMessage}</td></tr>
             ) : rows.map((row, index) => (
-              <tr key={`${row[0]}-${index}`} className="hover:bg-amber-50/40">
+              <tr key={index} className="hover:bg-amber-50/40">
                 {row.map((cell, cellIndex) => (
-                  <td key={`${cell}-${cellIndex}`} className={`px-4 py-3 ${cellIndex > 0 ? "font-mono tabular-nums" : "font-semibold text-stone-900"}`}>{cell}</td>
+                  <td key={headers[cellIndex]} className={`px-4 py-3 ${cellIndex > 0 ? "font-mono tabular-nums" : "font-semibold text-stone-900"}`}>{cell}</td>
                 ))}
               </tr>
             ))}

@@ -10,6 +10,16 @@ import { TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from "@/services/authSession";
 import { KitchenCapacityMonitor } from "@/components/daily-sheets/KitchenCapacityMonitor";
 import { KitchenCapacityGuard } from "../KitchenCapacityGuard";
 
+const pairedBelly: CapacityRosterItem = {
+  orderId: 20, orderReference: "120326-919", customerName: "Belly booking", size: "Belly 3kg", quantity: 1,
+  batchCode: "WKND_B1", batchLabel: "Slot 1", salangTime: "2026-12-03T08:30:00",
+  riderDepartureTime: "2026-12-03T11:00:00",
+  suggestedPiggybackHost: {
+    priorityLabel: "P1", hostSize: "M", hostSalangTime: "2026-12-03T07:30:00",
+    hostOrderReference: "120326-920", hostCustomerName: "Whole booking",
+  },
+};
+
 const capacityDay: KitchenCapacityDay = {
   date: "2026-12-03", mode: "Standard", isHalfDayHoliday: false, activeBranches: [],
   branch: {
@@ -18,9 +28,12 @@ const capacityDay: KitchenCapacityDay = {
     allowBellyPiggybackOnSmallMedium: true, earliestSalangTime: "03:00", isActive: true, isDefault: true,
   },
   batches: [{
-    batchCode: "WKND_B1", label: "Slot 1 (7:00 AM – 9:00 AM)", startTime: "00:00", endTime: "09:59", anchorTime: "08:00",
+    batchCode: "WKND_B1", label: "7 AM", startTime: "00:00", endTime: "09:59", anchorTime: "07:00",
     wholeCount: 2, bellyCount: 2, usedPits: 2, maxPits: 14, remainingPits: 12, status: "Open",
-    piggybackedBellies: 2, overflowBellies: 0, spilloverPits: 0, directOrders: [], piggybackedItems: [], spilloverItems: [],
+    piggybackedBellies: 2, overflowBellies: 0, spilloverPits: 0,
+    directOrders: [pairedBelly], piggybackedItems: [pairedBelly], spilloverItems: [],
+    bookingStatus: "Limited", pitsFreeForSlot: 4, peakPitsDuringSlot: 10, peakHourLabel: "6 AM",
+    fitsSummary: "Belly, XXS–XL", fittingSizes: ["XXS", "XL"], piggybackBellySlotsFree: 1,
   }],
   timeBlocks: [], peakConcurrentPits: 2, jumboCount: 0, superJumboCount: 0,
 };
@@ -39,7 +52,11 @@ const earlyCapacity: CapacityEvaluation = {
   suggestedEarliestDeliveryOrDepartureTime: "2026-12-03T11:00:00",
 };
 
-function Booking({ isOwner, onBook }: { isOwner: boolean; onBook: (fields: unknown) => void }) {
+function Booking({ isOwner, onBook, onScheduleChange }: {
+  isOwner: boolean;
+  onBook: (fields: unknown) => void;
+  onScheduleChange: (target: string, departure: string) => void;
+}) {
   const capacity = useKitchenCapacityBooking({
     targetTime: "2026-12-03T10:00", riderDepartureTime: "2026-12-03T07:00", fulfillment: 1,
     items: [{ itemCategoryId: 8, quantity: 1 }], isDraft: false, isOwner,
@@ -50,7 +67,7 @@ function Booking({ isOwner, onBook }: { isOwner: boolean; onBook: (fields: unkno
       event.preventDefault();
       if (!capacity.blocked) onBook(capacity.orderFields);
     }}>
-      <KitchenCapacityGuard capacity={capacity} onScheduleChange={() => {}} />
+      <KitchenCapacityGuard capacity={capacity} onScheduleChange={onScheduleChange} />
       <button type="submit" disabled={capacity.blocked}>Save Order</button>
     </form>
   );
@@ -85,6 +102,7 @@ describe("Kitchen Capacity V2", () => {
 
   async function renderBooking(evaluation: CapacityEvaluation, isOwner: boolean) {
     const onBook = vi.fn();
+    const onScheduleChange = vi.fn();
     apiClient.defaults.adapter = async (config) => {
       const data = config.url === "/kitchen-capacity/evaluate" ? evaluation : capacityDay;
       if (config.url === "/kitchen-capacity/evaluate") {
@@ -96,11 +114,11 @@ describe("Kitchen Capacity V2", () => {
     };
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <AuthProvider><Booking isOwner={isOwner} onBook={onBook} /></AuthProvider>
+        <AuthProvider><Booking isOwner={isOwner} onBook={onBook} onScheduleChange={onScheduleChange} /></AuthProvider>
       </QueryClientProvider>,
     ));
     await vi.waitFor(() => expect(container.textContent).toContain("1/14 pits used"));
-    return { onBook, saveButton: container.querySelector<HTMLButtonElement>('button[type="submit"]')! };
+    return { onBook, onScheduleChange, saveButton: container.querySelector<HTMLButtonElement>('button[type="submit"]')! };
   }
 
   it("keeps staff from submitting a Jumbo that must Salang before opening", async () => {
@@ -139,11 +157,53 @@ describe("Kitchen Capacity V2", () => {
     expect(onBook).toHaveBeenCalledWith(expect.objectContaining({ capacityOverrideApproved: false }));
   });
 
-  it.each(["Standard", "Weekend"] as const)("renders clock-labeled %s slots and the shared belly count", async (mode) => {
+  it.each(["Standard", "Weekend"] as const)("renders the clock-labeled %s booking verdict", async (mode) => {
     await act(async () => root.render(<KitchenCapacityMonitor day={{ ...capacityDay, mode }} />));
-    expect(container.textContent).toContain("Peak concurrent load · 2/14 pits");
-    expect(container.querySelector("button")?.textContent).toContain("Slot 1 (7:00 AM – 9:00 AM)");
-    expect(container.querySelector("button")?.textContent).toContain("2 whole · 2 bellies (2 shared w/ ≤M)");
+    expect(container.textContent).toContain("7 AM🟡 LIMITED");
+    expect(container.textContent).toContain("4 pits free (max 10/14)");
+    expect(container.textContent).toContain("Fits: Belly, XXS–XL");
+  });
+
+  it("shows active roasts and the exact pit clearing time when opening an hour", async () => {
+    const roast = { ...pairedBelly, departureTime: "2026-12-03T08:35:00" };
+    await act(async () => root.render(<KitchenCapacityMonitor day={{ ...capacityDay, hourlyLoads: [{
+      hour: 8, label: "8 AM", peakPitsUsed: 15, maxPits: 14, status: "over",
+      activeRoasts: [roast], clearingPits: [{ departureTime: roast.departureTime, pitsCleared: 2, orders: [roast] }],
+    }] }} />));
+    const hour = container.querySelector<HTMLButtonElement>('button[aria-label="8 AM, 15 of 14 pits"]')!;
+    await act(async () => hour.click());
+    const breakdown = document.querySelector('[role="dialog"]');
+    expect(breakdown?.textContent).toContain("Active on Fire");
+    expect(breakdown?.textContent).toContain("8:35 AM · 2 pits clear");
+  });
+
+  it("applies a peak-day recommendation and an exact turnover while preserving delivery lead time", async () => {
+    const { onScheduleChange } = await renderBooking({
+      ...earlyCapacity,
+      isPeakRecommenderDay: true,
+      slotRecommendations: [{
+        slotCode: "WKND_B3", label: "2 PM", departureTime: "2026-12-03T14:00:00",
+        suggestedDeliveryTime: "2026-12-03T17:00:00", status: "Open", projectedPeakPits: 8, maxPits: 14, reason: "Cart fits",
+      }],
+      smallerSizesThatFitRequestedTime: ["XXS", "Belly 5kg"],
+      earliestConflictFreeDeparture: {
+        departureTime: "2026-12-03T12:30:00", suggestedDeliveryTime: "2026-12-03T15:30:00",
+        salangTime: "2026-12-03T09:00:00", projectedPeakPits: 14, maxPits: 14, note: "Reuses freed pits at 9:00 AM",
+      },
+    }, false);
+    const advisor = container.querySelector('section[aria-label="Smart Pit Advisor"]')!;
+    expect(advisor.textContent).toContain("Open Standard Slots");
+    expect(advisor.textContent).toContain("Belly 5kg");
+    await act(async () => advisor.querySelector<HTMLButtonElement>('button[aria-label="2 PM, Open, 8 of 14 pits"]')!.click());
+    expect(onScheduleChange).toHaveBeenLastCalledWith("2026-12-03T17:00", "2026-12-03T14:00");
+    await act(async () => Array.from(advisor.querySelectorAll("button")).find((button) => button.textContent?.includes("Apply 12:30 PM"))!.click());
+    expect(onScheduleChange).toHaveBeenLastCalledWith("2026-12-03T15:30", "2026-12-03T12:30");
+  });
+
+  it("keeps the weekday capacity check with no recommender", async () => {
+    await renderBooking({ ...earlyCapacity, isPeakRecommenderDay: false }, false);
+    expect(container.querySelector('section[aria-label="Smart Pit Advisor"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Departure recommendations for this cart"]')).toBeNull();
   });
 
   it("opens the earlier batch breakdown and shows the full heavyweight spillover window", async () => {
@@ -163,6 +223,9 @@ describe("Kitchen Capacity V2", () => {
     const breakdown = document.querySelector('[role="dialog"]');
     expect(breakdown?.textContent).toContain("Direct Orders");
     expect(breakdown?.textContent).toContain("Piggybacked Bellies");
+    expect(breakdown?.textContent).toContain("1× Belly 3kg · #120326-919 Belly booking");
+    expect(breakdown?.textContent).toContain("Pairs with P1 M (Baseline Salang 7:30 AM)");
+    expect(breakdown?.textContent).toContain("#120326-920 Whole booking");
     expect(breakdown?.textContent).toContain("Spillover Big Pigs");
     expect(breakdown?.textContent).toContain("4:30 AM → 10:00 AM");
   });

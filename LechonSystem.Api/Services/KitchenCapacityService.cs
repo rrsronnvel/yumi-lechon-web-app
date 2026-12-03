@@ -15,55 +15,159 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     internal const int PackagingMinutes = 30;
 
     private static readonly string[] WholeSizes = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "Jumbo", "S. Jumbo"];
+    private const string SmallBellySizes = "Belly 2–4kg";
+    private const string LargeBellySize = "Belly 5kg";
 
-    private readonly record struct RoastLoad(long Whole, long EligibleWhole, long Belly)
+    private readonly record struct RoastLoad(long Whole, long PiggybackedBellies, long StandaloneBellies)
     {
-        public long Piggybacked(KitchenBranch branch) =>
-            branch.AllowBellyPiggybackOnSmallMedium ? Math.Min(Belly, EligibleWhole) : 0;
-
-        public long Overflow(KitchenBranch branch) => Belly - Piggybacked(branch);
+        public long TotalBellies => PiggybackedBellies + StandaloneBellies;
 
         public long Pits(KitchenBranch branch, bool squeeze = false)
         {
             var belliesPerPit = squeeze ? branch.MaxSqueezeBelliesPerPit : branch.SafeBelliesPerPit;
-            return Whole + (Overflow(branch) + belliesPerPit - 1) / belliesPerPit;
+            return Whole + (StandaloneBellies + belliesPerPit - 1) / belliesPerPit;
         }
 
         public static RoastLoad operator +(RoastLoad left, RoastLoad right) =>
-            new(left.Whole + right.Whole, left.EligibleWhole + right.EligibleWhole, left.Belly + right.Belly);
+            new(left.Whole + right.Whole,
+                left.PiggybackedBellies + right.PiggybackedBellies,
+                left.StandaloneBellies + right.StandaloneBellies);
 
         public static RoastLoad operator -(RoastLoad left, RoastLoad right) =>
-            new(left.Whole - right.Whole, left.EligibleWhole - right.EligibleWhole, left.Belly - right.Belly);
+            new(left.Whole - right.Whole,
+                left.PiggybackedBellies - right.PiggybackedBellies,
+                left.StandaloneBellies - right.StandaloneBellies);
     }
 
-    private sealed record Roast(DateTime Start, DateTime ComputedStart, DateTime End, RoastLoad Load, string Size,
-        decimal MinimumWeightKg, DateTime? ManualStart = null)
+    private sealed record RoastUnit(
+        int ScheduleId,
+        int OrderId,
+        string OrderReference,
+        string CustomerName,
+        int OrderItemId,
+        int UnitIndex,
+        int OrderUnitIndex,
+        DateOnly ScheduleDate,
+        DateTime KitchenDate,
+        string? BatchCode,
+        string Size,
+        decimal MinimumWeightKg,
+        int CookMinutes,
+        bool IsBelly,
+        bool IsEligibleHost,
+        DateTime Tahi,
+        DateTime Start,
+        DateTime ComputedStart,
+        DateTime End,
+        DateTime? ManualStart = null,
+        PiggybackPoleLink? LockedLink = null,
+        bool IsExplicitStandalone = false)
     {
-        public Roast Shift(TimeSpan offset, TimeSpan dateShift, DateTime departure)
+        public RoastUnit Shift(TimeSpan offset, TimeSpan dateShift, DateTime departure, DateOnly newScheduleDate)
         {
             var savedStart = ManualStart + dateShift;
             var computed = ComputedStart + offset;
-            return this with { Start = ResolveStart(savedStart, departure, computed), ComputedStart = computed, End = departure };
+            var resolved = ResolveStart(savedStart, departure, computed, CookMinutes);
+            var tahiLead = Start - Tahi;
+            return this with
+            {
+                Tahi = resolved - tahiLead,
+                Start = resolved,
+                ComputedStart = computed,
+                End = departure,
+                ScheduleDate = newScheduleDate,
+                KitchenDate = departure.Date
+            };
         }
     }
 
-    private sealed record BookedOrder(int Id, string Reference, string CustomerName, DateTime Date, string? BatchCode,
-        DateTime Departure, IReadOnlyList<Roast> Roasts);
+    private sealed record ResolvedRoast(
+        DateTime PitStart,
+        DateTime PitEnd,
+        DateTime DisplayStart,
+        DateTime DisplayEnd,
+        RoastLoad Load,
+        int OrderId,
+        string OrderReference,
+        string CustomerName,
+        string Size,
+        decimal MinimumWeightKg);
 
-    private sealed record BatchWindow(KitchenBatchPreset Preset, DateTime Start, DateTime End,
+    private sealed record BookedOrder(
+        int Id,
+        string Reference,
+        string CustomerName,
+        DateTime Date,
+        string? BatchCode,
+        DateTime Departure,
+        IReadOnlyList<RoastUnit> Units);
+
+    private sealed record LockedPolePair(RoastUnit Host, RoastUnit Belly, PiggybackPoleLink Link);
+    private sealed record AutoPolePair(RoastUnit Host, RoastUnit Belly, SteelPoleSyncResult Sync);
+
+    private sealed record PairingResolution(
+        IReadOnlyList<ResolvedRoast> Timeline,
+        IReadOnlyList<LockedPolePair> LockedPairs,
+        IReadOnlyList<AutoPolePair> AutoMatchedPairs,
+        IReadOnlyList<RoastUnit> StandaloneBellies,
+        HashSet<int> ConsumedHostScheduleIds,
+        HashSet<int> PairedBellyScheduleIds);
+
+    private sealed record AvailableSize(string Label, IReadOnlyList<ItemCategory> Variants);
+    private sealed record SizeFit(string Label, bool IsEarly, bool Fits, long UnusedBellyHosts);
+    private sealed record SlotAvailability(
+        string Status,
+        long PitsFree,
+        long PeakPits,
+        string PeakHour,
+        string FitsSummary,
+        IReadOnlyList<string> FittingSizes,
+        long PiggybackBellySlotsFree);
+
+    private sealed record BatchWindow(
+        KitchenBatchPreset Preset,
+        DateTime Start,
+        DateTime End,
         IReadOnlyList<BookedOrder> Orders)
     {
-        public List<Roast> Roasts { get; } = Orders.SelectMany(order => order.Roasts).ToList();
+        public List<RoastUnit> Units { get; } = Orders.SelectMany(order => order.Units).ToList();
     }
 
     private sealed class KitchenWorkload(
-        IReadOnlyList<KitchenBatchPreset> presets, List<BookedOrder> bookedOrders,
-        Dictionary<int, ProductCookingProfile> profiles)
+        IReadOnlyList<KitchenBatchPreset> presets,
+        List<BookedOrder> bookedOrders,
+        Dictionary<int, ProductCookingProfile> profiles,
+        List<RoastUnit> allUnits,
+        PairingResolution pairing)
     {
         public IReadOnlyList<KitchenBatchPreset> Presets { get; } = presets;
         public IReadOnlyList<BookedOrder> Orders { get; } = bookedOrders;
         public Dictionary<int, ProductCookingProfile> Profiles { get; } = profiles;
-        public IReadOnlyList<Roast> Timeline { get; } = bookedOrders.SelectMany(order => order.Roasts).ToList();
+        public IReadOnlyList<RoastUnit> Units { get; } = allUnits;
+        public PairingResolution Pairing { get; } = pairing;
+        public IReadOnlyList<ResolvedRoast> Timeline { get; } = pairing.Timeline;
+
+        public Dictionary<int, int> SchedulePriorities()
+        {
+            var lockedPairs = Pairing.LockedPairs
+                .Select(pair => (pair.Host.ScheduleId, pair.Belly.ScheduleId))
+                .ToList();
+
+            var priorities = new Dictionary<int, int>();
+            foreach (var dayGroup in Units.GroupBy(unit => unit.ScheduleDate))
+            {
+                var ordered = KitchenPiggybackMatcher.OrderWithLockedPoles(
+                    dayGroup.ToList(),
+                    lockedPairs,
+                    unit => unit.ScheduleId,
+                    unit => (unit.Start, unit.Tahi, unit.OrderItemId, unit.UnitIndex));
+                for (var idx = 0; idx < ordered.Count; idx++)
+                {
+                    priorities[ordered[idx].ScheduleId] = idx + 1;
+                }
+            }
+            return priorities;
+        }
 
         public List<KitchenBatchPreset> Batches(DateTime date) => Presets
             .Where(batch => batch.ScheduleType == (ModeFor(date) == PeakHoliday ? PeakHoliday : Weekend))
@@ -94,13 +198,160 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var day = ValidateDate(date);
         var (branch, activeBranches) = await GetBranchAsync(branchCode, cancellationToken);
         var workload = await LoadWorkloadAsync(branch, day, day, null, cancellationToken);
+        var sizeCatalog = await LoadSizeCatalogAsync(cancellationToken);
+        return BuildDaySummary(date, branch, activeBranches, workload, sizeCatalog);
+    }
+
+    public static KitchenCapacityDay ProjectDayFromMemory(
+        DateOnly date,
+        KitchenBranch branch,
+        IReadOnlyList<Order> orders,
+        IReadOnlyList<ItemCategory> categories,
+        IReadOnlyList<ProductCookingProfile> profiles,
+        IReadOnlyList<KitchenBatchPreset> presets,
+        IReadOnlyList<PiggybackPoleLink>? links = null,
+        IReadOnlyList<PiggybackStandaloneBelly>? standalones = null)
+    {
+        var day = ValidateDate(date);
+        var filteredOrders = orders
+            .Where(order => !order.IsDraft && !order.IsTimeTbd && !order.IsCancelled
+                            && string.Equals(order.KitchenBranch, branch.Code, StringComparison.OrdinalIgnoreCase)
+                            && order.TargetDeliveryTime.HasValue)
+            .ToList();
+        var profileMap = profiles.ToDictionary(profile => profile.ItemCategoryId);
+        var workload = BuildWorkload(
+            branch,
+            day,
+            day,
+            filteredOrders,
+            links ?? [],
+            standalones ?? [],
+            profileMap,
+            presets.Where(preset => preset.BranchCode == branch.Code && preset.IsActive)
+                .OrderBy(preset => preset.SortOrder).ThenBy(preset => preset.AnchorTime).ToList());
+        var catalog = BuildSizeCatalog(categories);
+        return BuildDaySummary(date, branch, [branch], workload, catalog);
+    }
+
+    private static KitchenCapacityDay BuildDaySummary(
+        DateOnly date,
+        KitchenBranch branch,
+        IReadOnlyList<KitchenBranch> activeBranches,
+        KitchenWorkload workload,
+        IReadOnlyList<AvailableSize> sizeCatalog)
+    {
+        var day = ValidateDate(date);
         var windows = workload.BatchWindows(day, workload.Batches(day));
-        var loads = windows.Select((window, index) => MakeLoad(window, windows.Skip(index + 1), branch)).ToList();
+        var priorities = workload.SchedulePriorities();
+        var loads = windows.Select((window, index) => MakeLoad(window, windows.Skip(index + 1), branch, workload,
+            priorities, GetSlotAvailability(day, window.Preset, branch, workload, sizeCatalog))).ToList();
         var peak = PeakLoad(workload.Timeline, day, day.AddDays(1), branch).Pits(branch);
-        var roasts = workload.Orders.Where(order => order.Date == day).SelectMany(order => order.Roasts).ToList();
-        var jumbo = roasts.Where(roast => SizeIs(roast.Size, "Jumbo")).Sum(roast => roast.Load.Whole);
-        var superJumbo = roasts.Where(roast => SizeIs(roast.Size, "S. Jumbo")).Sum(roast => roast.Load.Whole);
-        return new(date, ModeFor(day), IsHalfDay(day), branch, activeBranches, loads, [], peak, jumbo, superJumbo);
+        var wholeUnits = workload.Orders.Where(order => order.Date == day)
+            .SelectMany(order => order.Units.Where(unit => !unit.IsBelly)).ToList();
+        var jumbo = wholeUnits.Count(unit => SizeIs(unit.Size, "Jumbo"));
+        var superJumbo = wholeUnits.Count(unit => SizeIs(unit.Size, "S. Jumbo"));
+        return new(date, ModeFor(day), IsHalfDay(day), branch, activeBranches, loads, [], peak, jumbo, superJumbo,
+            BuildHourlyLoads(workload, day, branch));
+    }
+
+    internal async Task AddPiggybackSuggestionsAsync(DateTime targetDate, IReadOnlyList<DailySheetItemDto> rows,
+        CancellationToken cancellationToken)
+    {
+        var activeRows = rows.Where(row => !row.IsNonLechon && !row.IsTimeTbd && row.SalangStartTime.HasValue && row.TahiStartTime.HasValue)
+            .ToLookup(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase);
+        if (activeRows.Count == 0)
+            return;
+
+        var branchCodes = activeRows.Select(group => group.Key).ToList();
+        var branches = await context.KitchenBranches.AsNoTracking()
+            .Where(branch => branch.IsActive && branch.AllowBellyPiggybackOnSmallMedium && branchCodes.Contains(branch.Code))
+            .ToListAsync(cancellationToken);
+
+        foreach (var branch in branches)
+        {
+            var sheetRows = activeRows[branch.Code].ToList();
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
+            var bellies = sheetRows.Where(row => row.IsBelly && row.PiggybackLink == null && !row.IsStandaloneBelly).ToList();
+            var hosts = sheetRows.Where(row => !row.IsBelly && row.PiggybackLink == null
+                && KitchenPiggybackMatcher.IsEligibleHostSize(row.Size)).ToList();
+
+            foreach (var row in sheetRows.Where(r => r.IsBelly && (r.PiggybackLink != null || r.IsStandaloneBelly)))
+            {
+                row.SuggestedPiggybackHost = null;
+                row.SuggestedPiggybackHosts = null;
+            }
+
+            if (bellies.Count == 0 || hosts.Count == 0)
+                continue;
+
+            var bellyWindows = bellies.Select(row => new KitchenPiggybackMatcher.Window(
+                row.TahiStartTime!.Value,
+                row.SalangStartTime!.Value,
+                row.RiderDepartureTime ?? row.TargetDeliveryTime ?? row.SalangStartTime.Value,
+                row.Priority ?? int.MaxValue)).ToList();
+            var hostWindows = hosts.Select(row => new KitchenPiggybackMatcher.Window(
+                row.TahiStartTime!.Value,
+                row.SalangStartTime!.Value,
+                row.RiderDepartureTime ?? row.TargetDeliveryTime ?? row.SalangStartTime.Value,
+                row.Priority ?? int.MaxValue)).ToList();
+
+            var matches = KitchenPiggybackMatcher.Match(bellyWindows, hostWindows, earliestTime)
+                .ToDictionary(m => m.BellyIndex);
+
+            for (var i = 0; i < bellies.Count; i++)
+            {
+                var bellyRow = bellies[i];
+                if (!matches.TryGetValue(i, out var match))
+                {
+                    bellyRow.SuggestedPiggybackHost = null;
+                    bellyRow.SuggestedPiggybackHosts = null;
+                    continue;
+                }
+
+                var matchedHost = hosts[match.HostIndex];
+                var primary = BuildSuggestedHost(matchedHost, match.Sync);
+                bellyRow.SuggestedPiggybackHost = primary;
+
+                if (bellyRow.PiggybackCandidates is { Count: > 1 })
+                {
+                    var additional = bellyRow.PiggybackCandidates
+                        .Where(candidate => candidate.HostScheduleId != matchedHost.Id)
+                        .Select(candidate => new SuggestedPiggybackHost(
+                            $"P{candidate.HostPriority}",
+                            candidate.HostSize,
+                            candidate.HostBaseSalangTime,
+                            candidate.HostOrderReference,
+                            candidate.HostCustomerName,
+                            candidate.MatchType,
+                            candidate.MatchType == "HostExact" ? candidate.BellyShiftMinutes : candidate.HostShiftMinutes,
+                            candidate.SyncedSalangTime,
+                            candidate.BellyPullOffTime));
+                    bellyRow.SuggestedPiggybackHosts = new[] { primary }.Concat(additional).ToList();
+                }
+                else
+                {
+                    bellyRow.SuggestedPiggybackHosts = null;
+                }
+            }
+        }
+    }
+
+    private static SuggestedPiggybackHost BuildSuggestedHost(DailySheetItemDto host, SteelPoleSyncResult sync)
+    {
+        var matchType = sync.MatchType == PiggybackMatchType.HostExact ? "HostExact" : "HostEarly";
+        var shiftMinutes = sync.MatchType == PiggybackMatchType.HostExact
+            ? sync.BellyShiftMinutes
+            : sync.HostShiftMinutes;
+        return new SuggestedPiggybackHost(
+            $"P{host.Priority ?? 0}",
+            host.Size,
+            host.SalangStartTime!.Value,
+            host.OrderReference,
+            host.CustomerName,
+            matchType,
+            shiftMinutes,
+            sync.SyncedSalangTime,
+            sync.BellyPullOffTime);
     }
 
     public Task<KitchenCapacityEvaluation> EvaluateAsync(
@@ -114,20 +365,20 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             ? null
             : (DateTime?)ParseLocalTime(request.RiderDepartureTime, date);
         return EvaluateAsync(target, departure, request.Fulfillment, request.BranchCode, request.BatchCode,
-            request.Items, request.ExcludeOrderId, cancellationToken);
+            request.Items, request.ExcludeOrderId, cancellationToken, includeRecommendations: true);
     }
 
     public async Task<KitchenCapacityEvaluation> EvaluateAsync(
         DateTime target, DateTime? requestedDeparture, FulfillmentType fulfillment, string? branchCode,
         string? batchCode, IReadOnlyList<KitchenCapacityItem> items, int? excludeOrderId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool includeRecommendations = false)
     {
         var departure = OrderService.ResolveDepartureTime(target, requestedDeparture, fulfillment);
         var day = KitchenDate(target, departure, fulfillment);
         var (branch, _) = await GetBranchAsync(branchCode, cancellationToken);
         var products = await LoadProductsAsync(items.Select(CategoryId), cancellationToken);
-        var previousOrder = await LoadPreviousOrderAsync(excludeOrderId, cancellationToken);
-        var incoming = BuildIncomingRoasts(items, products, previousOrder, target, departure);
+        var (previousOrder, previousPoleManualScheduleIds) = await LoadPreviousOrderAsync(excludeOrderId, cancellationToken);
+        var incoming = BuildIncomingUnits(items, products, previousOrder, previousPoleManualScheduleIds, target, departure);
         var workload = await LoadWorkloadAsync(branch, day, day, excludeOrderId, cancellationToken);
         var batches = workload.Batches(day);
         var batch = FindBatch(batches, batchCode, departure, allowClosest: true);
@@ -135,26 +386,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             && !string.Equals(batch?.BatchCode, batchCode.Trim(), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The selected kitchen batch is unavailable for this date and branch.");
 
-        var incomingLoad = CombinedLoad(incoming);
         var windows = workload.BatchWindows(day, batches);
         var max = batch is null ? branch.TotalPits : BatchLimit(branch, batch);
-        var combined = new RoastLoad();
-        long current, added, projected, squeezed;
-        if (batch is not null && ModeFor(day) != Standard)
-        {
-            var existing = CombinedLoad(windows.First(window => window.Preset.Id == batch.Id).Roasts);
-            combined = existing + incomingLoad;
-            current = existing.Pits(branch);
-            added = incomingLoad.Pits(branch);
-            projected = combined.Pits(branch);
-            squeezed = combined.Pits(branch, squeeze: true);
-        }
-        else
-        {
-            var existing = batch is null ? workload.Timeline : windows.First(window => window.Preset.Id == batch.Id).Roasts;
-            (current, added, projected, squeezed, combined) = ProjectTimeline(existing, incoming, branch);
-        }
-
+        var (current, added, projected, squeezed, combined) = ProjectTimeline(workload.Units, incoming, branch);
         var floor = EarliestSalang(branch, departure);
         var salang = EarliestStart(incoming);
         var violatesFloor = salang < floor;
@@ -164,14 +398,38 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var collisions = batch is not null && incoming.Count > 0
             ? await CrossBatchCollisionsAsync(windows, batch, incoming, departure, branch, workload, cancellationToken)
             : [];
-        var suggestion = incoming.Count > 0 && projected >= max
-            ? await FindSuggestionAsync(branch, day, batch, target, departure, fulfillment, incoming, excludeOrderId,
-                cancellationToken)
-            : null;
+        var isPeakDay = IsPeakRecommenderDay(day);
+        List<KitchenSlotRecommendation> recommendations = [];
+        IReadOnlyList<string> smallerSizes = [];
+        KitchenConflictFreeDeparture? earliestConflictFree = null;
+        if (includeRecommendations && isPeakDay && incoming.Count > 0)
+        {
+            recommendations = batches.Select(preset => RecommendSlot(preset, day, target, departure, incoming, workload,
+                branch)).ToList();
+            if (violatesFloor || projected > max)
+            {
+                var catalog = await LoadSizeCatalogAsync(cancellationToken);
+                smallerSizes = EvaluateSizes(departure, DateOnly.FromDateTime(target.Date), workload, branch, max, catalog)
+                    .Where(size => size.Fits && size.Label != "S. Jumbo").Select(size => size.Label).ToList();
+            }
+            earliestConflictFree = FindEarliestConflictFree(day, target, departure, fulfillment, incoming, workload, batches, branch);
+        }
+
+        SuggestedKitchenSlot? suggestion = null;
+        if (projected >= max && incoming.Count > 0)
+        {
+            suggestion = earliestConflictFree is not null && earliestConflictFree.DepartureTime > departure
+                ? Suggest(earliestConflictFree.DepartureTime, target - departure,
+                    FindBatch(batches, null, earliestConflictFree.DepartureTime, allowClosest: true)?.BatchCode,
+                    ClockLabel(earliestConflictFree.DepartureTime))
+                : await FindSuggestionAsync(branch, day, target, departure, fulfillment, incoming, excludeOrderId,
+                    cancellationToken);
+        }
         return new(branch.Code, batch?.BatchCode, current, added, projected, max, Math.Max(0, max - projected),
             Status(projected, max), projected > max && squeezed <= max, squeezed, suggestion,
-            violatesFloor || (incoming.Count > 0 && projected > max), combined.Piggybacked(branch), combined.Overflow(branch),
-            violatesFloor, salang, floor, suggestedEarliest, collisions);
+            violatesFloor || (incoming.Count > 0 && projected > max), combined.PiggybackedBellies, combined.StandaloneBellies,
+            violatesFloor, salang, floor, suggestedEarliest, collisions, isPeakDay, recommendations, smallerSizes,
+            earliestConflictFree);
     }
 
     internal async Task<KitchenBranch> ResolveBranchAsync(string? code) =>
@@ -192,41 +450,356 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     private async Task<KitchenWorkload> LoadWorkloadAsync(KitchenBranch branch, DateTime from, DateTime through,
         int? excludeOrderId, CancellationToken cancellationToken)
     {
-        // Bookings that roast before midnight can affect a neighboring day.
         var lower = from.AddDays(-2);
         var upper = through.AddDays(3);
+        var lowerDate = DateOnly.FromDateTime(lower.Date);
+        var upperDate = DateOnly.FromDateTime(upper.Date);
+
         var orders = await WithSchedules(context.Orders.AsNoTracking())
             .Where(order => !order.IsDraft && !order.IsTimeTbd && !order.IsCancelled && order.Id != excludeOrderId
                             && order.KitchenBranch == branch.Code && order.TargetDeliveryTime.HasValue
                             && ((order.TargetDeliveryTime >= lower && order.TargetDeliveryTime < upper)
                                 || (order.RiderDepartureTime >= lower && order.RiderDepartureTime < upper)))
             .ToListAsync(cancellationToken);
-        var profiles = await context.ProductCookingProfiles.AsNoTracking().ToDictionaryAsync(profile => profile.ItemCategoryId, cancellationToken);
+
+        var allLinks = await context.PiggybackPoleLinks
+            .AsNoTracking()
+            .Where(link => link.BranchId == branch.Id && link.ScheduleDate >= lowerDate && link.ScheduleDate <= upperDate)
+            .OrderBy(link => link.SyncedSalangTime).ThenBy(link => link.HostOrderId).ThenBy(link => link.HostHeadIndex)
+            .ToListAsync(cancellationToken);
+
+        var activeLinks = excludeOrderId.HasValue
+            ? allLinks.Where(link => link.HostOrderId != excludeOrderId.Value && link.BellyOrderId != excludeOrderId.Value).ToList()
+            : allLinks;
+
+        var brokenPartnerLinks = excludeOrderId.HasValue
+            ? allLinks.Where(link => link.HostOrderId == excludeOrderId.Value || link.BellyOrderId == excludeOrderId.Value).ToList()
+            : [];
+
+        var standalones = await context.PiggybackStandaloneBellies
+            .AsNoTracking()
+            .Where(row => row.BranchId == branch.Id
+                          && row.ScheduleDate >= lowerDate && row.ScheduleDate <= upperDate
+                          && (!excludeOrderId.HasValue || row.BellyOrderId != excludeOrderId.Value))
+            .ToListAsync(cancellationToken);
+
+        var profiles = await context.ProductCookingProfiles.AsNoTracking()
+            .ToDictionaryAsync(profile => profile.ItemCategoryId, cancellationToken);
         var presets = await context.KitchenBatchPresets.AsNoTracking()
             .Where(batch => batch.BranchCode == branch.Code && batch.IsActive)
             .OrderBy(batch => batch.SortOrder).ThenBy(batch => batch.AnchorTime).ToListAsync(cancellationToken);
+
+        return BuildWorkload(branch, from, through, orders, activeLinks, standalones, profiles, presets, brokenPartnerLinks);
+    }
+
+    private static KitchenWorkload BuildWorkload(
+        KitchenBranch branch,
+        DateTime from,
+        DateTime through,
+        IReadOnlyList<Order> orders,
+        IReadOnlyList<PiggybackPoleLink> activeLinks,
+        IReadOnlyList<PiggybackStandaloneBelly> standalones,
+        Dictionary<int, ProductCookingProfile> profiles,
+        List<KitchenBatchPreset> presets,
+        IReadOnlyList<PiggybackPoleLink>? brokenPartnerLinks = null)
+    {
         var booked = new List<BookedOrder>();
+        var allUnits = new List<RoastUnit>();
+        var syntheticScheduleId = -1;
 
         foreach (var order in orders)
         {
             var target = order.TargetDeliveryTime!.Value;
             var departure = OrderService.ResolveDepartureTime(target, order.RiderDepartureTime, order.Fulfillment);
-            var roasts = new List<Roast>();
-            foreach (var item in order.OrderItems)
+            var effectiveDeparture = order.RiderDepartureTime ?? departure;
+            var scheduleDate = DateOnly.FromDateTime(target.Date);
+            var kitchenDate = KitchenDate(target, departure, order.Fulfillment);
+            if (kitchenDate < from.Date || kitchenDate > through.Date)
+                continue;
+
+            var orderUnits = new List<RoastUnit>();
+            var wholeOrderIndex = 0;
+            var bellyOrderIndex = 0;
+
+            foreach (var item in order.OrderItems.OrderBy(i => i.Id))
             {
                 var category = item.FulfilledItemCategory ?? item.ItemCategory;
                 if (category is null || category.MinimumWeightKg <= 0 || item.Quantity <= 0)
                     continue;
 
                 profiles.TryGetValue(category.Id, out var profile);
-                AddRoasts(roasts, item.Quantity, category, profile, item.OrderItemSchedules, departure);
+                var isBelly = SchedulingService.IsBellyCategory(category.Name);
+                var isEligibleHost = !isBelly && KitchenPiggybackMatcher.IsEligibleHostSize(category.Name);
+                var cookMinutes = profile?.SalangDurationMinutes ?? (isBelly ? (category.MinimumWeightKg >= 5m ? 135 : 120) : 180);
+                var tahiMinutes = profile?.TahiDurationMinutes ?? (isBelly ? 30 : 60);
+                var computedSalang = SalangFor(effectiveDeparture, profile);
+
+                var schedulesByIndex = item.OrderItemSchedules
+                    .Where(s => s.UnitIndex >= 1 && s.UnitIndex <= item.Quantity)
+                    .OrderBy(s => s.UnitIndex)
+                    .ToDictionary(s => s.UnitIndex);
+                var fallbackSchedule = item.OrderItemSchedules.FirstOrDefault(s => s.UnitIndex == 1);
+
+                for (var unitIdx = 1; unitIdx <= item.Quantity; unitIdx++)
+                {
+                    var orderUnitIdx = isBelly ? ++bellyOrderIndex : ++wholeOrderIndex;
+                    schedulesByIndex.TryGetValue(unitIdx, out var savedSchedule);
+                    var scheduleRef = savedSchedule ?? fallbackSchedule;
+                    var scheduleId = savedSchedule?.Id ?? syntheticScheduleId--;
+
+                    PiggybackPoleLink? activeLink = null;
+                    if (isBelly)
+                    {
+                        activeLink = activeLinks.FirstOrDefault(l =>
+                            l.ScheduleDate == scheduleDate &&
+                            ((l.BellyScheduleId.HasValue && savedSchedule != null && l.BellyScheduleId.Value == savedSchedule.Id) ||
+                             (l.BellyOrderId == order.Id && l.BellyUnitIndex == orderUnitIdx)));
+                    }
+                    else
+                    {
+                        activeLink = activeLinks.FirstOrDefault(l =>
+                            l.ScheduleDate == scheduleDate &&
+                            ((l.HostScheduleId.HasValue && savedSchedule != null && l.HostScheduleId.Value == savedSchedule.Id) ||
+                             (l.HostOrderId == order.Id && l.HostHeadIndex == orderUnitIdx)));
+                    }
+
+                    // If editing the partner order (`excludeOrderId`), un-apply the link's temporary shift on the surviving side.
+                    DateTime? savedSalang = scheduleRef?.SalangStartTime;
+                    DateTime? savedTahi = scheduleRef?.TahiStartTime;
+                    if (activeLink == null && brokenPartnerLinks is { Count: > 0 })
+                    {
+                        var broken = isBelly
+                            ? brokenPartnerLinks.FirstOrDefault(l => l.ScheduleDate == scheduleDate &&
+                                ((l.BellyScheduleId.HasValue && savedSchedule != null && l.BellyScheduleId.Value == savedSchedule.Id) ||
+                                 (l.BellyOrderId == order.Id && l.BellyUnitIndex == orderUnitIdx)))
+                            : brokenPartnerLinks.FirstOrDefault(l => l.ScheduleDate == scheduleDate &&
+                                ((l.HostScheduleId.HasValue && savedSchedule != null && l.HostScheduleId.Value == savedSchedule.Id) ||
+                                 (l.HostOrderId == order.Id && l.HostHeadIndex == orderUnitIdx)));
+                        if (broken != null)
+                        {
+                            savedSalang = isBelly ? (broken.OriginalBellySalangTime ?? savedSalang) : (broken.OriginalHostSalangTime ?? savedSalang);
+                            savedTahi = isBelly ? (broken.OriginalBellyTahiTime ?? savedTahi) : (broken.OriginalHostTahiTime ?? savedTahi);
+                        }
+                    }
+
+                    var start = ResolveStart(savedSalang, effectiveDeparture, computedSalang, cookMinutes);
+                    var tahi = savedTahi ?? start.AddMinutes(-tahiMinutes);
+                    var isExplicitStandalone = isBelly && activeLink == null && standalones.Any(s =>
+                        s.ScheduleDate == scheduleDate &&
+                        ((s.BellyScheduleId.HasValue && savedSchedule != null && s.BellyScheduleId.Value == savedSchedule.Id) ||
+                         (s.BellyOrderId == order.Id && s.BellyUnitIndex == orderUnitIdx)));
+
+                    var unit = new RoastUnit(
+                        scheduleId,
+                        order.Id,
+                        order.OrderReference,
+                        order.CustomerName,
+                        item.Id,
+                        unitIdx,
+                        orderUnitIdx,
+                        scheduleDate,
+                        kitchenDate,
+                        order.KitchenBatchCode,
+                        category.Name,
+                        category.MinimumWeightKg,
+                        cookMinutes,
+                        isBelly,
+                        isEligibleHost,
+                        tahi,
+                        start,
+                        computedSalang,
+                        effectiveDeparture,
+                        savedSalang,
+                        activeLink,
+                        isExplicitStandalone);
+
+                    orderUnits.Add(unit);
+                    allUnits.Add(unit);
+                }
             }
-            if (roasts.Count > 0)
+
+            if (orderUnits.Count > 0)
                 booked.Add(new(order.Id, order.OrderReference, order.CustomerName,
-                    KitchenDate(target, departure, order.Fulfillment), order.KitchenBatchCode, departure, roasts));
+                    kitchenDate, order.KitchenBatchCode, effectiveDeparture, orderUnits));
         }
 
-        return new(presets, booked, profiles);
+        var pairing = ResolvePairings(allUnits, branch);
+        return new(presets, booked, profiles, allUnits, pairing);
+    }
+
+    private static PairingResolution ResolvePairings(IReadOnlyList<RoastUnit> units, KitchenBranch branch)
+    {
+        var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
+        var resolved = new List<ResolvedRoast>(units.Count);
+        var lockedPairs = new List<LockedPolePair>();
+        var autoMatchedPairs = new List<AutoPolePair>();
+        var standaloneBellies = new List<RoastUnit>();
+        var consumedHosts = new HashSet<int>();
+        var pairedBellies = new HashSet<int>();
+
+        // 1. Locked Steel Poles First
+        var wholeByLinkId = units
+            .Where(u => !u.IsBelly && u.LockedLink != null)
+            .GroupBy(u => u.LockedLink!.Id)
+            .ToDictionary(g => g.Key, g => g.First());
+        var bellyByLinkId = units
+            .Where(u => u.IsBelly && u.LockedLink != null)
+            .GroupBy(u => u.LockedLink!.Id)
+            .ToDictionary(g => g.Key, g => g.First());
+
+        foreach (var (linkId, host) in wholeByLinkId.OrderBy(kvp => kvp.Value.LockedLink!.SyncedSalangTime))
+        {
+            if (!bellyByLinkId.TryGetValue(linkId, out var belly))
+                continue;
+
+            var link = host.LockedLink!;
+            consumedHosts.Add(host.ScheduleId);
+            pairedBellies.Add(belly.ScheduleId);
+            lockedPairs.Add(new(host, belly, link));
+
+            var pitEnd = host.End > link.SyncedSalangTime ? host.End : link.SyncedSalangTime.AddMinutes(host.CookMinutes);
+            resolved.Add(new(
+                link.SyncedSalangTime,
+                pitEnd,
+                link.SyncedSalangTime,
+                pitEnd,
+                new(1, 0, 0),
+                host.OrderId,
+                host.OrderReference,
+                host.CustomerName,
+                host.Size,
+                host.MinimumWeightKg));
+
+            var bellyDisplayEnd = link.BellyPullOffTime > link.SyncedSalangTime
+                ? link.BellyPullOffTime
+                : link.SyncedSalangTime.AddMinutes(belly.CookMinutes);
+            var bellyPitEnd = belly.End > link.SyncedSalangTime ? belly.End : bellyDisplayEnd;
+            resolved.Add(new(
+                link.SyncedSalangTime,
+                bellyPitEnd,
+                link.SyncedSalangTime,
+                bellyDisplayEnd,
+                new(0, 1, 0),
+                belly.OrderId,
+                belly.OrderReference,
+                belly.CustomerName,
+                belly.Size,
+                belly.MinimumWeightKg));
+        }
+
+        // 2. Explicit Standalone Bellies Second
+        foreach (var belly in units.Where(u => u.IsBelly && !pairedBellies.Contains(u.ScheduleId) && u.IsExplicitStandalone))
+        {
+            standaloneBellies.Add(belly);
+            resolved.Add(new(
+                belly.Start,
+                belly.End,
+                belly.Start,
+                belly.End,
+                new(0, 0, 1),
+                belly.OrderId,
+                belly.OrderReference,
+                belly.CustomerName,
+                belly.Size,
+                belly.MinimumWeightKg));
+        }
+
+        // 3. Unlinked Non-Standalone Bellies vs Unused <=M Hosts (Strict ±30m Auto-Matching)
+        var unlinkedBellies = units
+            .Where(u => u.IsBelly && !pairedBellies.Contains(u.ScheduleId) && !u.IsExplicitStandalone)
+            .ToList();
+        var unusedEligibleHosts = branch.AllowBellyPiggybackOnSmallMedium
+            ? units.Where(u => !u.IsBelly && u.IsEligibleHost && !consumedHosts.Contains(u.ScheduleId)).ToList()
+            : [];
+
+        if (branch.AllowBellyPiggybackOnSmallMedium && unlinkedBellies.Count > 0 && unusedEligibleHosts.Count > 0)
+        {
+            var hostsByDate = unusedEligibleHosts.ToLookup(h => h.ScheduleDate);
+            foreach (var bellyDateGroup in unlinkedBellies.GroupBy(b => b.ScheduleDate))
+            {
+                var dayBellies = bellyDateGroup.OrderBy(b => b.Start).ThenBy(b => b.OrderItemId).ThenBy(b => b.UnitIndex).ToList();
+                var dayHosts = hostsByDate[bellyDateGroup.Key].OrderBy(h => h.Start).ThenBy(h => h.OrderItemId).ThenBy(h => h.UnitIndex).ToList();
+                if (dayHosts.Count == 0)
+                    continue;
+
+                var matches = KitchenPiggybackMatcher.Match(
+                    dayBellies.Select((b, idx) => new KitchenPiggybackMatcher.Window(b.Tahi, b.Start, b.End, idx)).ToList(),
+                    dayHosts.Select((h, idx) => new KitchenPiggybackMatcher.Window(h.Tahi, h.Start, h.End, idx)).ToList(),
+                    earliestTime);
+
+                foreach (var match in matches)
+                {
+                    var belly = dayBellies[match.BellyIndex];
+                    var host = dayHosts[match.HostIndex];
+                    var sync = KitchenPiggybackMatcher.EvaluateSteelPoleSync(
+                        host.Tahi, host.Start, belly.Start, belly.CookMinutes, earliestTime);
+                    if (!sync.IsValid)
+                        continue;
+
+                    consumedHosts.Add(host.ScheduleId);
+                    pairedBellies.Add(belly.ScheduleId);
+                    autoMatchedPairs.Add(new(host, belly, sync));
+
+                    resolved.Add(new(
+                        sync.SyncedSalangTime,
+                        host.End,
+                        host.Start,
+                        host.End,
+                        new(1, 0, 0),
+                        host.OrderId,
+                        host.OrderReference,
+                        host.CustomerName,
+                        host.Size,
+                        host.MinimumWeightKg));
+
+                    resolved.Add(new(
+                        sync.SyncedSalangTime,
+                        belly.End,
+                        belly.Start,
+                        belly.End,
+                        new(0, 1, 0),
+                        belly.OrderId,
+                        belly.OrderReference,
+                        belly.CustomerName,
+                        belly.Size,
+                        belly.MinimumWeightKg));
+                }
+            }
+        }
+
+        // 4. All remaining Whole heads (including unused <=M and all >=L) + unmatched Bellies
+        foreach (var host in units.Where(u => !u.IsBelly && !consumedHosts.Contains(u.ScheduleId)))
+        {
+            resolved.Add(new(
+                host.Start,
+                host.End,
+                host.Start,
+                host.End,
+                new(1, 0, 0),
+                host.OrderId,
+                host.OrderReference,
+                host.CustomerName,
+                host.Size,
+                host.MinimumWeightKg));
+        }
+
+        foreach (var belly in unlinkedBellies.Where(b => !pairedBellies.Contains(b.ScheduleId)))
+        {
+            standaloneBellies.Add(belly);
+            resolved.Add(new(
+                belly.Start,
+                belly.End,
+                belly.Start,
+                belly.End,
+                new(0, 0, 1),
+                belly.OrderId,
+                belly.OrderReference,
+                belly.CustomerName,
+                belly.Size,
+                belly.MinimumWeightKg));
+        }
+
+        return new(resolved, lockedPairs, autoMatchedPairs, standaloneBellies, consumedHosts, pairedBellies);
     }
 
     private async Task<Dictionary<int, (ItemCategory Category, ProductCookingProfile? Profile)>> LoadProductsAsync(
@@ -242,14 +815,175 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             .ToDictionaryAsync(row => row.category.Id, row => (row.category, (ProductCookingProfile?)row.profile), cancellationToken);
     }
 
-    private async Task<Order?> LoadPreviousOrderAsync(int? orderId, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<AvailableSize>> LoadSizeCatalogAsync(CancellationToken cancellationToken)
+    {
+        var categories = await context.ItemCategories.AsNoTracking()
+            .Where(category => category.IsActive && category.MinimumWeightKg > 0)
+            .OrderBy(category => category.Id).ToListAsync(cancellationToken);
+        return BuildSizeCatalog(categories);
+    }
+
+    private static IReadOnlyList<AvailableSize> BuildSizeCatalog(IReadOnlyList<ItemCategory> categories)
+    {
+        var bellies = categories.Where(category => SchedulingService.IsBellyCategory(category.Name)).ToList();
+        var sizes = new List<AvailableSize>
+        {
+            new(SmallBellySizes, bellies.Where(category => category.MinimumWeightKg is >= 2 and <= 4).ToList()),
+            new(LargeBellySize, bellies.Where(category => category.MinimumWeightKg == 5).ToList())
+        };
+        sizes.AddRange(WholeSizes.Select(size => new AvailableSize(size,
+            categories.Where(category => SizeIs(category.Name, size)).ToList())));
+        return sizes.Where(size => size.Variants.Count > 0).ToList();
+    }
+
+    private static List<SizeFit> EvaluateSizes(DateTime departure, DateOnly scheduleDate, KitchenWorkload workload, KitchenBranch branch,
+        int limit, IReadOnlyList<AvailableSize> catalog)
+    {
+        var floor = EarliestSalang(branch, departure);
+        var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
+        var unusedHostsOnDate = branch.AllowBellyPiggybackOnSmallMedium
+            ? workload.Units.Where(u => !u.IsBelly && u.IsEligibleHost && u.ScheduleDate == scheduleDate
+                && !workload.Pairing.ConsumedHostScheduleIds.Contains(u.ScheduleId)).ToList()
+            : [];
+
+        var fits = new List<SizeFit>();
+        foreach (var size in catalog)
+        {
+            var variantFits = new List<(bool Fits, bool TooEarly, long SpareHosts)>();
+            foreach (var variant in size.Variants)
+            {
+                var probeUnits = BuildUnitsFromQuantity(1, variant, workload.Profiles.GetValueOrDefault(variant.Id),
+                    departure, scheduleDate, -10000);
+                var tooEarly = probeUnits.Any(unit => unit.Start < floor);
+                var canFit = !tooEarly && ProjectTimeline(workload.Units, probeUnits, branch).Projected <= limit;
+                long spareHosts = 0;
+                if (canFit && probeUnits[0].IsBelly && branch.AllowBellyPiggybackOnSmallMedium)
+                {
+                    var probe = probeUnits[0];
+                    spareHosts = unusedHostsOnDate.Count(host =>
+                        KitchenPiggybackMatcher.EvaluateSteelPoleSync(host.Tahi, host.Start, probe.Start, probe.CookMinutes, earliestTime).IsValid);
+                }
+                variantFits.Add((canFit, tooEarly, spareHosts));
+            }
+
+            fits.Add(new(
+                size.Label,
+                variantFits.Any(v => v.TooEarly),
+                variantFits.All(v => v.Fits),
+                variantFits.Min(v => v.SpareHosts)));
+        }
+        return fits;
+    }
+
+    private static SlotAvailability GetSlotAvailability(DateTime day, KitchenBatchPreset batch, KitchenBranch branch,
+        KitchenWorkload workload, IReadOnlyList<AvailableSize> catalog)
+    {
+        var departure = day.Add(batch.AnchorTime);
+        var floor = EarliestSalang(branch, departure);
+        var limit = BatchLimit(branch, batch);
+        var fits = EvaluateSizes(departure, DateOnly.FromDateTime(day.Date), workload, branch, limit, catalog);
+        var available = fits.Where(size => size.Fits).Select(size => size.Label).ToList();
+        var legalWhole = fits.Where(size => SizeRank(size.Label) >= 0 && !size.IsEarly).ToList();
+        var bookingStatus = available.Count == 0 ? "Full"
+            : legalWhole.Count > 0 && legalWhole.All(size => size.Fits) ? "Open" : "Limited";
+        var legalStarts = catalog.SelectMany(size => size.Variants)
+            .Select(category => SalangFor(departure, workload.Profiles.GetValueOrDefault(category.Id)))
+            .Where(start => start >= floor);
+        var (peakTime, peakLoad) = TimedPeakLoad(workload.Timeline, legalStarts.DefaultIfEmpty(departure).Min(),
+            departure, branch);
+        var standardStarts = catalog.Where(size => size.Label is "M" or "L").SelectMany(size => size.Variants)
+            .Select(category => SalangFor(departure, workload.Profiles.GetValueOrDefault(category.Id)))
+            .Where(start => start >= floor).ToList();
+        var freeForStandard = standardStarts.Count == 0 ? 0 : Math.Max(0,
+            limit - PeakLoad(workload.Timeline, standardStarts.Min(), departure, branch).Pits(branch));
+        var piggybackSlots = fits.Select(size => size.UnusedBellyHosts).DefaultIfEmpty(0).Max();
+        return new(bookingStatus, bookingStatus == "Full" ? 0 : freeForStandard, peakLoad.Pits(branch),
+            ShortClock(peakTime), SummarizeFits(fits, available), available, piggybackSlots);
+    }
+
+    private static string SummarizeFits(List<SizeFit> sizes, List<string> available)
+    {
+        if (available.Count == 0)
+            return "Full";
+        if (available.Count == sizes.Count)
+            return "All sizes fit";
+        var whole = WholeSizes.Where(available.Contains).ToList();
+        var bellies = available.Where(size => SizeRank(size) < 0).ToList();
+        if (whole.Count == 0 && sizes.Where(size => size.Fits).All(size => size.UnusedBellyHosts > 0))
+            return "Only piggyback Belly fits";
+
+        var labels = bellies.Count == 2 ? new List<string> { "Belly" } : bellies;
+        if (whole.Count >= 3 && SizeRank(whole[^1]) - SizeRank(whole[0]) == whole.Count - 1)
+            labels.Add($"{whole[0]}–{whole[^1]}");
+        else
+            labels.AddRange(whole);
+        return string.Join(", ", labels);
+    }
+
+    private static List<KitchenHourlyLoad> BuildHourlyLoads(KitchenWorkload workload, DateTime day, KitchenBranch branch)
+    {
+        var entries = workload.Timeline.Where(roast => roast.DisplayStart < roast.DisplayEnd).ToList();
+        var results = new List<KitchenHourlyLoad>();
+        for (var hour = 3; hour <= 20; hour++)
+        {
+            var start = day.AddHours(hour);
+            var end = start.AddHours(1);
+            var active = entries.Where(entry => entry.DisplayStart < end && entry.DisplayEnd > start);
+            var peak = PeakLoad(workload.Timeline, start, end, branch).Pits(branch);
+            var status = (branch.TotalPits - peak) switch
+            {
+                < 0 => "over",
+                0 => "atCap",
+                <= 2 => "busy",
+                _ => "open"
+            };
+            var clearing = entries.Where(entry => entry.DisplayEnd >= start && entry.DisplayEnd < end)
+                .GroupBy(entry => entry.DisplayEnd).OrderBy(group => group.Key)
+                .Select(group => new KitchenPitClearing(
+                    group.Key,
+                    PitsClearedAt(workload.Timeline, group.Key, branch),
+                    HourlyRoasts(group)))
+                .Where(c => c.PitsCleared > 0)
+                .ToList();
+            results.Add(new(hour, ShortClock(start), peak, branch.TotalPits, status, HourlyRoasts(active), clearing));
+        }
+        return results;
+    }
+
+    private static long PitsClearedAt(IReadOnlyList<ResolvedRoast> timeline, DateTime time, KitchenBranch branch)
+    {
+        var before = CombinedLoad(timeline.Where(roast => roast.PitStart < time && roast.PitEnd >= time));
+        var after = CombinedLoad(timeline.Where(roast => roast.PitStart < time && roast.PitEnd > time));
+        return Math.Max(0, before.Pits(branch) - after.Pits(branch));
+    }
+
+    private static List<KitchenHourlyRoast> HourlyRoasts(IEnumerable<ResolvedRoast> entries) => entries
+        .GroupBy(entry => (entry.OrderId, entry.OrderReference, entry.CustomerName,
+            entry.Size, entry.DisplayStart, entry.DisplayEnd))
+        .OrderBy(group => group.Key.DisplayStart).ThenBy(group => group.Key.OrderId).ThenBy(group => group.Key.Size)
+        .Select(group => new KitchenHourlyRoast(group.Key.OrderReference, group.Key.CustomerName, group.Key.Size,
+            group.Sum(entry => entry.Load.Whole + entry.Load.TotalBellies), group.Key.DisplayStart, group.Key.DisplayEnd))
+        .ToList();
+
+    private async Task<(Order? Order, HashSet<int> PoleAutoManualScheduleIds)> LoadPreviousOrderAsync(
+        int? orderId, CancellationToken cancellationToken)
     {
         if (!orderId.HasValue)
-            return null;
+            return (null, []);
 
-        return await WithSchedules(context.Orders.AsNoTracking())
+        var order = await WithSchedules(context.Orders.AsNoTracking())
             .FirstOrDefaultAsync(order => order.Id == orderId && !order.IsDraft && !order.IsCancelled,
                 cancellationToken);
+        if (order is null)
+            return (null, []);
+
+        var poleAutoManualScheduleIds = await context.PiggybackPoleLinks
+            .AsNoTracking()
+            .Where(link => link.HostOrderId == orderId && link.MatchType == "HostEarly" && !link.OriginalHostIsManualOverride && link.HostScheduleId.HasValue)
+            .Select(link => link.HostScheduleId!.Value)
+            .ToHashSetAsync(cancellationToken);
+
+        return (order, poleAutoManualScheduleIds);
     }
 
     private static IQueryable<Order> WithSchedules(IQueryable<Order> orders) =>
@@ -257,12 +991,21 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             .Include(order => order.OrderItems).ThenInclude(item => item.FulfilledItemCategory)
             .Include(order => order.OrderItems).ThenInclude(item => item.OrderItemSchedules).AsSplitQuery();
 
-    private static List<Roast> BuildIncomingRoasts(IReadOnlyList<KitchenCapacityItem> items,
-        Dictionary<int, (ItemCategory Category, ProductCookingProfile? Profile)> products, Order? previous,
-        DateTime target, DateTime departure)
+    private static List<RoastUnit> BuildIncomingUnits(
+        IReadOnlyList<KitchenCapacityItem> items,
+        Dictionary<int, (ItemCategory Category, ProductCookingProfile? Profile)> products,
+        Order? previous,
+        HashSet<int> poleAutoManualScheduleIds,
+        DateTime target,
+        DateTime departure)
     {
-        var roasts = new List<Roast>();
+        var units = new List<RoastUnit>();
         var available = previous?.OrderItems.ToList() ?? [];
+        var scheduleDate = DateOnly.FromDateTime(target.Date);
+        var syntheticId = -100000;
+        var wholeOrderIndex = 0;
+        var bellyOrderIndex = 0;
+
         foreach (var item in items)
         {
             var id = CategoryId(item);
@@ -275,58 +1018,115 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                 item.OrderItemId.HasValue ? item.OrderItemId == candidate.Id : item.ItemCategoryId == candidate.ItemCategoryId);
             if (existing is not null)
                 available.Remove(existing);
-            AddRoasts(roasts, item.Quantity, product.Category, product.Profile, existing?.OrderItemSchedules,
-                departure, target);
+
+            var isBelly = SchedulingService.IsBellyCategory(product.Category.Name);
+            var isEligibleHost = !isBelly && KitchenPiggybackMatcher.IsEligibleHostSize(product.Category.Name);
+            var cookMinutes = product.Profile?.SalangDurationMinutes ?? (isBelly ? (product.Category.MinimumWeightKg >= 5m ? 135 : 120) : 180);
+            var tahiMinutes = product.Profile?.TahiDurationMinutes ?? (isBelly ? 30 : 60);
+            var computed = SalangFor(departure, product.Profile);
+
+            var manualByIndex = (existing?.OrderItemSchedules ?? [])
+                .Where(s => s.IsManualOverride && !poleAutoManualScheduleIds.Contains(s.Id)
+                    && s.SalangStartTime != default && s.UnitIndex >= 1)
+                .ToDictionary(s => s.UnitIndex);
+
+            for (var unitIdx = 1; unitIdx <= item.Quantity; unitIdx++)
+            {
+                var orderUnitIdx = isBelly ? ++bellyOrderIndex : ++wholeOrderIndex;
+                manualByIndex.TryGetValue(unitIdx, out var manualSchedule);
+                DateTime? savedStart = null;
+                if (manualSchedule != null)
+                {
+                    savedStart = manualSchedule.SalangStartTime + (target.Date - manualSchedule.TargetDeliveryTime.Date);
+                }
+                var resolvedStart = ResolveStart(savedStart, departure, computed, cookMinutes);
+                var tahi = resolvedStart.AddMinutes(-tahiMinutes);
+                units.Add(new RoastUnit(
+                    syntheticId--,
+                    0,
+                    string.Empty,
+                    string.Empty,
+                    existing?.Id ?? 0,
+                    unitIdx,
+                    orderUnitIdx,
+                    scheduleDate,
+                    departure.Date,
+                    null,
+                    product.Category.Name,
+                    product.Category.MinimumWeightKg,
+                    cookMinutes,
+                    isBelly,
+                    isEligibleHost,
+                    tahi,
+                    resolvedStart,
+                    computed,
+                    departure,
+                    savedStart));
+            }
         }
-        return roasts;
+        return units;
     }
 
-    private static void AddRoasts(List<Roast> roasts, int quantity, ItemCategory category, ProductCookingProfile? profile,
-        IEnumerable<OrderItemSchedule>? schedules, DateTime departure, DateTime? editTarget = null)
+    private static List<RoastUnit> BuildUnitsFromQuantity(
+        int quantity, ItemCategory category, ProductCookingProfile? profile,
+        DateTime departure, DateOnly scheduleDate, int startingSyntheticId)
     {
+        var isBelly = SchedulingService.IsBellyCategory(category.Name);
+        var isEligibleHost = !isBelly && KitchenPiggybackMatcher.IsEligibleHostSize(category.Name);
+        var cookMinutes = profile?.SalangDurationMinutes ?? (isBelly ? (category.MinimumWeightKg >= 5m ? 135 : 120) : 180);
+        var tahiMinutes = profile?.TahiDurationMinutes ?? (isBelly ? 30 : 60);
         var computed = SalangFor(departure, profile);
-        var manualSchedules = schedules?.Where(schedule => schedule.IsManualOverride);
-        Roast MakeRoast(RoastLoad load, OrderItemSchedule? schedule = null)
+        var list = new List<RoastUnit>(quantity);
+        for (var idx = 1; idx <= quantity; idx++)
         {
-            var start = schedule?.SalangStartTime;
-            if (schedule is not null && editTarget.HasValue)
-                start += editTarget.Value.Date - schedule.TargetDeliveryTime.Date;
-            return new(ResolveStart(start, departure, computed), computed, departure, load, category.Name,
-                category.MinimumWeightKg, start);
+            list.Add(new RoastUnit(
+                startingSyntheticId - idx,
+                0,
+                string.Empty,
+                string.Empty,
+                0,
+                idx,
+                idx,
+                scheduleDate,
+                departure.Date,
+                null,
+                category.Name,
+                category.MinimumWeightKg,
+                cookMinutes,
+                isBelly,
+                isEligibleHost,
+                computed.AddMinutes(-tahiMinutes),
+                computed,
+                computed,
+                departure));
         }
-
-        if (SchedulingService.IsBellyCategory(category.Name))
-        {
-            roasts.Add(MakeRoast(new(0, 0, quantity), manualSchedules?.FirstOrDefault(schedule => schedule.UnitIndex == 1)));
-            return;
-        }
-
-        var eligible = SizeRank(category.Name) is >= 0 and <= 3;
-        var scheduledHeads = manualSchedules?.Where(schedule => schedule.UnitIndex <= quantity).ToList() ?? [];
-        foreach (var head in scheduledHeads)
-            roasts.Add(MakeRoast(new(1, eligible ? 1 : 0, 0), head));
-        if (quantity > scheduledHeads.Count)
-        {
-            var remaining = quantity - scheduledHeads.Count;
-            roasts.Add(MakeRoast(new(remaining, eligible ? remaining : 0, 0)));
-        }
+        return list;
     }
 
     private static DateTime SalangFor(DateTime departure, ProductCookingProfile? profile) =>
         departure.AddMinutes(-PackagingMinutes - (profile?.SalangDurationMinutes ?? 180));
 
-    private static DateTime? EarliestStart(IReadOnlyList<Roast> roasts) =>
-        roasts.Count == 0 ? null : roasts.Min(roast => roast.ComputedStart);
+    private static DateTime? EarliestStart(IReadOnlyList<RoastUnit> units) =>
+        units.Count == 0 ? null : units.Min(unit => unit.Start);
 
     private static DateTime EarliestSalang(KitchenBranch branch, DateTime departure) =>
-        departure.Date.Add(TimeOnly.ParseExact(branch.EarliestSalangTime, "HH:mm", CultureInfo.InvariantCulture).ToTimeSpan());
+        departure.Date.Add(KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime));
 
-    private static DateTime ResolveStart(DateTime? start, DateTime departure, DateTime fallback)
+    public static DateTime ResolveStart(DateTime? start, DateTime departure, DateTime fallback, int cookMinutes = 180)
     {
         if (!start.HasValue)
             return fallback;
-        // Older schedules stored the clock on the event date even when roasting began the night before.
-        return start > departure && start.Value.Date == departure.Date ? start.Value.AddDays(-1) : start.Value;
+
+        var maxDurationMinutes = Math.Min(480, Math.Max(60, cookMinutes) + 120);
+        var candidate = start.Value > departure && start.Value.Date == departure.Date
+            ? start.Value.AddDays(-1)
+            : start.Value;
+        var spanMinutes = (departure - candidate).TotalMinutes;
+
+        if (spanMinutes <= 0 || spanMinutes > maxDurationMinutes)
+            return fallback;
+
+        return candidate;
     }
 
     private static int CategoryId(KitchenCapacityItem item) => item.FulfilledItemCategoryId ?? item.ItemCategoryId;
@@ -336,12 +1136,15 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
     private static int SizeRank(string size) => Array.FindIndex(WholeSizes, candidate => SizeIs(size, candidate));
 
-    private static bool IsHeavyweight(Roast roast) => SizeRank(roast.Size) >= 7;
+    private static bool IsHeavyweight(RoastUnit unit) => !unit.IsBelly && SizeRank(unit.Size) >= 7;
 
     private static DateTime KitchenDate(DateTime target, DateTime departure, FulfillmentType fulfillment) =>
         OrderService.IsPriorDayDeparture(target, departure, fulfillment) ? departure.Date : target.Date;
 
     private static bool IsHalfDay(DateTime date) => date.Month == 12 && date.Day == 25;
+
+    private static bool IsPeakRecommenderDay(DateTime date) =>
+        ModeFor(date) == PeakHoliday || date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
 
     private static string ModeFor(DateTime date) => date.Month == 12 && date.Day is 24 or 31
         ? PeakHoliday : !IsHalfDay(date) && date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? Weekend : Standard;
@@ -357,57 +1160,147 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
     private static int BatchLimit(KitchenBranch branch, KitchenBatchPreset batch) => Math.Min(branch.TotalPits, batch.MaxPits);
 
-    private static RoastLoad CombinedLoad(IEnumerable<Roast> roasts) =>
+    private static RoastLoad CombinedLoad(IEnumerable<ResolvedRoast> roasts) =>
         roasts.Aggregate(new RoastLoad(), (total, roast) => total + roast.Load);
 
-    private static KitchenCapacityLoad MakeLoad(BatchWindow window, IEnumerable<BatchWindow> laterBatches, KitchenBranch branch)
+    private static KitchenCapacityLoad MakeLoad(BatchWindow window, IEnumerable<BatchWindow> laterBatches,
+        KitchenBranch branch, KitchenWorkload workload, Dictionary<int, int> priorities, SlotAvailability availability)
     {
         var batch = window.Preset;
-        var load = CombinedLoad(window.Roasts);
-        var used = load.Pits(branch);
         var limit = BatchLimit(branch, batch);
-        var piggybacked = load.Piggybacked(branch);
-        var direct = Breakdown(window, _ => true);
-        var shared = new List<KitchenCapacityBreakdownItem>();
-        var remainingToShare = piggybacked;
-        foreach (var belly in direct.Where(item => SchedulingService.IsBellyCategory(item.Size)))
-        {
-            if (remainingToShare == 0)
-                break;
-            var quantity = Math.Min(remainingToShare, belly.Quantity);
-            shared.Add(belly with { Quantity = quantity });
-            remainingToShare -= quantity;
-        }
+        var batchOrderIds = window.Orders.Select(o => o.Id).ToHashSet();
 
-        bool SpillsOver(Roast roast) => IsHeavyweight(roast) && Overlaps(roast, window);
+        var wholeCount = window.Units.LongCount(u => !u.IsBelly);
+        var bellyCount = window.Units.LongCount(u => u.IsBelly);
+        var piggybackedBellies = window.Units.LongCount(u => u.IsBelly && workload.Pairing.PairedBellyScheduleIds.Contains(u.ScheduleId));
+        var overflowBellies = bellyCount - piggybackedBellies;
+        var used = wholeCount + (overflowBellies + branch.SafeBelliesPerPit - 1) / branch.SafeBelliesPerPit;
+
+        var direct = Breakdown(window, _ => true);
+
+        var lockedPoleItems = workload.Pairing.LockedPairs
+            .Where(pair => batchOrderIds.Contains(pair.Host.OrderId) || batchOrderIds.Contains(pair.Belly.OrderId))
+            .Select(pair =>
+            {
+                var hostPriority = priorities.GetValueOrDefault(pair.Host.ScheduleId);
+                var bellyPriority = priorities.GetValueOrDefault(pair.Belly.ScheduleId);
+                return new KitchenCapacityBreakdownItem(
+                    pair.Belly.OrderId,
+                    pair.Belly.OrderReference,
+                    pair.Belly.CustomerName,
+                    pair.Belly.Size,
+                    1,
+                    pair.Link.SyncedSalangTime,
+                    pair.Host.End,
+                    batch.BatchCode,
+                    batch.Label,
+                    new SuggestedPiggybackHost(
+                        $"P{hostPriority}",
+                        pair.Host.Size,
+                        pair.Link.SyncedSalangTime,
+                        pair.Host.OrderReference,
+                        pair.Host.CustomerName,
+                        pair.Link.MatchType,
+                        pair.Link.HostShiftMinutes,
+                        pair.Link.SyncedSalangTime,
+                        pair.Link.BellyPullOffTime),
+                    IsLocked: true,
+                    PoleLabel: pair.Link.PoleLabel,
+                    BellyPullOffTime: pair.Link.BellyPullOffTime,
+                    MatchType: pair.Link.MatchType,
+                    HostShiftMinutes: pair.Link.HostShiftMinutes,
+                    BellyShiftMinutes: pair.Link.BellyShiftMinutes,
+                    BellyPriorityLabel: $"P{bellyPriority}");
+            })
+            .ToList();
+
+        var suggestedItems = workload.Pairing.AutoMatchedPairs
+            .Where(pair => batchOrderIds.Contains(pair.Belly.OrderId))
+            .Select(pair =>
+            {
+                var hostPriority = priorities.GetValueOrDefault(pair.Host.ScheduleId);
+                var bellyPriority = priorities.GetValueOrDefault(pair.Belly.ScheduleId);
+                var matchType = pair.Sync.MatchType == PiggybackMatchType.HostExact ? "HostExact" : "HostEarly";
+                return new KitchenCapacityBreakdownItem(
+                    pair.Belly.OrderId,
+                    pair.Belly.OrderReference,
+                    pair.Belly.CustomerName,
+                    pair.Belly.Size,
+                    1,
+                    pair.Belly.Start,
+                    pair.Belly.End,
+                    batch.BatchCode,
+                    batch.Label,
+                    new SuggestedPiggybackHost(
+                        $"P{hostPriority}",
+                        pair.Host.Size,
+                        pair.Host.Start,
+                        pair.Host.OrderReference,
+                        pair.Host.CustomerName,
+                        matchType,
+                        pair.Sync.MatchType == PiggybackMatchType.HostExact ? pair.Sync.BellyShiftMinutes : pair.Sync.HostShiftMinutes,
+                        pair.Sync.SyncedSalangTime,
+                        pair.Sync.BellyPullOffTime),
+                    IsLocked: false,
+                    MatchType: matchType,
+                    HostShiftMinutes: pair.Sync.HostShiftMinutes,
+                    BellyShiftMinutes: pair.Sync.BellyShiftMinutes,
+                    BellyPriorityLabel: $"P{bellyPriority}");
+            })
+            .ToList();
+
+        var standaloneItems = workload.Pairing.StandaloneBellies
+            .Where(belly => batchOrderIds.Contains(belly.OrderId))
+            .Select(belly => new KitchenCapacityBreakdownItem(
+                belly.OrderId,
+                belly.OrderReference,
+                belly.CustomerName,
+                belly.Size,
+                1,
+                belly.Start,
+                belly.End,
+                batch.BatchCode,
+                batch.Label,
+                BellyPriorityLabel: $"P{priorities.GetValueOrDefault(belly.ScheduleId)}",
+                IsExplicitStandalone: belly.IsExplicitStandalone))
+            .ToList();
+
+        bool SpillsOver(RoastUnit unit) => IsHeavyweight(unit) && Overlaps(unit, window);
         var later = laterBatches.ToList();
-        var spilloverRoasts = later.SelectMany(other => other.Roasts).Where(SpillsOver).ToList();
+        var spilloverUnits = later.SelectMany(other => other.Units).Where(SpillsOver).ToList();
         var spillover = later.SelectMany(other => Breakdown(other, SpillsOver)).ToList();
-        var spilloverPits = PeakLoad(spilloverRoasts, window.Start, window.End, branch).Whole;
+        var spilloverPits = spilloverUnits
+            .Select(u => new ResolvedRoast(u.Start, u.End, u.Start, u.End, new(1, 0, 0), u.OrderId, u.OrderReference, u.CustomerName, u.Size, u.MinimumWeightKg))
+            .ToList();
+        var spilloverPeak = PeakLoad(spilloverPits, window.Start, window.End, branch).Whole;
+
         return new(batch.BatchCode, batch.Label, batch.StartTime, batch.EndTime, batch.AnchorTime,
-            used, limit, load.Whole, load.Belly, Math.Max(0, limit - used), Status(used, limit),
-            piggybacked, load.Overflow(branch), spilloverPits, direct, shared, spillover);
+            used, limit, wholeCount, bellyCount, Math.Max(0, limit - used), Status(used, limit),
+            piggybackedBellies, overflowBellies, spilloverPeak, direct, suggestedItems, spillover,
+            availability.Status, availability.PitsFree, availability.PeakPits, availability.PeakHour,
+            availability.FitsSummary, availability.FittingSizes, availability.PiggybackBellySlotsFree,
+            lockedPoleItems, standaloneItems);
     }
 
-    private static List<KitchenCapacityBreakdownItem> Breakdown(BatchWindow window, Func<Roast, bool> include) =>
+    private static List<KitchenCapacityBreakdownItem> Breakdown(BatchWindow window, Func<RoastUnit, bool> include) =>
         window.Orders.OrderBy(order => order.Departure).ThenBy(order => order.Id)
-            .SelectMany(order => order.Roasts.Where(include)
-                .GroupBy(roast => (roast.Size, roast.Start, roast.End))
+            .SelectMany(order => order.Units.Where(include)
+                .GroupBy(unit => (unit.Size, unit.Start, unit.End))
                 .Select(group => new KitchenCapacityBreakdownItem(order.Id, order.Reference, order.CustomerName,
-                    group.Key.Size, group.Sum(roast => roast.Load.Whole + roast.Load.Belly), group.Key.Start,
+                    group.Key.Size, group.Count(), group.Key.Start,
                     group.Key.End, window.Preset.BatchCode, window.Preset.Label)))
             .ToList();
 
-    private static bool Overlaps(Roast roast, BatchWindow window) =>
-        roast.Start < roast.End && roast.Start < window.End && roast.End > window.Start;
+    private static bool Overlaps(RoastUnit unit, BatchWindow window) =>
+        unit.Start < unit.End && unit.Start < window.End && unit.End > window.Start;
 
     private async Task<List<KitchenCrossBatchCollision>> CrossBatchCollisionsAsync(IReadOnlyList<BatchWindow> windows,
-        KitchenBatchPreset incomingBatch, IReadOnlyList<Roast> incoming, DateTime departure, KitchenBranch branch,
+        KitchenBatchPreset incomingBatch, IReadOnlyList<RoastUnit> incoming, DateTime departure, KitchenBranch branch,
         KitchenWorkload workload, CancellationToken cancellationToken)
     {
         var overlaps = windows.TakeWhile(window => window.Preset.Id != incomingBatch.Id)
-            .Select(window => (Window: window, Roasts: incoming.Where(roast => Overlaps(roast, window)).ToList()))
-            .Where(overlap => overlap.Roasts.Count > 0).ToList();
+            .Select(window => (Window: window, Units: incoming.Where(unit => Overlaps(unit, window)).ToList()))
+            .Where(overlap => overlap.Units.Count > 0).ToList();
         if (overlaps.Count == 0)
             return [];
 
@@ -415,16 +1308,16 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             .Where(category => category.IsActive && category.MinimumWeightKg > 0)
             .OrderBy(category => category.MinimumWeightKg).ToListAsync(cancellationToken);
         var results = new List<KitchenCrossBatchCollision>();
-        foreach (var (window, roasts) in overlaps)
+        foreach (var (window, units) in overlaps)
         {
-            var (current, _, projected, _, _) = ProjectTimeline(workload.Timeline, roasts, branch, window.Start, window.End);
-            var overlapMinutes = roasts.Max(roast =>
+            var (current, _, projected, _, _) = ProjectTimeline(workload.Units, units, branch, window.Start, window.End);
+            var overlapMinutes = units.Max(unit =>
             {
-                var start = roast.Start > window.Start ? roast.Start : window.Start;
-                var end = roast.End < window.End ? roast.End : window.End;
+                var start = unit.Start > window.Start ? unit.Start : window.Start;
+                var end = unit.End < window.End ? unit.End : window.End;
                 return (int)Math.Ceiling((end - start).TotalMinutes);
             });
-            var largest = roasts.Max(roast => roast.MinimumWeightKg);
+            var largest = units.Max(unit => unit.MinimumWeightKg);
             var fits = catalog.Where(category => category.MinimumWeightKg < largest &&
                 SalangFor(departure, workload.Profiles.GetValueOrDefault(category.Id)) >= window.End).ToList();
             var groupedBellies = fits.Where(category => SchedulingService.IsBellyCategory(category.Name) &&
@@ -435,9 +1328,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                 fitSizes.RemoveAll(size => groupedBellies.Any(category => category.Name == size));
                 fitSizes.Insert(0, "Belly 2–5kg");
             }
-            results.Add(new(window.Preset.BatchCode, window.Preset.Label, overlapMinutes, roasts.Min(roast => roast.Start),
+            results.Add(new(window.Preset.BatchCode, window.Preset.Label, overlapMinutes, units.Min(unit => unit.Start),
                 current, projected, BatchLimit(branch, window.Preset), fitSizes,
-                roasts.Select(roast => roast.Size).Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
+                units.Select(unit => unit.Size).Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
         }
         return results;
     }
@@ -450,117 +1343,198 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         _ => "Open"
     };
 
-    private static RoastLoad PeakLoad(IReadOnlyList<Roast> roasts, DateTime start, DateTime end, KitchenBranch branch)
+    private static RoastLoad PeakLoad(IReadOnlyList<ResolvedRoast> roasts, DateTime start, DateTime end, KitchenBranch branch) =>
+        TimedPeakLoad(roasts, start, end, branch).Load;
+
+    private static (DateTime Time, RoastLoad Load) TimedPeakLoad(IReadOnlyList<ResolvedRoast> roasts, DateTime start, DateTime end,
+        KitchenBranch branch)
     {
-        var changes = new SortedDictionary<DateTime, (RoastLoad Existing, RoastLoad Incoming)>();
-        AddChanges(changes, roasts, start, end, incoming: false);
+        var changes = new SortedDictionary<DateTime, (RoastLoad Existing, RoastLoad Combined)>();
+        AddChanges(changes, roasts, start, end, combined: false);
+        var peakTime = start;
         var peak = new RoastLoad();
         var current = new RoastLoad();
-        foreach (var change in changes.Values)
+        foreach (var (time, change) in changes)
         {
             current += change.Existing;
             if (current.Pits(branch) > peak.Pits(branch))
+            {
                 peak = current;
+                peakTime = time;
+            }
         }
-        return peak;
+        return (peakTime, peak);
     }
 
     private static (long Current, long Incoming, long Projected, long Squeezed, RoastLoad ProjectedLoad) ProjectTimeline(
-        IReadOnlyList<Roast> existing, IReadOnlyList<Roast> incoming, KitchenBranch branch,
+        IReadOnlyList<RoastUnit> existingUnits, IReadOnlyList<RoastUnit> incomingUnits, KitchenBranch branch,
         DateTime? windowStart = null, DateTime? windowEnd = null)
     {
-        if (incoming.Count == 0)
+        if (incomingUnits.Count == 0)
             return (0, 0, 0, 0, default);
 
-        var start = windowStart ?? incoming.Min(roast => roast.Start);
-        var end = windowEnd ?? incoming.Max(roast => roast.End);
-        var changes = new SortedDictionary<DateTime, (RoastLoad Existing, RoastLoad Incoming)>();
-        AddChanges(changes, existing, start, end, incoming: false);
-        AddChanges(changes, incoming, start, end, incoming: true);
-        var currentLoad = new RoastLoad();
-        var incomingLoad = new RoastLoad();
+        var start = windowStart ?? incomingUnits.Min(unit => unit.Start);
+        var end = windowEnd ?? incomingUnits.Max(unit => unit.End);
+
+        var existingResolved = ResolvePairings(existingUnits, branch).Timeline;
+        var incomingResolved = ResolvePairings(incomingUnits, branch).Timeline;
+        var combinedUnits = existingUnits.Concat(incomingUnits).ToList();
+        var combinedResolved = ResolvePairings(combinedUnits, branch).Timeline;
+
+        var changes = new SortedDictionary<DateTime, (RoastLoad Existing, RoastLoad Combined)>();
+        AddChanges(changes, existingResolved, start, end, combined: false);
+        AddChanges(changes, combinedResolved, start, end, combined: true);
+
+        var existingLoad = new RoastLoad();
+        var combinedLoad = new RoastLoad();
         var projectedLoad = new RoastLoad();
-        long current = 0, added = 0, projected = 0, squeezed = 0;
+        long current = 0, projected = 0, squeezed = 0;
 
         foreach (var change in changes.Values)
         {
-            currentLoad += change.Existing;
-            incomingLoad += change.Incoming;
-            if (incomingLoad == default)
-                continue;
-            var combined = currentLoad + incomingLoad;
-            current = Math.Max(current, currentLoad.Pits(branch));
-            added = Math.Max(added, incomingLoad.Pits(branch));
-            var pits = combined.Pits(branch);
-            if (pits > projected || (pits == projected && combined.Belly > projectedLoad.Belly))
+            existingLoad += change.Existing;
+            combinedLoad += change.Combined;
+            current = Math.Max(current, existingLoad.Pits(branch));
+            var pits = combinedLoad.Pits(branch);
+            if (pits > projected || (pits == projected && combinedLoad.TotalBellies > projectedLoad.TotalBellies))
             {
                 projected = pits;
-                projectedLoad = combined;
+                projectedLoad = combinedLoad;
             }
-            squeezed = Math.Max(squeezed, combined.Pits(branch, squeeze: true));
+            squeezed = Math.Max(squeezed, combinedLoad.Pits(branch, squeeze: true));
         }
 
+        var added = PeakLoad(incomingResolved, start, end, branch).Pits(branch);
         return (current, added, projected, squeezed, projectedLoad);
     }
 
-    private static void AddChanges(SortedDictionary<DateTime, (RoastLoad Existing, RoastLoad Incoming)> changes,
-        IReadOnlyList<Roast> roasts, DateTime start, DateTime end, bool incoming)
+    private static void AddChanges(SortedDictionary<DateTime, (RoastLoad Existing, RoastLoad Combined)> changes,
+        IReadOnlyList<ResolvedRoast> roasts, DateTime start, DateTime end, bool combined)
     {
         foreach (var roast in roasts)
         {
-            var clippedStart = roast.Start > start ? roast.Start : start;
-            var clippedEnd = roast.End < end ? roast.End : end;
+            var clippedStart = roast.PitStart > start ? roast.PitStart : start;
+            var clippedEnd = roast.PitEnd < end ? roast.PitEnd : end;
             if (clippedStart >= clippedEnd)
                 continue;
             var opening = changes.GetValueOrDefault(clippedStart);
             var closing = changes.GetValueOrDefault(clippedEnd);
-            changes[clippedStart] = incoming
-                ? (opening.Existing, opening.Incoming + roast.Load)
-                : (opening.Existing + roast.Load, opening.Incoming);
-            changes[clippedEnd] = incoming
-                ? (closing.Existing, closing.Incoming - roast.Load)
-                : (closing.Existing - roast.Load, closing.Incoming);
+            changes[clippedStart] = combined
+                ? (opening.Existing, opening.Combined + roast.Load)
+                : (opening.Existing + roast.Load, opening.Combined);
+            changes[clippedEnd] = combined
+                ? (closing.Existing, closing.Combined - roast.Load)
+                : (closing.Existing - roast.Load, closing.Combined);
         }
     }
 
+    private static KitchenSlotRecommendation RecommendSlot(KitchenBatchPreset batch, DateTime day, DateTime target,
+        DateTime departure, IReadOnlyList<RoastUnit> incoming, KitchenWorkload workload, KitchenBranch branch)
+    {
+        var anchor = day.Add(batch.AnchorTime);
+        var targetOffset = target - departure;
+        var moved = MoveCart(incoming, departure, target, anchor);
+        var projected = ProjectTimeline(workload.Units, moved, branch).Projected;
+        var floor = EarliestSalang(branch, anchor);
+        var peak = BatchLimit(branch, batch);
+        var status = EarliestStart(moved) < floor ? "EarlySalang" : (peak - projected) switch
+        {
+            < 0 => "Full",
+            <= 2 => "Limited",
+            _ => "Open"
+        };
+        var reason = status switch
+        {
+            "EarlySalang" => $"Salang starts before {ClockLabel(floor)}.",
+            "Full" => $"This cart needs {projected}/{peak} pits at peak.",
+            "Limited" when projected == peak => "This cart uses the last available pit.",
+            "Limited" => $"{peak - projected} pits remain at peak.",
+            _ => "The cart fits throughout its roasting window."
+        };
+        return new(batch.BatchCode, batch.Label, anchor, anchor + targetOffset, status, projected, peak, reason);
+    }
+
+    private static KitchenConflictFreeDeparture? FindEarliestConflictFree(DateTime day, DateTime target,
+        DateTime departure, FulfillmentType fulfillment, IReadOnlyList<RoastUnit> incoming, KitchenWorkload workload,
+        IReadOnlyList<KitchenBatchPreset> batches, KitchenBranch branch)
+    {
+        var end = day.AddHours(IsHalfDay(day) ? 12 : 20);
+        var floor = EarliestSalang(branch, day);
+        var firstOpen = floor + (departure - incoming.Min(unit => unit.ComputedStart));
+        var releases = workload.Timeline.Select(roast => roast.PitEnd)
+            .Where(endTime => endTime >= day && endTime <= end).Distinct().Order().ToList();
+        var candidates = ShiftedReleases(workload, incoming, departure)
+            .Concat(batches.SelectMany(batch => new[] { day.Add(batch.AnchorTime), day.Add(batch.StartTime) }))
+            .Append(firstOpen).ToHashSet();
+        for (var candidate = CeilingMinute(departure); candidate <= end; candidate = candidate.AddMinutes(15))
+            candidates.Add(candidate);
+
+        foreach (var candidate in candidates.Where(time => time >= departure && time <= end).Order())
+        {
+            var newTarget = candidate + (target - departure);
+            if (KitchenDate(newTarget, candidate, fulfillment) != day)
+                continue;
+            var moved = MoveCart(incoming, departure, target, candidate);
+            var salang = EarliestStart(moved)!.Value;
+            if (salang < floor)
+                continue;
+            var batch = FindBatch(batches, null, candidate, allowClosest: true);
+            var max = batch is null ? branch.TotalPits : BatchLimit(branch, batch);
+            var projected = ProjectTimeline(workload.Units, moved, branch).Projected;
+            if (projected > max)
+                continue;
+            var starts = moved.Select(unit => unit.Start).ToHashSet();
+            var clearsAt = releases.FirstOrDefault(time => starts.Contains(CeilingMinute(time)) &&
+                PitsClearedAt(workload.Timeline, time, branch) > 0);
+            var note = clearsAt == default ? "Fits throughout the roasting window."
+                : $"Reuses pit capacity clearing at {ClockLabel(clearsAt)}.";
+            return new(candidate, newTarget, salang, projected, max, note);
+        }
+        return null;
+    }
+
+    private static List<RoastUnit> MoveCart(IReadOnlyList<RoastUnit> incoming, DateTime departure, DateTime target,
+        DateTime candidateDeparture)
+    {
+        var offset = candidateDeparture - departure;
+        var newTarget = target + offset;
+        var dateShift = newTarget.Date - target.Date;
+        var newScheduleDate = DateOnly.FromDateTime(newTarget.Date);
+        return incoming.Select(unit => unit.Shift(offset, dateShift, candidateDeparture, newScheduleDate)).ToList();
+    }
+
+    private static IEnumerable<DateTime> ShiftedReleases(KitchenWorkload workload, IReadOnlyList<RoastUnit> incoming,
+        DateTime departure)
+    {
+        var offsets = incoming.Select(unit => departure - unit.ComputedStart).Distinct().ToList();
+        return workload.Timeline.Select(roast => CeilingMinute(roast.PitEnd)).Distinct()
+            .SelectMany(end => offsets.Select(offset => end + offset));
+    }
+
+    private static DateTime CeilingMinute(DateTime value)
+    {
+        var remainder = value.Ticks % TimeSpan.TicksPerMinute;
+        return remainder == 0 ? value : value.AddTicks(TimeSpan.TicksPerMinute - remainder);
+    }
+
     private async Task<SuggestedKitchenSlot?> FindSuggestionAsync(KitchenBranch branch, DateTime day,
-        KitchenBatchPreset? atBatch, DateTime target, DateTime departure, FulfillmentType fulfillment,
-        IReadOnlyList<Roast> incoming, int? excludeOrderId, CancellationToken cancellationToken)
+        DateTime target, DateTime departure, FulfillmentType fulfillment,
+        IReadOnlyList<RoastUnit> incoming, int? excludeOrderId, CancellationToken cancellationToken)
     {
         var through = day.AddDays(SuggestionDays);
         var workload = await LoadWorkloadAsync(branch, day, through, excludeOrderId, cancellationToken);
-        var total = CombinedLoad(incoming);
-        if (total.Pits(branch) > branch.TotalPits)
+        if (ProjectTimeline([], incoming, branch).Projected > branch.TotalPits)
             return null;
 
-        // The earliest feasible shift can begin when an existing roast frees a pit.
-        var startOffsets = incoming.Select(roast => departure - roast.Start).Distinct().ToList();
-        var releases = workload.Timeline.Select(roast => roast.End).Distinct()
-            .SelectMany(end => startOffsets.Select(offset => end + offset)).Distinct().Order().ToList();
+        var releases = ShiftedReleases(workload, incoming, departure).Distinct().ToList();
         var targetOffset = target - departure;
-        var minDepartureLead = departure - EarliestStart(incoming)!.Value;
+        var minDepartureLead = departure - incoming.Min(unit => unit.ComputedStart);
 
         for (var candidateDay = day; candidateDay <= through; candidateDay = candidateDay.AddDays(1))
         {
             var batches = workload.Batches(candidateDay);
-            var windows = workload.BatchWindows(candidateDay, batches);
-            var firstOpenDeparture = EarliestSalang(branch, candidateDay) + minDepartureLead;
-            if (ModeFor(candidateDay) != Standard && windows.Count > 0)
-            {
-                foreach (var window in windows)
-                {
-                    var batch = window.Preset;
-                    var anchor = candidateDay.Add(batch.AnchorTime);
-                    if (anchor <= departure || (candidateDay == day && batch.Id == atBatch?.Id))
-                        continue;
-                    if (anchor < firstOpenDeparture)
-                        continue;
-                    if ((CombinedLoad(window.Roasts) + total).Pits(branch) <= BatchLimit(branch, batch))
-                        return Suggest(anchor, targetOffset, batch.BatchCode, batch.Label);
-                }
-                continue;
-            }
-
+            var floor = EarliestSalang(branch, candidateDay);
+            var firstOpenDeparture = floor + minDepartureLead;
             var candidateStart = candidateDay == day ? departure.AddMinutes(1) : candidateDay;
             var candidateEnd = candidateDay.AddHours(IsHalfDay(candidateDay) ? 12 : 24);
             var candidates = releases.Concat(batches.Select(batch => candidateDay.Add(batch.AnchorTime)))
@@ -568,15 +1542,15 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                 .Where(time => time >= candidateStart && time < candidateEnd).Order();
             foreach (var anchor in candidates)
             {
-                if (anchor < firstOpenDeparture || KitchenDate(anchor + targetOffset, anchor, fulfillment) != candidateDay)
+                if (KitchenDate(anchor + targetOffset, anchor, fulfillment) != candidateDay)
                     continue;
-                var dateShift = (anchor + targetOffset).Date - target.Date;
-                var shifted = incoming.Select(roast => roast.Shift(anchor - departure, dateShift, anchor)).ToList();
+                var shifted = MoveCart(incoming, departure, target, anchor);
+                if (EarliestStart(shifted) < floor)
+                    continue;
                 var batch = FindBatch(batches, null, anchor, allowClosest: true);
-                var existing = batch is null ? workload.Timeline : windows.First(window => window.Preset.Id == batch.Id).Roasts;
                 var limit = batch is null ? branch.TotalPits : BatchLimit(branch, batch);
-                if (ProjectTimeline(existing, shifted, branch).Projected <= limit)
-                    return Suggest(anchor, targetOffset, batch?.BatchCode, anchor.ToString("h:mm tt", CultureInfo.InvariantCulture));
+                if (ProjectTimeline(workload.Units, shifted, branch).Projected <= limit)
+                    return Suggest(anchor, targetOffset, batch?.BatchCode, ClockLabel(anchor));
             }
         }
         return null;
@@ -584,6 +1558,10 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
     private static SuggestedKitchenSlot Suggest(DateTime departure, TimeSpan targetOffset, string? batchCode, string label) =>
         new(DateOnly.FromDateTime(departure + targetOffset), departure + targetOffset, departure, batchCode, label);
+
+    private static string ShortClock(DateTime time) => time.ToString("h tt", CultureInfo.InvariantCulture);
+
+    private static string ClockLabel(DateTime time) => time.ToString("h:mm tt", CultureInfo.InvariantCulture);
 
     private static DateTime ValidateDate(DateOnly date) =>
         date.Year is >= 2000 and <= 9998 ? date.ToDateTime(TimeOnly.MinValue)
@@ -593,7 +1571,6 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     {
         if (TimeOnly.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
             return date.Add(time.ToTimeSpan());
-        // Offsetless ISO inputs and plain clocks represent Manila time. Honor explicit offsets on absolute inputs.
         if (value.Length >= 16 && DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal, out var dateTime))
         {

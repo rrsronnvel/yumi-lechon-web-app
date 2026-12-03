@@ -9,6 +9,7 @@ import {
   ItemCategory,
 } from "@/hooks/useCms";
 import { useCustomerLookup } from "@/hooks/useCustomers";
+import { AssistedByAdminField } from "./AssistedByAdminField";
 import { useKitchenCapacityBooking } from "@/hooks/useKitchenCapacityBooking";
 import {
   evaluateDuplicateOrders,
@@ -88,6 +89,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { getCapacityDepartureTime } from "@/utils/kitchenCapacity";
+import { isWalkInOrder } from "@/utils/walkIn";
 import {
   ShoppingCart,
   ReceiptText,
@@ -154,7 +156,6 @@ export default function OrderForm({
   const [selectedPromo, setSelectedPromo] = useState<PromoPackage | null>(null);
   const [bellyAutoSwapNotice, setBellyAutoSwapNotice] = useState(false);
   const [showSecondaryPhone, setShowSecondaryPhone] = useState(false);
-  const [showAssistedByAdmin, setShowAssistedByAdmin] = useState(false);
   const [isNonLechonMode, setIsNonLechonMode] = useState(false);
   const [mathMismatch, setMathMismatch] = useState<{
     chatBalance: number;
@@ -314,7 +315,6 @@ export default function OrderForm({
     setSelectedPromo(null);
     setBellyAutoSwapNotice(false);
     setShowSecondaryPhone(false);
-    setShowAssistedByAdmin(false);
     setIsNonLechonMode(false);
     previousWholePigCount.current = 0;
     pendingParsedFreebies.current = null;
@@ -1080,7 +1080,6 @@ export default function OrderForm({
       shouldValidate: true,
       shouldDirty: true,
     });
-    setShowAssistedByAdmin(Boolean(draft.assistedByAdmin?.trim()));
 
     if (draft.targetDeliveryTime) {
       const d = new Date(draft.targetDeliveryTime);
@@ -1834,46 +1833,16 @@ export default function OrderForm({
             )}
           />}
 
-          {!showAssistedByAdmin ? (
-            <button
-              type="button"
-              onClick={() => setShowAssistedByAdmin(true)}
-              className="w-fit rounded-md border border-dashed border-stone-300 bg-stone-50 px-3 py-2 text-xs font-semibold text-stone-700 transition-colors hover:border-amber-400 hover:bg-amber-50"
-            >
-              👤 + Assisted by Admin
-            </button>
-          ) : (
-            <FormField
-              control={form.control}
-              name="assistedByAdmin"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel className="flex items-center justify-between text-xs font-semibold text-stone-700">
-                    <span>Assisted by Admin</span>
-                    <button
-                      type="button"
-                      className="text-[10px] font-bold text-stone-500 hover:text-rose-700"
-                      onClick={() => {
-                        field.onChange("");
-                        setShowAssistedByAdmin(false);
-                      }}
-                    >
-                      Hide
-                    </button>
-                  </FormLabel>
-                  <FormControl>
-                    <Input
-                      {...field}
-                      maxLength={64}
-                      placeholder="Admin name for sales / commission tracking"
-                      className="h-10 text-xs border-stone-300"
-                    />
-                  </FormControl>
-                  <FormMessage className="text-[11px]" />
-                </FormItem>
-              )}
-            />
-          )}
+          <FormField
+            control={form.control}
+            name="assistedByAdmin"
+            render={({ field }) => (
+              <FormItem>
+                <AssistedByAdminField value={field.value} onChange={field.onChange} />
+                <FormMessage className="text-[11px]" />
+              </FormItem>
+            )}
+          />
 
           {/* 3. Segmented Delivery Method Toggle */}
           <FormField
@@ -2634,6 +2603,11 @@ export default function OrderForm({
                     })
                   }
                 />
+                {effectiveDownpayment > 0 && watchedDownpaymentMethod === "Cash" && !isWalkInOrder({ source: watchedSource }) && (
+                  <p className="mt-1 text-xs font-medium text-amber-900">
+                    🏪 Cash DP will be tracked as Received at Store Counter
+                  </p>
+                )}
               </div>
 
               <FormField

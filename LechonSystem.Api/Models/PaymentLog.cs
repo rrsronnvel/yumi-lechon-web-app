@@ -62,7 +62,8 @@ namespace LechonSystem.Api.Models
 
             var value = paymentMethod.Trim();
             if (value.Equals("Cash", StringComparison.OrdinalIgnoreCase) ||
-                value.Equals("Physical Cash", StringComparison.OrdinalIgnoreCase))
+                value.Equals("Physical Cash", StringComparison.OrdinalIgnoreCase) ||
+                value.Equals("CounterCash", StringComparison.OrdinalIgnoreCase))
                 return "Cash";
             if (value.Contains("GCash", StringComparison.OrdinalIgnoreCase) ||
                 value.Equals("ManualGCash", StringComparison.OrdinalIgnoreCase))

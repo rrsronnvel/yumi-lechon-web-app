@@ -51,13 +51,33 @@ const evaluate = (date, targetTime, lines, options = {}) => request('/kitchen-ca
 const weekday = await request('/kitchen-capacity/day?date=2026-12-03&branch=CARMONA', { token: staff });
 assert.equal(weekday.mode, 'Standard');
 assert.equal(weekday.batches.length, 4);
-assert.match(weekday.batches[1].label, /10:00 AM.*12:00 PM/);
+assert.equal(weekday.batches[1].label, '10 AM');
 const sharingSlot = weekday.batches[1];
 assert.equal(sharingSlot.usedPits, 2);
 assert.equal(sharingSlot.piggybackedBellies, 2);
 assert.equal(sharingSlot.overflowBellies, 0);
 const piggybackFixture = sharingSlot.directOrders.find((item) => item.orderReference === '120326-920');
 assert.ok(piggybackFixture);
+const pairs = sharingSlot.piggybackedItems.filter((item) => item.orderReference === '120326-920');
+const weekdaySheets = await request('/schedules/daily-sheets?date=2026-12-03', { token: staff });
+const fixtureRows = weekdaySheets.items.filter((item) => item.orderReference === '120326-920');
+const belly = fixtureRows.find((item) => item.isBelly);
+assert.ok(belly);
+assert.equal(pairs.length, 2);
+assert.equal(new Set(pairs.map((pair) => pair.suggestedPiggybackHost.priorityLabel)).size, 2);
+assert.deepEqual(pairs.map((pair) => pair.suggestedPiggybackHost), belly.suggestedPiggybackHosts);
+assert.deepEqual(belly.suggestedPiggybackHost, belly.suggestedPiggybackHosts[0]);
+for (const pair of pairs) {
+  assert.equal(pair.quantity, 1);
+  assert.equal(pair.salangTime, belly.salangStartTime);
+  assert.equal(pair.riderDepartureTime, belly.riderDepartureTime);
+  assert.equal(pair.suggestedPiggybackHost.hostSize, 'M');
+  assert.equal(pair.suggestedPiggybackHost.hostOrderReference, '120326-920');
+  assert.equal(clock(pair.suggestedPiggybackHost.hostSalangTime), '07:30');
+  const host = fixtureRows.find((row) => !row.isBelly && `P${row.priority}` === pair.suggestedPiggybackHost.priorityLabel);
+  assert.ok(host, 'Advisory host priority matches the whole head in the daily sheet');
+  assert.equal(host.salangStartTime, pair.suggestedPiggybackHost.hostSalangTime);
+}
 const piggyback = await evaluate('2026-12-03', '11:00', [['M', 2], ['Belly 5kg', 2]], {
   excludeOrderId: piggybackFixture.orderId,
 });

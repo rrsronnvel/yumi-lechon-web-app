@@ -136,7 +136,7 @@ export const useNotifications = ({
           await notifications.scheduleNotificationAsync({
             content: {
               title: '⚠️ Deposit Follow-Up',
-              body: 'Check the 4-day Downpayment Radar in Floor Action.',
+              body: 'Check the next 7 days of follow-ups and pending deposits in Floor Action.',
               data: { operationalReminder: DEPOSIT_REMINDER_KEY },
             },
             trigger: {

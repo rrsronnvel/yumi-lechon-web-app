@@ -209,6 +209,24 @@ namespace LechonSystem.Api.Controllers
             }
         }
 
+        [HttpPatch("{id:int}/assisted-admin")]
+        public async Task<IActionResult> UpdateAssistedAdmin(int id, [FromBody] UpdateAssistedAdminRequest request)
+        {
+            try
+            {
+                var assistedByAdmin = await _orderService.UpdateAssistedAdminAsync(id, request.AssistedByAdmin);
+                return Ok(new { assistedByAdmin });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
+            }
+        }
+
         [HttpGet("{id}")]
         public async Task<IActionResult> GetOrderById(int id)
         {

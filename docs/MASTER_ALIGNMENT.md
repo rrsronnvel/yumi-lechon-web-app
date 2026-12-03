@@ -135,7 +135,7 @@ The system uses a Unified Order Ingestion Form powered by an intelligent state m
 - Action: Admin enters a ₱0 Downpayment but flips the "Trusted Customer" toggle ON.
 - Result: The backend ignores the zero-dollar balance and instantly locks the inventory as Committed based on trust. VIPs receive heavy visual emphasis (👑 Badges) across the Master Directory, Kitchen Kanban, Daily Manifest, and Reconciliation screens.
 
-- The "Rush Order" Exception: Orders placed for next-day or same-day delivery completely bypass the dashboard's 4-day and 2-day reminder queues, as staff will collect payment and verify details simultaneously during the live Messenger intake chat.
+- Same-day and next-day orders that need follow-up receive an urgent countdown in the dashboard radar.
 
 #### 2.5 POS Terminal Ergonomics & Layout Architecture
 
@@ -215,7 +215,7 @@ The POS and Logistics engines enforce strict boundary rules across three distinc
   2. `[ 🟡 In Staff Drawer ({count}) ]`: Physical cash held by counter staff awaiting owner Hop 2 reconciliation (`SettlementCustodyStatus == 'InStaffDrawer'`).
   3. `[ 📅 Future Receivables ({count}) ]`: Advance COD bookings (`TargetDeliveryTime > PhilippineTime.Today && BalanceDue > 0`) allowing owner audit of upcoming commitments.
   4. `[ 📋 All Unpaid ({count}) ]`: Master accounts receivable view across all active unpaid orders.
-- **Production quarantine & Kitchen Sheet Time TBD Guard:** Any draft or Time-TBD order produces zero `OrderItemSchedule` rows and zero active freezer reservations. On Kitchen roasting sheets (`KitchenViewTab.tsx` and `RiderViewTab.tsx`), dated Time-TBD orders suppress backward time math and display `[ ⏳ TIME TBD ]` badges, grouping under a dedicated visual divider: `⚠️ AWAITING CUSTOMER SERVING TIME — DO NOT ROAST UNTIL CONFIRMED` so pit masters never mistakenly roast on midnight placeholders.
+- **Production quarantine & Time TBD:** Drafts and Time-TBD orders produce zero `OrderItemSchedule` rows and zero active freezer reservations. Dated orders needing follow-up appear in the Dispatch Planner's **Incomplete Drafts & Needs Attention** panel with their missing information and a direct edit action.
 - **Finalization:** Turning Draft off validates the target time, item list, and delivery address where required; then it creates carcass reservations/schedules, records the audit transition, and exposes `[ 🔒 Finalize & Lock Order ]`.
 
 ##### Non-Lechon / Extras-Only POS Mode
@@ -321,7 +321,7 @@ To eliminate interface fragmentation and workflow duplication, the Web Logistics
     - In `Edit & Plan Mode`, clicking `TAHI`, `SALANG`, `DEPARTURE / PICKUP`, `REMARKS`, or `RIDER` opens `InlineScheduleEditorModal.tsx`.
   - **Tab 2: Rider View & Rider Anti-Complacency Column Rule (`RiderViewTab.tsx`):** Sorted chronologically by departure time. Hides cooking data and shows exact cash splits.
     - **Rider Anti-Complacency Guard:** The time column is labeled `DEPARTURE / PICKUP` and renders **ONLY** `riderDepartureTime ?? targetDeliveryTime` in bold primary monospace text. The customer's venue arrival time (`targetDeliveryTime`) and any secondary arrival subtext are **strictly hidden/removed** from the Rider View so freelance riders cannot self-calculate buffer slack or delay their departure from the store.
-  - **The Dispatch Planner Carcass Bouncer:** Both `KitchenViewTab.tsx` and `RiderViewTab.tsx` strictly enforce `MinimumWeightKg > 0`. Only Whole Lechon and Lechon Belly appear as schedule rows; extras-only orders are excluded, while add-ons attached to a roast remain summarized in `ADD-ONS` (Column 11 on Kitchen View, Column 10 on Rider View).
+  - **Roasts and extras:** Kitchen View shows each whole head and each dedicated belly line. Both views show each scheduled extras-only order once, including its complete add-ons list. Kitchen footer totals include whole heads and belly units, and the unique order count includes extras-only orders. Rider View keeps one collection per order.
 
 #### 5.3 Freelance Rider Directory & Customer Communication Bridge
 
@@ -904,16 +904,18 @@ Preserving the ergonomic 3-tab mobile shell (`[📋 Orders] | [➕ New POS] | [�
 * **`[📋 Orders Directory]`:** Master order directory with debounced search, 6 filter pills (`Upcoming`, `Today Only`, `Tomorrow`, `Balance Due`, `Recent Edits`, `Past 30d`, `Cancelled`, `All Time`), and 4-way balance custody sub-pills (`All Unpaid`, `Road Cash`, `In Drawer`, `Advance`).
 * **`[⚡ Floor Action ({floorActionCount})]`:** Floor action command center aggregating urgent cashier and kitchen tasks into two high-priority operational sections with pull-to-refresh.
 
-### 15.2. Section A: Action Required — Downpayment Radar
-Surfaces all active, non-cancelled orders scheduled within a 4-day trigger window where `Downpayment == 0` and `IsTrustedCustomer == false`:
+### 15.2. Section A: Action Required — Follow-Ups & Pending DPs
+
+The Dashboard and Floor Action share a radar covering Philippine today through day 7, inclusive. The API includes active, dated orders that need a downpayment, a confirmed time, a completed draft, or a Delivery/Lalamove address. The No DP reason requires a positive total and balance, no positive deposit, and a non-VIP customer.
 * **Countdown Urgency Tags:**
   - `[🚨 Due Tomorrow / Today]` (High-contrast red) when `daysUntil <= 1`.
   - `[⚠️ Due in {daysUntil} days]` (Warm amber) when `daysUntil > 1`.
 * **Telemetry Display:** Displays customer name, Facebook/Messenger profile (`💬 {facebookName}`), target delivery datetime, pig and add-on items summary, and total balance due.
 * **1-Tap Floor Action Buttons:**
-  1. `[ 💬 Copy Reminder ]`: Copies the privacy-shielded Taglish downpayment reminder template (`generateDownpaymentReminder`) directly to clipboard.
+  1. `[ 💬 Copy Reminder ]`: Copies a reminder for that order's outstanding details or deposit.
   2. `[ 📞 Call ]`: Launches native phone dialer for customer outreach.
-  3. `[ 💵 Record Deposit ]`: Direct trigger opening `OrderDossierModal` / payment logger so cashiers can immediately record downpayment funds and commit physical freezer inventory (`ReservationStatus = Committed`).
+  3. `[ 💵 Log Payment / Edit ]` opens the dossier's payment and edit actions. `[ ✏️ Edit / Complete ]` opens the editor for follow-ups without a deposit request.
+  4. `[ Cancel ]` opens the cancellation confirmation.
 
 ### 15.3. Section B: Tonight's Defrost & Kitchen Prep Roster
 Renders all pig carcasses scheduled for tomorrow's roasting batches sorted strictly by **Earliest `TahiStartTime` (Preparation Priority)**:
@@ -957,7 +959,7 @@ Renders all pig carcasses scheduled for tomorrow's roasting batches sorted stric
 
 ### 16.5 Scheduled Mobile Operational Notifications
 * `expo-notifications` configures Android channel `default` at high importance after authenticated permission is granted.
-* Daily local reminders run at **9:00 AM** for the 4-day deposit radar and **4:00 PM** for the nightly defrost pull-list.
+* Daily local reminders run at **9:00 AM** for the 7-day follow-up radar and **4:00 PM** for the nightly defrost pull-list.
 * Owner devices receive an immediate alert when the pending Owner queue increases; authenticated devices receive one when a new Rush Defrost item appears. Floor Action displays alert status and a `[ 🔔 Test Alert ]` action.
 
 ---
@@ -1306,7 +1308,7 @@ Section 2 provides a chronological kitchen checklist merging customer orders and
 
 ## 26. December 1, 2026 Kitchen Capacity and Dispatch V2
 
-* The Dispatch Planner shows the same branch header and peak concurrent load bar daily. December 24 and 31 show five batches at 7 AM, 10 AM, 2 PM, 5 PM, and 8 PM. Other dates show four departure slots from 7–9 AM, 10 AM–noon, 1–3 PM, and 4–6 PM. December 25 retains the half-day cooking notice. Open a slot to see direct orders, shared bellies, and heavyweight roasts spilling over from later slots.
+* The Dispatch Planner shows a branch header, an hourly fire-load strip from 3 AM to 8 PM, and booking cards. The default departure anchors are 7 AM, 10 AM, 2 PM, and 5 PM, with an 8 PM anchor added on December 24 and 31. December 25 retains the half-day cooking notice. Open an hour to see active roasts and exact clearing times, or open a slot to see direct orders, shared bellies, and heavyweight spillover.
 * Jumbo and S. Jumbo use burnt-orange and deep crimson badges in the Kitchen and Rider Sheets and their 4K PNG exports. The Kitchen Sheet stacks head pills inside the Size cell. The board counts heavyweight heads by size, and both Master Order Directories provide a Jumbo / S. Jumbo filter.
 * Each whole lechon uses one pit. With belly sharing enabled, each XXS, XS, S, or M can share its pit with one belly of any size. Calculate safe and squeeze capacity on the remaining bellies using the branch's limits. L and larger use a dedicated pit.
 * Salang begins at rider departure minus the CMS cooking time and 30 minutes for packaging. Pit occupancy ends at departure. The default Salang floor is 3:00 AM every day, using the departure after delivery travel is accounted for. The Owner can change the floor and belly sharing under Kitchen Pits & Batches in Settings. Staff receive a booking conflict for early Salang. Owners can explicitly approve it and the approval enters the order audit log.
@@ -1319,4 +1321,31 @@ Section 2 provides a chronological kitchen checklist merging customer orders and
 * In the Perla Pasaraba example, the customer paid ₱14,000 and the ₱790 rider fee left ₱13,210 expected. Cristel received ₱12,420, which is the amount added to Physical Cash in Drawer and handed over in Hop 2. The customer balance is ₱0 and the rider owes ₱790 until collection.
 * Manifest and Mobile Drawer list each open shortage with the remitting rider, customer, order reference, and amount. Owners and Cashiers record the recovery with a payment channel and optional note. Collection closes the shortage and appends an order audit entry. Custody reversal clears variance and collection fields and retains the audit trail.
 * The web directory starts with 30 matching orders and supports Show 30 More and Show All. Changing the search, status tab, or Jumbo / S. Jumbo filter starts a fresh page. Mobile Orders starts with 20 in a windowed list. Mobile Drawer starts with 25 per stream. Both mobile search fields wait 200 ms after typing. Bottom tabs keep visited screens mounted. Orders reuses data fetched in the last 30 seconds, and Drawer uses a 25-second freshness window.
+
+## 28. December 2, 2026 Dispatch, Sales Attribution, and Cash Downpayments
+
+* XXS, XS, S, and M whole lechons keep their saved Salang and departure times. With belly sharing enabled, each eligible head can host one belly within the same slot. Matching favors coverage of the belly's saved window and allows up to 30 minutes outside the host window at either edge with overlap. Kitchen View and its 4K export display the teal advisory with the host's priority, size, and Salang. The slot breakdown lists each pair.
+* Web and Mobile POS and Edit Order show assisting-admin chips under Event Type. Owner and Cashier can tag an order directly in its details. Settings CMS lets the Owner add, rename, and deactivate sales admins. Changes to order attribution are audited.
+* Report 3 and CSV use canonical roster names for known aliases. Blank attribution appears as `Unassigned / Direct`. Historical attributions stay reportable when a roster entry is deactivated.
+* All active Cash downpayments count toward counter custody, including Facebook bookings. `Cash DP (Store Counter)` filters by custody and `Walk-In Bookings` filters by booking source. Cash DP cards keep the original source beside `🏪 Cash @ Store`. POS and Log Payment show the custody note for non-walk-in Cash payments.
+* The December 2 development mirror uses `C:\temp\yumi_live_dec02.bak` and the strictly local connection in `LechonSystem.Api/appsettings.Development.json`. Keep `SeedQaFixtures` false for live-mirror work. The snapshot contains 527 orders and 763 payment logs.
+
+## 29. December 3, 2026 Order Editing, Follow-Ups, and Smart Capacity
+
+* Opening Web or Mobile Edit Order hydrates the saved discount, delivery fee, departure, promo, freebies, assisting admin, and draft flags. Explicit promo or whole-quantity changes can recalculate the default cash discount. Distance edits or a switch to Pickup/Lalamove can recalculate the delivery charge. Schedule edits and quick adjustments update departure when requested. An unchanged edit preserves the saved snapshot and creates no order-update audit entry.
+* The dated dispatch attention panel is expanded by default when there are orders to review. The panel stays outside the 4K PNG capture and print/PDF layouts. Completing an order refreshes the dispatch and capacity queries.
+* The board evaluates each size over its full roast window at every anchor. A pit becomes available at the previous roast's departure time. Weekends and December 24/31 also show cart-aware POS recommendations, sizes that fit a blocked time, and the earliest feasible departure with delivery travel time preserved. Other weekdays show the ordinary booking check and 3 AM floor.
+* On the November 8 mirror, 7 AM reaches 15/14 and 10 AM reaches 6/14. The 10 AM booking anchor is full because earlier cooking hours are congested. 2 PM is limited by S. Jumbo, whose Salang would overlap a 14-pit load at 8:30 AM. 5 PM is open.
+
+## 30. December 3, 2026 Interactive Steel-Pole Belly Piggyback Pairing
+
+* **Locked Steel-Pole Physics:** A single `tuhugan` steel pole holds one eligible `XXS`, `XS`, `S`, or `M` Whole Lechon Host at the gear end and at most one Lechon Belly (`2kg`–`5kg`) at the tip. Both items `Tahi` and `Salang` identically (`SyncedSalang = min(HostBaseSalang, BellyBaseSalang)`, preserving exact `Tahi`→`Salang` offset) and never start late (`|BellyBaseSalang - HostBaseSalang| <= 30m`, with `< 03:00 AM` Earliest Salang Guard unless Host already holds early approval).
+  * `HostExact` (`0 <= diff <= 30m`): Host stays at `0m` shift; Belly starts `0–30m` early.
+  * `HostEarly` (`-30m <= diff < 0`): Belly stays at `0m` shift; Host is pulled `1–30m` early and displays the `MOD` badge.
+  * `BellyPullOffTime = SyncedSalang + BellyCookMinutes` (`120m` for `2–4kg`, `135m` for `5kg`).
+* **Multi-Belly Kitchen Splitting & 1-Row Rider View:** Multi-quantity Bellies (e.g., `2x Belly 3kg`) split into individual `Belly 1/2`, `Belly 2/2` roast rows in Kitchen View so each unit can pair onto an independent pole (`POLE A`, `POLE B`, ...) or remain standalone, while Rider View (Cash Splits) remains strictly one consolidated financial row per order.
+* **Two-Way Pole Controls & Resilience:** Kitchen View renders 1-click Smart Pole Picker popovers (`💡 Pair Pole`, `Host Exact` first then `Host -X m`, plus `⬜ Keep Standalone Belly Pole`), adjacent Host+Belly chronological sorting with dynamic per-branch `P1..PN` priority renumbering, and two-way `POLE A..` badges (clean badges kept in 4K PNG export, interactive picker controls hidden). Order cancellations or edits shifting Salang past `±30m` or upgrading Host above `M` automatically unlink stale poles and restore original timestamps cleanly.
+* **Strict 14-Pit Capacity Priority:** `KitchenCapacityService` evaluates Locked Poles first (`1` shared pit across `[SyncedSalang, HostDeparture)`, reflected live in the Hourly Fire-Load Strip and `lockedPoleItems`), Explicit Standalone Bellies second (`standaloneBellies`, never auto-piggybacked), and Unlinked Bellies third only within strict `±30m` of an unused `≤M` Host (`piggybackedItems`).
+* **Cross-Day Isolation & Stale-Interval Guard:** `KitchenCapacityService` scopes day projections (`GetDayAsync`, `EvaluateAsync`) strictly to orders whose effective `KitchenDate` falls within `[from, through]` (preventing next-day early-AM orders such as `04:00 AM` Store Pickup `#113026-001` from bleeding onto the prior day's hourly fire-load strip). `ResolveStart` rejects negative or implausibly long (`> min(480m, cookMinutes + 120m)`) stale `SalangStartTime` spans and falls back to deterministic `Departure - 30m - cookMinutes`, while `SynchronizeItemSchedulesAsync` and `AnchorClockToTargetDate` prevent manual-override clock drift across AM/PM edits. Kitchen View renders locked pairs inside a continuous framed 2-row colored block with a vertical `┌─` / `└─▶` arrow connector in `Priority` and stacked non-overflowing `POLE` pills (`🔗 POLE A` / `SAME POLE ↓` and `↳ POLE A` / `PULL {Time}`).
+
 

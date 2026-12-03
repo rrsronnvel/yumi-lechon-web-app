@@ -2,6 +2,57 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/services/apiClient';
 import type { SplitMotoAssignment } from '@/utils/splitMoto';
+import type { SuggestedPiggybackHost } from './useKitchenCapacity';
+
+export interface PiggybackPoleLink {
+  id: number;
+  scheduleDate: string;
+  branchId: number;
+  poleLabel: string;
+  matchType: 'HostExact' | 'HostEarly' | string;
+  hostOrderId: number;
+  hostHeadIndex: number;
+  hostScheduleId?: number | null;
+  hostOrderReference: string;
+  hostCustomerName: string;
+  hostSize: string;
+  hostPriority?: number | null;
+  bellyOrderId: number;
+  bellyUnitIndex: number;
+  bellyScheduleId?: number | null;
+  bellyOrderReference: string;
+  bellyCustomerName: string;
+  bellySize: string;
+  bellyPriority?: number | null;
+  syncedTahiTime: string;
+  syncedSalangTime: string;
+  hostShiftMinutes: number;
+  bellyShiftMinutes: number;
+  bellyPullOffTime: string;
+  originalHostTahiTime?: string | null;
+  originalHostSalangTime?: string | null;
+  originalBellyTahiTime?: string | null;
+  originalBellySalangTime?: string | null;
+}
+
+export interface PiggybackCandidate {
+  hostOrderId: number;
+  hostHeadIndex: number;
+  hostScheduleId: number;
+  hostOrderReference: string;
+  hostCustomerName: string;
+  hostSize: string;
+  hostPriority: number;
+  hostBaseTahiTime: string;
+  hostBaseSalangTime: string;
+  matchType: 'HostExact' | 'HostEarly' | string;
+  diffMinutes: number;
+  hostShiftMinutes: number;
+  bellyShiftMinutes: number;
+  syncedTahiTime: string;
+  syncedSalangTime: string;
+  bellyPullOffTime: string;
+}
 
 export interface RoastingScheduleItem extends SplitMotoAssignment {
   id: number;
@@ -28,6 +79,7 @@ export interface RoastingScheduleItem extends SplitMotoAssignment {
   tahiStartTime: string;
   salangStartTime: string;
   packagingStartTime: string;
+  priority?: number | null;
   location?: string;
   landmark?: string | null;
   remarks?: string;
@@ -44,11 +96,19 @@ export interface RoastingScheduleItem extends SplitMotoAssignment {
   grandTotal?: number;
   totalToCollect?: number;
   isTrustedCustomer?: boolean;
+  needsDownpayment?: boolean;
   fulfillment?: number;
   quantity?: number;
   unitIndex?: number;
   unitTotal?: number;
+  orderUnitIndex?: number;
   isBelly?: boolean;
+  isNonLechon?: boolean;
+  suggestedPiggybackHost?: SuggestedPiggybackHost | null;
+  suggestedPiggybackHosts?: SuggestedPiggybackHost[] | null;
+  piggybackLink?: PiggybackPoleLink | null;
+  isStandaloneBelly?: boolean;
+  piggybackCandidates?: PiggybackCandidate[] | null;
   kitchenBranch?: string;
   riderName?: string;
   assignedRiderName?: string | null;
@@ -78,6 +138,27 @@ export interface DailySheetsResponse {
   targetDate: string;
   formattedDate: string;
   items: RoastingScheduleItem[];
+  needsAttentionDrafts: DailySheetAttentionDraft[];
+}
+
+export interface DailySheetAttentionDraft {
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  facebookName: string | null;
+  contactNumber: string;
+  itemsSummary: string;
+  items: { name: string; quantity: number }[];
+  hasJumboOrSJumbo: boolean;
+  heavyweightSizeLabel: string | null;
+  deliveryAddress: string | null;
+  estimatedTotal: number;
+  downpayment: number;
+  isTentativeDraft: boolean;
+  isTimeTbd: boolean;
+  isMissingLocation: boolean;
+  needsDownpayment: boolean;
+  missingReasons: string[];
 }
 
 export function useDailySheets(targetDate?: string) {
@@ -142,3 +223,59 @@ export const useOverrideScheduleMutation = () => {
     },
   });
 };
+
+const invalidateDispatchAndCapacity = (queryClient: ReturnType<typeof useQueryClient>) =>
+  Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["schedules"] }),
+    queryClient.invalidateQueries({ queryKey: ["schedules", "daily-sheets"] }),
+    queryClient.invalidateQueries({ queryKey: ["roster"] }),
+    queryClient.invalidateQueries({ queryKey: ["daily-sheets"] }),
+    queryClient.invalidateQueries({ queryKey: ["kitchen-capacity"] }),
+    queryClient.invalidateQueries({ queryKey: ["order"] }),
+    queryClient.invalidateQueries({ queryKey: ["orders"] }),
+  ]);
+
+export interface CreatePiggybackLinkPayload {
+  scheduleDate: string;
+  hostOrderId: number;
+  hostHeadIndex: number;
+  bellyOrderId: number;
+  bellyUnitIndex: number;
+  hostScheduleId?: number;
+  bellyScheduleId?: number;
+}
+
+export function useCreatePiggybackLinkMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: CreatePiggybackLinkPayload) =>
+      (await apiClient.post<PiggybackPoleLink>("/schedules/piggyback-links", payload)).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export function useDeletePiggybackLinkMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (linkId: number) =>
+      (await apiClient.delete(`/schedules/piggyback-links/${linkId}`)).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export interface SetStandaloneBellyPayload {
+  scheduleDate: string;
+  bellyOrderId: number;
+  bellyUnitIndex: number;
+  isStandalone: boolean;
+  bellyScheduleId?: number;
+}
+
+export function useSetStandaloneBellyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: SetStandaloneBellyPayload) =>
+      (await apiClient.post("/schedules/piggyback-standalone", payload)).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}

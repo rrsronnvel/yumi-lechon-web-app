@@ -16,6 +16,13 @@ public class ReportsController : ControllerBase
         _reportService = reportService;
     }
 
+    [HttpGet("admin-performance")]
+    public async Task<IActionResult> GetAdminPerformance(
+        [FromQuery] DateTime? startDate,
+        [FromQuery] DateTime? endDate,
+        [FromQuery] string? preset = "This Month") =>
+        Ok(await _reportService.GetAdminPerformanceAsync(startDate, endDate, preset));
+
     [HttpGet("analytics")]
     public async Task<IActionResult> GetAnalytics(
         [FromQuery] DateTime? startDate,

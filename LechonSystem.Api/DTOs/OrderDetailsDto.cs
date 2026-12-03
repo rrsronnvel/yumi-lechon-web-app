@@ -3,6 +3,12 @@ using System.Collections.Generic;
 
 namespace LechonSystem.Api.DTOs;
 
+public record OrderEditSnapshotDto(
+    bool IsTentativeDraft,
+    string? FreebiesSummary,
+    string? FreebiesConfigJson,
+    string? PromoPackageLabel);
+
 public class OrderDetailsDto
 {
     public int Id { get; set; }
@@ -27,12 +33,14 @@ public class OrderDetailsDto
     public string? FreebiesConfigJson { get; set; }
     public string? PromoPackageCode { get; set; }
     public string? PromoPackageLabel { get; set; }
+    public OrderEditSnapshotDto? EditSnapshot { get; set; }
     public decimal Discount { get; set; }
     public decimal GrandTotal { get; set; }
     public decimal BalanceDue { get; set; }
     public decimal RiderFeeSettledAtDoor { get; set; }
 
     public bool IsTrustedCustomer { get; set; }
+    public bool NeedsDownpayment => !IsCancelled && Services.OrderAttention.NeedsDownpayment(GrandTotal, BalanceDue, Downpayment, IsTrustedCustomer);
     public DateTime? TargetDeliveryTime { get; set; }
     public DateTime? RiderDepartureTime { get; set; }
     public string KitchenBranch { get; set; } = "CARMONA";

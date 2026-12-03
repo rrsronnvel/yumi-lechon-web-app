@@ -7,6 +7,7 @@ import {
   getHeavyweightSize,
   getKitchenBatchSlot,
   getKitchenTiming,
+  getRecommendedCapacitySlot,
   getRoastingDate,
   isCapacityBlocked,
   type CapacityEvaluation,
@@ -77,6 +78,17 @@ describe('Mobile kitchen capacity V2', () => {
     });
   });
 
+  it('keeps the exact pit turnover and the suggested delivery together when applying the advisor', () => {
+    const exact = getRecommendedCapacitySlot({
+      departureTime: '2026-11-08T12:30:00',
+      suggestedDeliveryTime: '2026-11-08T13:35:00',
+    }, 'Earliest Conflict-Free Departure');
+    assert.deepEqual(exact, {
+      date: '2026-11-08', batchCode: null, label: 'Earliest Conflict-Free Departure',
+      riderDepartureTime: '2026-11-08T12:30:00', targetTime: '2026-11-08T13:35:00',
+    });
+  });
+
   it('loads the prior roasting day for an overnight long-haul departure', () => {
     const date = '2027-01-01';
     const delivery = getKitchenTiming(date, '00:30', '22:00', 1);
@@ -92,5 +104,29 @@ describe('Mobile kitchen capacity V2', () => {
     assert.equal(getHeavyweightSize('Super Jumbo'), 'S. Jumbo');
     assert.equal(getHeavyweightSize('Jumbo add-on'), null);
     assert.equal(getHeavyweightSize('M'), null);
+  });
+
+  it('tracks piggybacked vs standalone overflow bellies cleanly under the strict +-30m capacity model', () => {
+    const polePairedBelly: CapacityEvaluation = {
+      ...open,
+      currentPits: 4,
+      incomingPits: 0,
+      projectedPits: 4,
+      remainingAfter: 10,
+      piggybackedBellies: 1,
+      overflowBellies: 0,
+    };
+    const standaloneBelly: CapacityEvaluation = {
+      ...open,
+      currentPits: 4,
+      incomingPits: 1,
+      projectedPits: 5,
+      remainingAfter: 9,
+      piggybackedBellies: 0,
+      overflowBellies: 1,
+    };
+    assert.equal(isCapacityBlocked(polePairedBelly, false, false), false);
+    assert.match(getCapacityMessage(polePairedBelly, false), /4\/14 pits used \(10 left\)/);
+    assert.match(getCapacityMessage(standaloneBelly, false), /5\/14 pits used \(9 left\)/);
   });
 });

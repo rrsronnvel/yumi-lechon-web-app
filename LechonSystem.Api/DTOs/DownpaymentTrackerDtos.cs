@@ -14,6 +14,7 @@ public class DownpaymentTrackerItemDto
 
     public string DownpaymentMethod { get; set; } = "None";
     public string PaymentMethod { get => DownpaymentMethod; set => DownpaymentMethod = value; }
+    public bool ReceivedAtStore => DownpaymentMethod == "Cash";
 
     public DateTime? TargetDeliveryTime { get; set; }
     public DateTime? EventDate { get => TargetDeliveryTime; set => TargetDeliveryTime = value; }

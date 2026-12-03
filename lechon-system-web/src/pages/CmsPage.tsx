@@ -45,6 +45,7 @@ import { ResetPasswordModal } from "@/components/cms/ResetPasswordModal";
 import { EditUserModal } from "@/components/cms/EditUserModal";
 import PromoPackagesCms from "@/components/cms/PromoPackagesCms";
 import KitchenCapacityCms from "@/components/cms/KitchenCapacityCms";
+import SalesAdminsCms from "@/components/cms/SalesAdminsCms";
 import {
   useUsersQuery,
   useToggleUserStatusMutation,
@@ -76,7 +77,7 @@ type FilterStatus = "all" | "active" | "hidden";
 
 export default function CmsPage() {
   const { isOwner, user: currentUser } = useAuth();
-  const [activeMainTab, setActiveMainTab] = useState<"catalog" | "promos" | "kitchen" | "riders" | "staff">("catalog");
+  const [activeMainTab, setActiveMainTab] = useState<"catalog" | "promos" | "kitchen" | "riders" | "staff" | "sales-admins">("catalog");
   const { data: users = [], isLoading: isLoadingUsers } = useUsersQuery();
   const toggleUserStatusMutation = useToggleUserStatusMutation();
   const [isCreateUserModalOpen, setIsCreateUserModalOpen] = useState(false);
@@ -370,6 +371,18 @@ export default function CmsPage() {
             <span className="ml-1 rounded-full border border-amber-400/30 bg-amber-500/20 px-2 py-0.5 font-mono text-xs text-amber-600">
               {riders.length}
             </span>
+          </button>
+        )}
+
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setActiveMainTab("sales-admins")}
+            className={`flex items-center gap-2 rounded-lg px-4 py-2.5 text-sm font-semibold transition-all ${activeMainTab === "sales-admins"
+              ? "bg-[#181312] text-amber-400 shadow-sm"
+              : "text-stone-600 hover:bg-stone-100 hover:text-stone-900"}`}
+          >
+            Sales / Assisting Admins
           </button>
         )}
 
@@ -914,6 +927,7 @@ export default function CmsPage() {
 
       {activeMainTab === "promos" && isOwner && <PromoPackagesCms />}
       {activeMainTab === "kitchen" && isOwner && <KitchenCapacityCms />}
+      {activeMainTab === "sales-admins" && isOwner && <SalesAdminsCms />}
 
       {activeMainTab === "riders" && isOwner && (
         <Card className="overflow-hidden rounded-xl border-stone-200/90 bg-white shadow-sm">

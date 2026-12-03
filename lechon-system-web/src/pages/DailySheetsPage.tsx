@@ -7,6 +7,7 @@ import PrintLayout from "@/components/daily-sheets/PrintLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { KitchenViewTab } from "@/components/daily-sheets/KitchenViewTab";
 import { KitchenCapacityMonitor } from "@/components/daily-sheets/KitchenCapacityMonitor";
+import { DispatchAttentionPanel } from "@/components/daily-sheets/DispatchAttentionPanel";
 import { RiderViewTab } from "@/components/daily-sheets/RiderViewTab";
 import { FreebiesPrepViewTab } from "@/components/daily-sheets/FreebiesPrepViewTab";
 import { StorePalutoModal } from "@/components/daily-sheets/StorePalutoModal";
@@ -73,6 +74,7 @@ export default function DailySheetsPage() {
   const selectedDate = isValidIsoDate(requestedDate) ? requestedDate : philippineToday;
   const tomorrow = addDays(philippineToday, 1);
   const { data: dailySheets } = useDailySheets(selectedDate);
+  const attentionDrafts = dailySheets?.targetDate === selectedDate ? dailySheets.needsAttentionDrafts ?? [] : [];
   const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, activeTab === "kitchen");
   const activeBranches = defaultCapacity.data?.activeBranches ?? [];
   const alternateBranch = activeBranches.find((branch) => branch.code === selectedBranch && !branch.isDefault)?.code;
@@ -339,7 +341,7 @@ export default function DailySheetsPage() {
         </div>
       </div>
 
-      <div className="w-full bg-white">
+      <div className="w-full bg-white print:hidden">
         {mode === "clean" && (
           <div className="mb-4 flex flex-col items-start justify-between gap-2 border-b-2 border-black pb-3 sm:flex-row sm:items-end">
             <div>
@@ -434,15 +436,17 @@ export default function DailySheetsPage() {
         </Tabs>
       </div>
 
+      {attentionDrafts.length > 0 && (
+        <DispatchAttentionPanel key={selectedDate} drafts={attentionDrafts} dateLabel={formattedDate} />
+      )}
+
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed left-[-10000px] top-0 z-[-1] bg-white overflow-visible print:hidden"
-        style={{ width: EXPORT_WIDTH, minWidth: EXPORT_WIDTH, maxWidth: EXPORT_WIDTH, height: "auto", maxHeight: "none", overflow: "visible" }}
+        className="pointer-events-none fixed left-[-10000px] top-0 z-[-1] w-[1920px] overflow-visible bg-white print:static print:w-full"
       >
         <div
           ref={exportSheetRef}
-          className="bg-white p-8 pb-12 text-black no-scrollbar"
-          style={{ width: EXPORT_WIDTH, minWidth: EXPORT_WIDTH, maxWidth: EXPORT_WIDTH, height: "auto", maxHeight: "none", overflow: "visible" }}
+          className="w-full overflow-visible bg-white p-8 pb-12 text-black no-scrollbar print:p-0"
         >
           <div className="mb-4 flex items-end justify-between gap-2 border-b-2 border-black pb-3">
             <div>

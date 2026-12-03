@@ -26,6 +26,8 @@ namespace LechonSystem.Api.Services
         public decimal TotalAmount { get; set; }
         public decimal BalanceDue { get; set; }
         public string ItemsSummary { get; set; } = string.Empty;
+        public int DaysUntil { get; set; }
+        public string[] AttentionFlags { get; set; } = [];
     }
 
     public class DeliveryVerificationDto
@@ -119,24 +121,25 @@ namespace LechonSystem.Api.Services
         public async Task<List<PendingConfirmationDto>> GetPendingConfirmationsAsync()
         {
             var today = PhilippineTime.Today;
-            var fourDaysFromNow = today.AddDays(4);
+            var endExclusive = today.AddDays(8);
 
             var orders = await _context.Orders
                 .AsNoTracking()
                 .Include(o => o.OrderItems)
                     .ThenInclude(oi => oi.ItemCategory)
-                .Where(o => !o.IsDraft
-                         && !o.IsCancelled
-                         && o.Downpayment == 0
-                         && !o.IsTrustedCustomer
-                         && o.TargetDeliveryTime != null
-                         && o.TargetDeliveryTime.Value.Date >= today
-                         && o.TargetDeliveryTime.Value.Date <= fourDaysFromNow)
+                .Where(o => !o.IsCancelled
+                         && o.TargetDeliveryTime >= today
+                         && o.TargetDeliveryTime < endExclusive)
                 .OrderBy(o => o.TargetDeliveryTime)
                 .ToListAsync();
 
-            return orders.Select(o =>
+            var followUps = new List<PendingConfirmationDto>();
+            foreach (var o in orders)
             {
+                var balanceDue = OrderService.CalculateOperationalBalanceDue(o, o.Downpayment);
+                var attentionFlags = OrderAttention.GetFlags(o, balanceDue);
+                if (attentionFlags.Length == 0) continue;
+
                 var itemParts = o.OrderItems.Select(oi =>
                     $"{oi.Quantity}x {oi.ItemCategory?.Name ?? "Lechon"}"
                 ).ToList();
@@ -152,7 +155,8 @@ namespace LechonSystem.Api.Services
 
                 var contact = o.ContactNumber ?? string.Empty;
 
-                return new PendingConfirmationDto
+                var target = o.TargetDeliveryTime!.Value;
+                followUps.Add(new PendingConfirmationDto
                 {
                     Id = o.Id,
                     OrderId = o.Id,
@@ -162,13 +166,16 @@ namespace LechonSystem.Api.Services
                     Source = o.Source,
                     ContactNumber = contact,
                     PhoneNumber = contact,
-                    TargetDeliveryTime = o.TargetDeliveryTime!.Value,
+                    TargetDeliveryTime = target,
                     GrandTotal = o.GrandTotal,
                     TotalAmount = o.GrandTotal,
-                    BalanceDue = o.GrandTotal - o.Downpayment,
-                    ItemsSummary = summary
-                };
-            }).ToList();
+                    BalanceDue = balanceDue,
+                    ItemsSummary = summary,
+                    DaysUntil = (target.Date - today).Days,
+                    AttentionFlags = attentionFlags
+                });
+            }
+            return followUps;
         }
 
         public async Task<List<PendingOwnerConfirmationDto>> GetPendingOwnerConfirmationsAsync()

@@ -17,6 +17,37 @@ export interface CapacitySlot extends CapacityTiming {
   label: string;
 }
 
+export type RecommendationStatus = 'Open' | 'Limited' | 'Full' | 'EarlySalang';
+
+interface SlotRecommendation {
+  slotCode: string;
+  label: string;
+  departureTime: string;
+  suggestedDeliveryTime: string;
+  status: RecommendationStatus;
+  projectedPeakPits: number;
+  maxPits: number;
+  reason: string;
+}
+
+interface ConflictFreeDeparture {
+  departureTime: string;
+  suggestedDeliveryTime: string;
+  salangTime: string;
+  projectedPeakPits: number;
+  maxPits: number;
+  note: string;
+}
+
+export function getRecommendedCapacitySlot(
+  recommendation: Pick<SlotRecommendation, 'departureTime' | 'suggestedDeliveryTime'>,
+  label: string,
+  batchCode: string | null = null,
+): CapacitySlot {
+  const targetTime = recommendation.suggestedDeliveryTime;
+  return { date: targetTime.slice(0, 10), targetTime, riderDepartureTime: recommendation.departureTime, label, batchCode };
+}
+
 interface CrossBatchCollision {
   collidingBatchCode: string;
   collidingBatchLabel: string;
@@ -49,6 +80,10 @@ export interface CapacityEvaluation {
   earliestAllowedSalangTime?: string | null;
   suggestedEarliestDeliveryOrDepartureTime?: string | null;
   crossBatchCollisions?: CrossBatchCollision[];
+  isPeakRecommenderDay?: boolean;
+  slotRecommendations?: SlotRecommendation[];
+  smallerSizesThatFitRequestedTime?: string[];
+  earliestConflictFreeDeparture?: ConflictFreeDeparture | null;
 }
 
 export const isKitchenDate = (value: string): boolean => {

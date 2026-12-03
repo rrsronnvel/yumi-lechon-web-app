@@ -25,10 +25,11 @@ import {
   generateDefrostRosterMessage,
 } from '../../utils/messengerTemplates';
 import { sanitizeFreebiesSummary } from '../../utils/freebiesHelper';
+import { attentionLabels } from '../../utils/orderAttention';
 import WalkInBadge from './WalkInBadge';
 
 interface FloorActionViewProps {
-  onSelectOrderForDeposit: (orderId: number) => void;
+  onSelectOrder: (orderId: number, action: 'details' | 'edit' | 'cancel') => void;
   onRefresh?: () => Promise<unknown> | void;
   isRefreshing?: boolean;
   alertsActive: boolean;
@@ -81,7 +82,7 @@ const computeDaysUntil = (targetDateStr: string | Date): number => {
 };
 
 export default function FloorActionView({
-  onSelectOrderForDeposit,
+  onSelectOrder,
   onRefresh,
   isRefreshing = false,
   alertsActive,
@@ -165,15 +166,23 @@ export default function FloorActionView({
   };
 
   const handleCopyReminder = async (item: PendingConfirmationItemDto) => {
-    const message = generateDownpaymentReminder({
+    const flags = item.attentionFlags;
+    const tasks = [];
+    if (flags.includes('Time TBD')) tasks.push('confirm your preferred time');
+    if (flags.includes('No Location')) tasks.push('share your delivery address');
+    if (flags.includes('Incomplete Draft')) tasks.push('confirm the remaining order details');
+    if (flags.includes('No DP')) tasks.push('send your downpayment to confirm the reservation');
+    const date = new Date(item.targetDeliveryTime);
+    const schedule = flags.includes('Time TBD') ? date.toLocaleDateString() : formatSchedule(date);
+    const message = flags.length === 1 && flags[0] === 'No DP' ? generateDownpaymentReminder({
       customerName: item.customerName,
       targetDeliveryTime: item.targetDeliveryTime,
       itemsSummary: item.itemsSummary,
       grandTotal: item.grandTotal ?? item.totalAmount ?? 0,
       balanceDue: item.balanceDue ?? item.grandTotal ?? 0,
-    });
+    }) : `Hi ${item.customerName}! We're following up on order #${item.orderReference || item.id} for ${schedule} (${item.itemsSummary || 'your reservation'}). Could you please ${tasks.join(', and ')}? Thank you!`;
     await Clipboard.setStringAsync(message);
-    Alert.alert('Copied!', 'Copied payment reminder for Messenger!');
+    Alert.alert('Copied!', 'Copied your follow-up reminder for Messenger.');
   };
 
   const handleCopyDefrostList = async () => {
@@ -322,7 +331,7 @@ export default function FloorActionView({
         <View style={styles.sectionHeader}>
           <View style={styles.sectionTitleRow}>
             <Text style={styles.sectionTitle}>
-              Action Required: Pending Downpayments
+              Action Required: Follow-Ups &amp; Pending DPs (Next 7 Days)
             </Text>
             <View
               style={[
@@ -353,13 +362,16 @@ export default function FloorActionView({
           <View style={styles.emptyCard}>
             <Text style={styles.emptyCardEmoji}>🎉</Text>
             <Text style={styles.emptyCardText}>
-              All upcoming reservations within 4 days have verified deposits or VIP status.
+              No reservations need follow-up in the next 7 days.
             </Text>
           </View>
         ) : (
           confirmations.map((item) => {
-            const daysUntil = computeDaysUntil(item.targetDeliveryTime);
+            const daysUntil = item.daysUntil ?? computeDaysUntil(item.targetDeliveryTime);
             const isUrgent = daysUntil <= 1;
+            const flags = item.attentionFlags;
+            const requiresDownpayment = flags.includes('No DP');
+            const contactNumber = item.contactNumber?.trim() || item.phoneNumber?.trim();
 
             return (
               <View key={item.orderId || item.id} style={styles.confirmationCard}>
@@ -378,17 +390,27 @@ export default function FloorActionView({
                       ]}
                     >
                       {isUrgent
-                        ? '🚨 Due Tomorrow / Today'
+                        ? `🚨 Due ${daysUntil === 0 ? 'Today' : 'Tomorrow'}`
                         : `⚠️ Due in ${daysUntil} days`}
                     </Text>
                   </View>
 
                   <Text style={styles.balanceDueText}>
-                    ₱{(item.balanceDue ?? item.grandTotal ?? 0).toLocaleString()} Total
+                    ₱{(item.totalAmount ?? item.grandTotal ?? 0).toLocaleString()} Total
                   </Text>
+                </View>
+                <View style={styles.attentionFlags}>
+                  {flags.map((flag) => (
+                    <View key={flag} style={[styles.dueTag, styles.dueTagAmber]}>
+                      <Text style={[styles.dueTagText, styles.dueTagTextAmber]} numberOfLines={1}>
+                        {attentionLabels[flag]}
+                      </Text>
+                    </View>
+                  ))}
                 </View>
 
                 {/* Customer Info */}
+                <Text style={styles.orderReferenceText}>#{item.orderReference || item.orderId || item.id}</Text>
                 <View style={styles.customerRow}>
                   <Text style={styles.customerNameText}>{item.customerName}</Text>
                   <WalkInBadge {...item} />
@@ -401,41 +423,66 @@ export default function FloorActionView({
 
                 {/* Schedule & Items Summary */}
                 <View style={styles.metaRow}>
-                  <Text style={styles.metaLabel}>📅 Target Time:</Text>
+                  <Text style={styles.metaLabel} numberOfLines={1}>📅 Target Time:</Text>
                   <Text style={styles.metaValue}>
-                    {formatSchedule(item.targetDeliveryTime)}
+                    {flags.includes('Time TBD') ? new Date(item.targetDeliveryTime).toLocaleDateString() : formatSchedule(item.targetDeliveryTime)}
                   </Text>
                 </View>
 
                 <View style={styles.metaRow}>
-                  <Text style={styles.metaLabel}>🐷 Reserved:</Text>
-                  <Text style={styles.metaValue} numberOfLines={2}>
+                  <Text style={styles.metaLabel} numberOfLines={1}>🐷 Reserved:</Text>
+                  <Text style={styles.metaValue}>
                     {item.itemsSummary || 'Lechon Reservation'}
                   </Text>
                 </View>
 
-                {/* 3 Action Buttons in Footer */}
                 <View style={styles.radarActionFooter}>
                   <Pressable
-                    style={styles.actionBtnOutline}
-                    onPress={() => handleCopyReminder(item)}
-                  >
-                    <Text style={styles.actionBtnOutlineText}>💬 Copy</Text>
-                  </Pressable>
-
-                  <Pressable
-                    style={styles.actionBtnOutline}
-                    onPress={() => handleCallCustomer(item.contactNumber || item.phoneNumber || '')}
-                  >
-                    <Text style={styles.actionBtnOutlineText}>📞 Call</Text>
-                  </Pressable>
-
-                  <Pressable
+                    accessibilityRole="button"
                     style={styles.actionBtnPrimary}
-                    onPress={() => onSelectOrderForDeposit(item.orderId || item.id)}
+                    onPress={() => onSelectOrder(item.orderId || item.id, requiresDownpayment ? 'details' : 'edit')}
                   >
-                    <Text style={styles.actionBtnPrimaryText}>💵 Record Deposit</Text>
+                    <Text style={styles.actionBtnPrimaryText} numberOfLines={1} adjustsFontSizeToFit>
+                      {requiresDownpayment ? '💵 Log Payment / Edit' : '✏️ Edit / Complete'}
+                    </Text>
                   </Pressable>
+
+                  <View style={styles.secondaryActionRow}>
+                    {requiresDownpayment && (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Copy reminder"
+                        style={styles.actionBtnOutline}
+                        onPress={() => handleCopyReminder(item)}
+                      >
+                        <Text style={styles.actionBtnOutlineText} numberOfLines={1} adjustsFontSizeToFit>
+                          💬 Reminder
+                        </Text>
+                      </Pressable>
+                    )}
+
+                    {contactNumber && (
+                      <Pressable
+                        accessibilityRole="button"
+                        style={styles.actionBtnOutline}
+                        onPress={() => handleCallCustomer(contactNumber)}
+                      >
+                        <Text style={styles.actionBtnOutlineText} numberOfLines={1} adjustsFontSizeToFit>
+                          📞 Call
+                        </Text>
+                      </Pressable>
+                    )}
+
+                    <Pressable
+                      accessibilityRole="button"
+                      style={[styles.actionBtnOutline, styles.actionBtnCancel]}
+                      onPress={() => onSelectOrder(item.orderId || item.id, 'cancel')}
+                    >
+                      <Text style={[styles.actionBtnOutlineText, styles.actionBtnCancelText]} numberOfLines={1} adjustsFontSizeToFit>
+                        Cancel
+                      </Text>
+                    </Pressable>
+                  </View>
                 </View>
               </View>
             );
@@ -496,7 +543,7 @@ export default function FloorActionView({
                   styles.rosterCard,
                   pressed && styles.rosterCardPressed,
                 ]}
-                onPress={() => onSelectOrderForDeposit(item.orderId || item.id)}
+                        onPress={() => onSelectOrder(item.orderId || item.id, 'details')}
               >
                 {/* Top Row: Weight Category Badge + Rush Badge */}
                 <View style={styles.cardHeaderRow}>
@@ -829,6 +876,12 @@ const styles = StyleSheet.create({
     paddingVertical: 3,
     borderRadius: 6,
   },
+  attentionFlags: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: 8,
+  },
   dueTagUrgent: {
     backgroundColor: '#FEE2E2',
   },
@@ -850,10 +903,18 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#B91C1C',
   },
+  orderReferenceText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#57534E',
+    marginBottom: 2,
+  },
   customerRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 8,
+    columnGap: 8,
+    rowGap: 4,
     marginBottom: 6,
   },
   customerNameText: {
@@ -876,7 +937,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: '#78716C',
-    width: 82,
+    minWidth: 118,
+    flexShrink: 0,
   },
   metaValue: {
     flex: 1,
@@ -885,17 +947,22 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   radarActionFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
     marginTop: 10,
     paddingTop: 10,
     borderTopWidth: 1,
     borderTopColor: '#F5F5F4',
   },
+  secondaryActionRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 8,
+    marginTop: 8,
+  },
   actionBtnOutline: {
     flex: 1,
-    paddingVertical: 7,
+    minHeight: 38,
+    paddingVertical: 6,
+    paddingHorizontal: 6,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#D6D3D1',
@@ -907,10 +974,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
     color: '#44403C',
+    textAlign: 'center',
+  },
+  actionBtnCancel: {
+    borderColor: '#FECACA',
+    backgroundColor: '#FFF5F5',
+  },
+  actionBtnCancelText: {
+    color: '#B91C1C',
   },
   actionBtnPrimary: {
-    flex: 1.5,
-    paddingVertical: 7,
+    alignSelf: 'stretch',
+    minHeight: 42,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
     borderRadius: 8,
     backgroundColor: '#C81E1E',
     alignItems: 'center',
@@ -920,6 +997,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
     color: '#FFFFFF',
+    textAlign: 'center',
   },
   rosterCard: {
     backgroundColor: '#FFFFFF',

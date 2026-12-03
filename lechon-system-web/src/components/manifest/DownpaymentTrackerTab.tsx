@@ -35,11 +35,11 @@ const money = (value: number) =>
   })}`;
 
 const normalizeMethod = (method?: string | null) =>
-  (method || "").toLowerCase().replace(/[\s-_]+/g, "");
+  (method || "").toLowerCase().replace(/[\s_-]+/g, "");
 
 const isCashMethod = (method?: string | null) => {
   const normalized = normalizeMethod(method);
-  return normalized === "cash" || normalized === "countercash";
+  return ["cash", "countercash", "physicalcash"].includes(normalized);
 };
 
 const isDigitalMethod = (method?: string | null) => {
@@ -61,6 +61,9 @@ const getDpAmount = (item: DownpaymentTrackerItem): number =>
 
 const getDpMethod = (item: DownpaymentTrackerItem): string =>
   item.paymentMethod || item.downpaymentMethod || "Cash";
+
+const isStoreCounterCash = (item: DownpaymentTrackerItem): boolean =>
+  item.receivedAtStore ?? isCashMethod(getDpMethod(item));
 
 const getIsRemitted = (item: DownpaymentTrackerItem): boolean =>
   Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
@@ -139,7 +142,7 @@ export function DownpaymentTrackerTab({
 
           if (remitted) {
             totals.verified += amount;
-          } else if (isCashMethod(method)) {
+          } else if (isStoreCounterCash(item)) {
             totals.unremittedCash += amount;
             totals.unremittedCashCount += 1;
             totals.unremittedCount += 1;
@@ -197,7 +200,7 @@ export function DownpaymentTrackerTab({
         // 2. Filter Pill
         switch (filter) {
           case "cash":
-            return isCashMethod(method);
+            return isStoreCounterCash(item);
           case "digital":
             return isDigitalMethod(method);
           case "walkin":
@@ -224,9 +227,9 @@ export function DownpaymentTrackerTab({
       label: `⏳ Unremitted (${summary.unremittedCount})`,
     },
     { value: "all", label: "All DPs" },
-    { value: "cash", label: "💵 Cash DP Only" },
+    { value: "cash", label: "💵 Cash DP (Store Counter)" },
     { value: "digital", label: "📱 Digital DP (GCash/Maya/Bank)" },
-    { value: "walkin", label: "🚶 Walk-In Only" },
+    { value: "walkin", label: "🚶 Walk-In Bookings" },
     { value: "remitted", label: "✅ Remitted to Owner" },
   ];
 
@@ -311,6 +314,7 @@ export function DownpaymentTrackerTab({
                   type="button"
                   key={f.value}
                   onClick={() => setFilter(f.value)}
+                  aria-pressed={active}
                   className={`rounded-full px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
                     active
                       ? "bg-amber-800 text-white shadow-2xs"
@@ -380,7 +384,8 @@ export function DownpaymentTrackerTab({
               ) : (
                 visibleItems.map((item) => {
                   const method = getDpMethod(item);
-                  const cash = isCashMethod(method);
+                  const cash = isStoreCounterCash(item);
+                  const source = item.bookingSource?.trim() || (isWalkIn(item) ? "Walk-in" : "Source not recorded");
                   const rowKey = item.paymentLogId
                     ? `log-${item.paymentLogId}`
                     : `order-${item.orderId}`;
@@ -409,16 +414,11 @@ export function DownpaymentTrackerTab({
                             <span className="font-bold text-stone-900 group-hover:text-amber-800 transition-colors">
                               {item.customerName}
                             </span>
-                            <Badge
-                              variant="outline"
-                              className={`text-[11px] font-semibold px-2 py-0.2 rounded-full ${
-                                cash
-                                  ? "border-amber-300 bg-amber-50 text-amber-900"
-                                  : "border-sky-300 bg-sky-50 text-sky-900"
-                              }`}
-                            >
-                              {cash ? "💵 Cash" : `📱 ${method}`}
-                            </Badge>
+                            {!cash && (
+                              <Badge variant="outline" className="rounded-full border-sky-300 bg-sky-50 px-2 py-0.2 text-[11px] font-semibold text-sky-900">
+                                📱 {method}
+                              </Badge>
+                            )}
                             {isMultiInstallment && (
                               <Badge
                                 variant="outline"
@@ -437,9 +437,12 @@ export function DownpaymentTrackerTab({
                             <span className="font-mono font-bold text-amber-900/80 group-hover:underline">
                               #{reference}
                             </span>
-                            {isWalkIn(item) && (
-                              <Badge className="border border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] text-indigo-800 hover:bg-indigo-50">
-                                🚶 Walk-in
+                            <Badge variant="outline" className="border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] text-indigo-800">
+                              {source}
+                            </Badge>
+                            {cash && (
+                              <Badge variant="outline" className="border-amber-300 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-900">
+                                🏪 Cash @ Store
                               </Badge>
                             )}
                             {paidAt && (

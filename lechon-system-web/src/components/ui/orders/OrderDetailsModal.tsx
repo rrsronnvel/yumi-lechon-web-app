@@ -4,6 +4,7 @@ import { useQueryClient, useMutation } from "@tanstack/react-query";
 import { useAuth } from "@/context/AuthContext";
 import { useOrderDetails } from "@/hooks/useOrderDetails";
 import { useOrderAuditLogs } from "@/hooks/useOrderAuditLogs";
+import { QuickAssistedAdmin } from "./AssistedByAdminField";
 import { useLogPayment } from "@/hooks/useLogPayment";
 import { useVoidPaymentMutation } from "@/hooks/useVoidPayment";
 import { isCashInStaffCustody } from "@/hooks/useManifest";
@@ -24,6 +25,7 @@ import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import EditOrderForm from "@/components/ui/orders/EditOrderForm";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
 import { backupRiderLabel } from "@/utils/splitMoto";
+import { isWalkInOrder } from "@/utils/walkIn";
 import apiClient from "@/services/apiClient";
 import { toast } from "sonner";
 import {
@@ -66,17 +68,19 @@ export interface OrderDetailsModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess?: () => void;
+  initiallyEditing?: boolean;
 }
 
 export default function OrderDetailsModal({
   orderId,
   isOpen,
   onClose,
+  initiallyEditing = false,
 }: OrderDetailsModalProps) {
   const { isOwner, user } = useAuth();
   const queryClient = useQueryClient();
 
-  const [isEditing, setIsEditing] = useState(false);
+  const [isEditing, setIsEditing] = useState(initiallyEditing);
   const [isPaymentOpen, setIsPaymentOpen] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState<number | "">("");
   const [paymentMethod, setPaymentMethod] = useState("GCash");
@@ -339,7 +343,7 @@ export default function OrderDetailsModal({
   return (
     <>
       <Sheet open={isOpen} onOpenChange={(open) => { if (!open) { setIsEditing(false); setIsRiderAssignmentOpen(false); onClose(); } }}>
-        <SheetContent className="w-full sm:max-w-xl md:max-w-2xl lg:max-w-3xl overflow-y-auto overflow-x-hidden bg-[#FAF6F4] p-4 sm:p-6">
+        <SheetContent portalClassName="print:hidden" className="w-full sm:max-w-xl md:max-w-2xl lg:max-w-3xl overflow-y-auto overflow-x-hidden bg-[#FAF6F4] p-4 sm:p-6">
           <SheetHeader className="mb-4 p-0">
             <div className="flex flex-col gap-3 pb-3 border-b border-stone-200">
               <div className="space-y-1 min-w-0 pr-8">
@@ -511,6 +515,13 @@ export default function OrderDetailsModal({
                     )}
                   </div>
                 </div>
+
+                {orderId != null && <QuickAssistedAdmin
+                  key={orderId}
+                  orderId={orderId}
+                  value={orderDetails.assistedByAdmin}
+                  canEdit={isOwner || user?.role === "Cashier"}
+                />}
 
                 {/* Courier / Dispatch Status */}
                 <div className="pt-2 border-t border-stone-100">
@@ -902,6 +913,13 @@ export default function OrderDetailsModal({
                 />
               </div>
             )}
+
+            {!isWalkInOrder({ source: orderDetails?.source }) &&
+              (paymentMethod === "Cash" || (isSplitPayment && paymentMethod2 === "Cash")) && (
+                <p className="text-xs font-medium text-amber-900">
+                  🏪 Cash DP will be tracked as Received at Store Counter
+                </p>
+              )}
 
             <DialogFooter className="pt-2">
               <Button

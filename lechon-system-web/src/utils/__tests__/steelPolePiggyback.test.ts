@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { RoastingScheduleItem } from "../../hooks/useSchedules";
+import { getPoleColorPalette } from "../../components/daily-sheets/DispatchSizeBadge";
+import {
+  countKitchenRoster,
+  groupRiderRoster,
+  sortAndNumberKitchenRoster,
+} from "../dispatchRoster";
+
+function makeSchedule(overrides: Partial<RoastingScheduleItem>): RoastingScheduleItem {
+  return {
+    id: 1,
+    orderId: 10,
+    orderItemId: 100,
+    orderReference: "120326-901",
+    customerName: "Test Customer",
+    kitchenBranch: "CARMONA",
+    fulfillment: 1,
+    riderName: "Unassigned",
+    quantity: 1,
+    unitIndex: 1,
+    unitTotal: 1,
+    orderUnitIndex: 1,
+    size: "M",
+    minimumWeightKg: 15,
+    grandTotal: 10000,
+    totalToCollect: 5000,
+    downpayment: 5000,
+    targetDeliveryTime: "2026-12-03T15:00:00",
+    riderDepartureTime: "2026-12-03T14:30:00",
+    tahiStartTime: "2026-12-03T11:00:00",
+    salangStartTime: "2026-12-03T12:00:00",
+    packagingStartTime: "2026-12-03T14:00:00",
+    ...overrides,
+  };
+}
+
+test("countKitchenRoster and groupRiderRoster handle split multi-belly units vs single rider cash row", () => {
+  const bellyUnit1 = makeSchedule({
+    id: 201,
+    orderId: 50,
+    orderItemId: 501,
+    orderReference: "120326-050",
+    isBelly: true,
+    size: "Belly 3kg",
+    minimumWeightKg: 3,
+    quantity: 2,
+    unitIndex: 1,
+    unitTotal: 2,
+    orderUnitIndex: 1,
+    tahiStartTime: "2026-12-03T11:00:00",
+    salangStartTime: "2026-12-03T12:00:00",
+  });
+  const bellyUnit2 = makeSchedule({
+    id: 202,
+    orderId: 50,
+    orderItemId: 501,
+    orderReference: "120326-050",
+    isBelly: true,
+    size: "Belly 3kg",
+    minimumWeightKg: 3,
+    quantity: 2,
+    unitIndex: 2,
+    unitTotal: 2,
+    orderUnitIndex: 2,
+    tahiStartTime: "2026-12-03T11:00:00",
+    salangStartTime: "2026-12-03T12:00:00",
+  });
+  const extras = makeSchedule({
+    id: 203,
+    orderId: 51,
+    orderItemId: 502,
+    orderReference: "120326-051",
+    isNonLechon: true,
+    size: "Pancit Tray",
+    minimumWeightKg: 0,
+    tahiStartTime: undefined,
+    salangStartTime: undefined,
+  });
+
+  const totals = countKitchenRoster([bellyUnit1, bellyUnit2, extras]);
+  assert.equal(totals.heads, 2);
+  assert.equal(totals.orders, 2);
+
+  const riderOrders = groupRiderRoster([bellyUnit1, bellyUnit2]);
+  assert.equal(riderOrders.length, 1);
+  assert.equal(riderOrders[0].lines.length, 1);
+  assert.equal(riderOrders[0].lines[0].categoryName, "Belly 3kg");
+  assert.equal(riderOrders[0].lines[0].quantity, 2);
+  assert.equal(riderOrders[0].lines[0].headTotal, 1);
+});
+
+test("sortAndNumberKitchenRoster groups locked belly directly under host, renumbers per branch, and flags HostEarly MOD", () => {
+  const lockedLink = {
+    id: 77,
+    scheduleDate: "2026-12-03",
+    branchId: 1,
+    poleLabel: "POLE A",
+    matchType: "HostEarly" as const,
+    hostOrderId: 10,
+    hostHeadIndex: 1,
+    hostScheduleId: 1,
+    hostOrderReference: "120326-010",
+    hostCustomerName: "Host Customer",
+    hostSize: "XXS",
+    hostPriority: 99,
+    bellyOrderId: 20,
+    bellyUnitIndex: 1,
+    bellyScheduleId: 2,
+    bellyOrderReference: "120326-020",
+    bellyCustomerName: "Belly Customer",
+    bellySize: "Belly 3kg",
+    bellyPriority: 99,
+    syncedTahiTime: "2026-12-03T11:00:00",
+    syncedSalangTime: "2026-12-03T12:00:00",
+    hostShiftMinutes: -15,
+    bellyShiftMinutes: 0,
+    bellyPullOffTime: "2026-12-03T14:00:00",
+  };
+
+  const earlierWhole = makeSchedule({
+    id: 5,
+    orderId: 5,
+    orderItemId: 50,
+    orderReference: "120326-005",
+    size: "L",
+    tahiStartTime: "2026-12-03T08:30:00",
+    salangStartTime: "2026-12-03T09:30:00",
+  });
+  const unlinkedInterleavedWhole = makeSchedule({
+    id: 3,
+    orderId: 30,
+    orderItemId: 150,
+    orderReference: "120326-030",
+    size: "M",
+    tahiStartTime: "2026-12-03T11:00:00",
+    salangStartTime: "2026-12-03T12:00:00",
+  });
+  const lockedBelly = makeSchedule({
+    id: 2,
+    orderId: 20,
+    orderItemId: 200,
+    orderReference: "120326-020",
+    isBelly: true,
+    size: "Belly 3kg",
+    minimumWeightKg: 3,
+    tahiStartTime: "2026-12-03T11:00:00",
+    salangStartTime: "2026-12-03T12:00:00",
+    piggybackLink: lockedLink,
+  });
+  const lockedHost = makeSchedule({
+    id: 1,
+    orderId: 10,
+    orderItemId: 100,
+    orderReference: "120326-010",
+    size: "XXS",
+    minimumWeightKg: 10,
+    tahiStartTime: "2026-12-03T11:00:00",
+    salangStartTime: "2026-12-03T12:00:00",
+    isManualOverride: true,
+    piggybackLink: lockedLink,
+  });
+  const silangRow = makeSchedule({
+    id: 9,
+    orderId: 90,
+    orderItemId: 90,
+    orderReference: "120326-090",
+    kitchenBranch: "SILANG",
+    size: "S",
+    tahiStartTime: "2026-12-03T07:00:00",
+    salangStartTime: "2026-12-03T08:00:00",
+  });
+
+  // Deliberately pass lockedBelly before lockedHost and unlinked whole in-between.
+  const rendered = sortAndNumberKitchenRoster([
+    unlinkedInterleavedWhole,
+    lockedBelly,
+    silangRow,
+    lockedHost,
+    earlierWhole,
+  ]);
+
+  assert.deepEqual(
+    rendered.map((entry) => entry.item.orderReference),
+    ["120326-090", "120326-005", "120326-010", "120326-020", "120326-030"],
+  );
+  assert.deepEqual(
+    rendered.map((entry) => entry.priority),
+    [1, 1, 2, 3, 4],
+  );
+  assert.equal(rendered[2].isLockedHost, true);
+  assert.equal(rendered[2].isEarlyHostMod, true);
+  assert.equal(rendered[2].pairedHostPriority, 2);
+  assert.equal(rendered[2].pairedBellyPriority, 3);
+  assert.equal(rendered[3].isLockedBelly, true);
+  assert.equal(rendered[3].isEarlyHostMod, false);
+  assert.equal(rendered[3].pairedHostPriority, 2);
+  assert.equal(rendered[3].pairedBellyPriority, 3);
+});
+
+test("getPoleColorPalette maps POLE A through POLE D deterministically and cycles at E", () => {
+  assert.ok(getPoleColorPalette("POLE A").badge.includes("bg-teal-50"));
+  assert.equal(getPoleColorPalette("POLE A").hex, "#0D9488");
+  assert.ok(getPoleColorPalette("POLE B").badge.includes("bg-indigo-50"));
+  assert.equal(getPoleColorPalette("POLE B").hex, "#4F46E5");
+  assert.ok(getPoleColorPalette("POLE C").badge.includes("bg-violet-50"));
+  assert.equal(getPoleColorPalette("POLE C").hex, "#7C3AED");
+  assert.ok(getPoleColorPalette("POLE D").badge.includes("bg-emerald-50"));
+  assert.equal(getPoleColorPalette("POLE D").hex, "#059669");
+  assert.ok(getPoleColorPalette("POLE E").badge.includes("bg-teal-50"));
+  assert.equal(getPoleColorPalette("POLE E").hex, "#0D9488");
+});

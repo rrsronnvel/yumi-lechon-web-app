@@ -21,7 +21,18 @@ namespace LechonSystem.Api.Models.DTOs
         public string? Remarks { get; set; }
         public string? AssignedRiderName { get; set; }
         public string? UpdatedBy { get; set; }
-        public string? AssistedByAdmin { get; set; }
+        [JsonIgnore]
+        public bool AssistedByAdminSpecified { get; private set; }
+        private string? _assistedByAdmin;
+        public string? AssistedByAdmin
+        {
+            get => _assistedByAdmin;
+            set
+            {
+                AssistedByAdminSpecified = true;
+                _assistedByAdmin = value;
+            }
+        }
         public DateTime? TargetDeliveryTime { get; set; }
         public DateTime? RiderDepartureTime { get; set; }
         [MaxLength(50)]

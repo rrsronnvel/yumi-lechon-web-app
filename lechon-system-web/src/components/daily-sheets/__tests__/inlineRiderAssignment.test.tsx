@@ -84,10 +84,11 @@ describe("Daily Dispatch Planner rider assignment", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(Tab: typeof KitchenViewTab | typeof RiderViewTab, date = "2026-11-28", mode: "edit" | "clean" = "edit") {
+  async function render(Tab: typeof KitchenViewTab | typeof RiderViewTab, date = "2026-11-28",
+    mode: "edit" | "clean" = "edit", canEdit = false) {
     await act(async () => root.render(
       <QueryClientProvider client={queryClient}>
-        <AuthProvider><Tab selectedDate={date} mode={mode} canEdit={false} canAssignRiders /></AuthProvider>
+        <AuthProvider><Tab selectedDate={date} mode={mode} canEdit={canEdit} canAssignRiders /></AuthProvider>
       </QueryClientProvider>,
     ));
   }
@@ -96,7 +97,7 @@ describe("Daily Dispatch Planner rider assignment", () => {
     ["Kitchen", KitchenViewTab],
     ["Rider", RiderViewTab],
   ] as const)("keeps heavyweight badges and head pills in the %s export size cell while preserving NO DP rows", async (_view, Tab) => {
-    const superJumbo = { ...unassigned, size: "S. Jumbo", minimumWeightKg: 41, quantity: 2, unitTotal: 2, totalToCollect: 35000 };
+    const superJumbo = { ...unassigned, size: "S. Jumbo", minimumWeightKg: 41, quantity: 2, unitTotal: 2, grandTotal: 35000, totalToCollect: 35000 };
     rows = [superJumbo, { ...superJumbo, id: 22, unitIndex: 2 }, {
       ...unassigned, id: 23, orderId: 102, orderReference: "112826-002", size: "Jumbo", minimumWeightKg: 37,
     }];
@@ -115,12 +116,78 @@ describe("Daily Dispatch Planner rider assignment", () => {
     }
   });
 
+  it.each([
+    ["Kitchen", KitchenViewTab],
+    ["Rider", RiderViewTab],
+  ] as const)("renders a gifted extras order once in the %s sheet, with one list and no NO DP warning", async (view, Tab) => {
+    const extras = "1x 1.5 L coke, 1x Palabok, 1x Pancit, 1x Spaghetti, 1x Dinuguan";
+    rows = [
+      { ...unassigned, grandTotal: 8500, totalToCollect: 8500 },
+      {
+        ...unassigned, id: 22, orderId: 102, orderReference: "111526-001", customerName: "Eden Amado",
+        size: "Non-Lechon / Extras", isNonLechon: true, minimumWeightKg: 0,
+        tahiStartTime: "", salangStartTime: "", packagingStartTime: "", weight: "-",
+        addOns: extras, grandTotal: 0, totalToCollect: 0,
+      },
+      {
+        ...unassigned, id: 23, orderId: 103, orderReference: "112826-003",
+        grandTotal: 8500, totalToCollect: 0,
+      },
+    ];
+
+    await render(Tab);
+    await waitFor(() => expect(container.textContent).toContain("Eden Amado"));
+    const bodyRows = [...container.querySelectorAll<HTMLTableRowElement>("tbody tr")];
+    const extrasRows = bodyRows.filter((row) => row.textContent?.includes("#111526-001"));
+    expect(extrasRows).toHaveLength(1);
+    expect(extrasRows[0].textContent).toContain("Non-Lechon / Extras");
+    expect(extrasRows[0].textContent?.split(extras)).toHaveLength(2);
+    expect(extrasRows[0].textContent).not.toContain("NO DP");
+    expect(extrasRows[0].classList).not.toContain("bg-amber-50");
+    expect(extrasRows[0].querySelector("select")).not.toBeNull();
+    expect(bodyRows.filter((row) => row.textContent?.includes("NO DP"))).toHaveLength(1);
+    if (view === "Kitchen") {
+      expect([...extrasRows[0].cells].slice(1, 4).map((cell) => cell.textContent)).toEqual(["-", "-", "-"]);
+      expect(container.querySelector("tfoot")?.textContent).toContain("Total Roasts / Heads: 2");
+      expect(container.querySelector("tfoot")?.textContent).toContain("Orders: 3");
+    }
+  });
+
   function waitFor(check: () => void) {
     return vi.waitFor(async () => {
       await act(async () => {});
       check();
     });
   }
+
+  it.each(["edit", "clean"] as const)("renders advisory hosts on the original belly row in %s mode", async (mode) => {
+    const host = {
+      priorityLabel: "P1", hostSize: "M", hostSalangTime: unassigned.salangStartTime,
+      hostOrderReference: unassigned.orderReference!, hostCustomerName: unassigned.customerName!,
+    };
+    rows = [{
+      ...unassigned, id: 20, orderId: 100, orderReference: "112826-000", kitchenBranch: "SILANG",
+      tahiStartTime: "2026-11-28T08:30:00", priority: 1,
+    }, { ...unassigned, kitchenBranch: "CARMONA", priority: 1 }, {
+      ...unassigned, id: 23, orderId: 103, orderItemId: 43, orderReference: "112826-003",
+      kitchenBranch: "CARMONA", priority: 2, size: "XS",
+    }, {
+      ...unassigned, id: 22, orderId: 102, orderItemId: 44, orderReference: "112826-002",
+      kitchenBranch: "CARMONA", priority: 3, minimumWeightKg: 3, isBelly: true,
+      size: "Belly 3kg", quantity: 2, salangStartTime: "2026-11-28T11:30:00",
+      suggestedPiggybackHost: host,
+      suggestedPiggybackHosts: [host, { ...host, priorityLabel: "P2", hostSize: "XS", hostOrderReference: "112826-003" }],
+    }];
+    await render(KitchenViewTab, "2026-11-28", mode, mode === "edit");
+    await waitFor(() => expect(container.textContent).toContain("Share Pit w/ P1 (M · 10:30 AM Salang)"));
+    const row = [...container.querySelectorAll("tr")].find((entry) => entry.textContent?.includes("#112826-002"));
+    expect(row?.textContent).toContain("Share Pit w/ P2 (XS · 10:30 AM Salang)");
+    expect(row?.textContent).toContain("11:30");
+    expect(row?.textContent).toContain("2x");
+    const hostRow = [...container.querySelectorAll("tr")].find((entry) => entry.cells[0]?.textContent === "#112826-001");
+    expect(hostRow?.cells[3]?.textContent).toBe(mode === "edit" ? "P1" : "Priority 1");
+    expect(writes).toHaveLength(0);
+  });
 
   it.each([
     ["Kitchen", KitchenViewTab],

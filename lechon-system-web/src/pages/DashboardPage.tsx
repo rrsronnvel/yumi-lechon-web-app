@@ -18,6 +18,7 @@ import { useLogPayment } from "@/hooks/useLogPayment";
 import { useInventoryBalances } from "@/hooks/useInventory";
 import { useMenuCategories } from "@/hooks/useCms";
 import { sanitizeFreebiesSummary } from "@/utils/freebiesHelper";
+import { attentionLabels, getAttentionUrgency } from "@/utils/orderAttention";
 import { WalkInBadge } from "@/components/WalkInBadge";
 
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -708,7 +709,7 @@ export default function DashboardPage() {
           <Card className="bg-white border-t-4 border-t-rose-600 border-stone-200/90 shadow-sm rounded-xl">
             <CardHeader className="pb-3">
               <CardTitle className="text-rose-700 flex justify-between items-center text-lg">
-                <span>Action Required: Pending Downpayments</span>
+                <span>Action Required: Follow-Ups &amp; Pending DPs (Next 7 Days)</span>
                 <Badge variant="destructive" className="bg-rose-600 text-white">{pending.length}</Badge>
               </CardTitle>
             </CardHeader>
@@ -725,6 +726,7 @@ export default function DashboardPage() {
                       <TableHead className="text-stone-600 font-semibold uppercase tracking-wider text-xs">Order #</TableHead>
                       <TableHead className="text-stone-600 font-semibold uppercase tracking-wider text-xs">Customer</TableHead>
                       <TableHead className="text-stone-600 font-semibold uppercase tracking-wider text-xs">Target Delivery</TableHead>
+                      <TableHead className="text-stone-600 font-semibold uppercase tracking-wider text-xs">Follow-up</TableHead>
                       <TableHead className="text-stone-600 font-semibold uppercase tracking-wider text-xs">Phone</TableHead>
                       <TableHead className="text-right text-stone-600 font-semibold uppercase tracking-wider text-xs">Total Amount</TableHead>
                       <TableHead className="w-[180px]"></TableHead>
@@ -733,6 +735,26 @@ export default function DashboardPage() {
                   <TableBody>
                     {pending.map((item, index) => {
                       const isEven = index % 2 === 0;
+                      const flags = item.attentionFlags;
+                      const requiresDownpayment = flags.includes("No DP");
+                      const isUrgent = item.daysUntil <= 1;
+                      const phone = item.phoneNumber?.split(",")[0].replace(/[^\d+]/g, "");
+                      const copyReminder = async () => {
+                        const date = new Date(item.targetDeliveryTime);
+                        const schedule = flags.includes("Time TBD") ? date.toLocaleDateString() : date.toLocaleString();
+                        const followUp: string[] = flags.filter((flag) => flag !== "No DP").map((flag) => {
+                          if (flag === "Time TBD") return "confirm the time";
+                          if (flag === "No Location") return "share the delivery address";
+                          return "confirm the remaining order details";
+                        });
+                        followUp.push("send your downpayment to confirm the reservation");
+                        try {
+                          await navigator.clipboard.writeText(`Hi ${item.customerName}! We're following up on order #${item.orderReference || item.id} for ${schedule} (${item.itemsSummary || "your reservation"}). Could you please ${followUp.join(", and ")}? Thank you!`);
+                          toast.success("Reminder copied.");
+                        } catch {
+                          toast.error("Could not copy the reminder.");
+                        }
+                      };
                       return (
                         <TableRow
                           key={item.id}
@@ -754,21 +776,36 @@ export default function DashboardPage() {
                             </span>
                           </TableCell>
                           <TableCell className="font-mono text-xs text-stone-700">
-                            {new Date(item.targetDeliveryTime).toLocaleString()}
+                            {flags.includes("Time TBD") ? new Date(item.targetDeliveryTime).toLocaleDateString() : new Date(item.targetDeliveryTime).toLocaleString()}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              {Number.isFinite(item.daysUntil) && (
+                                <Badge className={isUrgent ? "bg-rose-100 text-rose-900" : "bg-amber-100 text-amber-900"}>
+                                  {getAttentionUrgency(item.daysUntil)}
+                                </Badge>
+                              )}
+                              {flags.map((flag) => <Badge variant="outline" key={flag}>{attentionLabels[flag]}</Badge>)}
+                            </div>
                           </TableCell>
                           <TableCell className="text-stone-600">{item.phoneNumber}</TableCell>
                           <TableCell className="text-right font-bold text-rose-600 font-mono">
                             ₱{(item?.totalAmount ?? 0).toLocaleString()}
                           </TableCell>
-                          <TableCell className="text-right flex justify-end gap-2 items-center">
+                          <TableCell className="text-right">
+                            <div className="flex flex-wrap items-center justify-end gap-1">
                             <Button
                               variant="outline"
                               size="sm"
                               className="h-8 text-emerald-700 border-emerald-200 hover:bg-emerald-50 text-xs font-medium"
                               onClick={() => handleEditClick(item.id)}
                             >
-                              Log Payment / Edit
+                              {requiresDownpayment ? "Log Payment / Edit" : "Edit / Complete"}
                             </Button>
+                            {requiresDownpayment && (
+                              <Button variant="outline" size="sm" onClick={copyReminder}>Copy Reminder</Button>
+                            )}
+                            {phone && <a className="rounded-md px-2 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-50" href={`tel:${phone}`}>Call</a>}
 
                             <AlertDialog>
                               <AlertDialogTrigger className="inline-flex h-8 items-center justify-center rounded-md px-3 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 hover:text-rose-700">
@@ -793,6 +830,7 @@ export default function DashboardPage() {
                                 </AlertDialogFooter>
                               </AlertDialogContent>
                             </AlertDialog>
+                            </div>
                           </TableCell>
                         </TableRow>
                       );

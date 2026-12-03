@@ -6,8 +6,10 @@ import {
   getCapacityMessage,
   getCrossBatchMessage,
   getEarlySalangMessage,
+  getRecommendedCapacitySlot,
   needsCapacityApproval,
   type CapacitySlot,
+  type RecommendationStatus,
 } from '../../utils/kitchenCapacity';
 
 interface KitchenCapacityFieldProps {
@@ -16,6 +18,10 @@ interface KitchenCapacityFieldProps {
   onPickBatch: (batch: KitchenBatch) => void;
   onPickSuggestion: (slot: CapacitySlot) => void;
 }
+
+const recommendationIcon: Record<RecommendationStatus, string> = {
+  Open: '🟢', Limited: '🟡', Full: '🔴', EarlySalang: '🔴',
+};
 
 export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, onPickSuggestion }: KitchenCapacityFieldProps) {
   const { day, projection } = capacity;
@@ -30,7 +36,33 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
   const vipLabel = earlySalang ? `👑 Owner VIP Override: Approve Early Salang (${formatKitchenClock(earlySalang)})` : '';
   const isOverbooked = Boolean(projection && projection.projectedPits > projection.maxPits);
   const collisions = projection?.crossBatchCollisions ?? [];
+  const recommendations = projection?.isPeakRecommenderDay ? projection.slotRecommendations ?? [] : [];
+  const openSlots = recommendations.filter((slot) => slot.status === 'Open' || slot.status === 'Limited');
+  const advisorVisible = projection?.isPeakRecommenderDay && (isOverbooked || projection.violatesEarliestSalang);
+  const earliest = projection?.earliestConflictFreeDeparture;
+  const fittingSizes = projection?.smallerSizesThatFitRequestedTime ?? [];
+  const showLegacyBatches = projection && projection.isPeakRecommenderDay === undefined && day?.mode !== 'Standard' && batches.length > 0;
   if (!day && !projection && !capacity.isChecking && !capacity.hasError) return null;
+
+  const renderRecommendation = (slot: (typeof recommendations)[number]) => {
+    const selected = capacity.riderDepartureTime?.slice(0, 16) === slot.departureTime.slice(0, 16);
+    return <Pressable
+      key={slot.slotCode}
+      accessibilityRole="button"
+      accessibilityLabel={`${slot.label}, ${slot.status === 'EarlySalang' ? 'Early Salang' : slot.status}, ${slot.projectedPeakPits} of ${slot.maxPits} pits`}
+      accessibilityHint={slot.reason}
+      accessibilityState={{ selected }}
+      style={[
+        styles.chip, styles.meter,
+        slot.status === 'Limited' && styles.meterWarning,
+        (slot.status === 'Full' || slot.status === 'EarlySalang') && styles.meterFull,
+        selected && styles.chipSelected,
+      ]}
+      onPress={() => onPickSuggestion(getRecommendedCapacitySlot(slot, slot.label, slot.slotCode))}
+    >
+      <Text style={styles.label}>{slot.label} · {recommendationIcon[slot.status]} {slot.projectedPeakPits}/{slot.maxPits}</Text>
+    </Pressable>;
+  };
 
   return (
     <View style={styles.field}>
@@ -53,7 +85,13 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
         </View>
       )}
       {day?.isHalfDayHoliday && <Text style={styles.warningText}>Dec 25 Half-Day Ops (Cooking until 12:00 NN)</Text>}
-      {batches.length > 0 && (
+      {recommendations.length > 0 && (
+        <View style={styles.group}>
+          <Text style={styles.label}>Departure recommendations</Text>
+          <View style={styles.chips}>{recommendations.map(renderRecommendation)}</View>
+        </View>
+      )}
+      {showLegacyBatches && (
         <View style={styles.group}>
           <Text style={styles.label}>{day?.mode === 'PeakHoliday' ? 'Holiday roasting batches' : 'Roasting slots'}</Text>
           <View style={styles.chips}>
@@ -69,7 +107,7 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
                 <Text style={styles.label}>{day?.mode === 'PeakHoliday' ? formatBatchAnchor(batch.anchorTime) : batch.label}</Text>
                 <Text style={styles.chipCaption}>{batch.usedPits}/{batch.maxPits} pits{batch.remainingPits ? '' : ' · Full'}</Text>
                 {!!batch.piggybackedBellies && (
-                  <Text style={styles.chipCaption}>{batch.piggybackedBellies} {batch.piggybackedBellies === 1 ? 'belly' : 'bellies'} shared w/ ≤M</Text>
+                  <Text style={styles.chipCaption}>{batch.piggybackedBellies} {batch.piggybackedBellies === 1 ? 'belly' : 'bellies'} shared w/ ≤M (±30m pole)</Text>
                 )}
                 {!!batch.spilloverPits && <Text style={styles.warningText}>⚡ +{batch.spilloverPits} spillover</Text>}
               </Pressable>
@@ -93,9 +131,12 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
             {getCapacityMessage(projection, isOwner)}
           </Text>
           {!!projection.piggybackedBellies && (
-            <Text style={styles.chipCaption}>{projection.piggybackedBellies} {projection.piggybackedBellies === 1 ? 'belly' : 'bellies'} shared w/ ≤M</Text>
+            <Text style={styles.chipCaption}>{projection.piggybackedBellies} {projection.piggybackedBellies === 1 ? 'belly' : 'bellies'} shared w/ ≤M (±30m pole)</Text>
           )}
-          {suggestion && (
+          {!!projection.overflowBellies && (
+            <Text style={styles.chipCaption}>{projection.overflowBellies} standalone {projection.overflowBellies === 1 ? 'belly' : 'bellies'} (no ≤M within ±30m)</Text>
+          )}
+          {suggestion && !advisorVisible && (
             <Pressable accessibilityRole="button" onPress={() => onPickSuggestion(suggestion)}>
               <Text style={styles.actionText}>Use Next Open Slot · {suggestion.label}</Text>
             </Pressable>
@@ -106,6 +147,30 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
         <View style={[styles.meter, styles.meterFull]}>
           <Text accessibilityLiveRegion="polite" style={styles.meterText}>{getEarlySalangMessage(earlySalang, earliestAllowed)}</Text>
           {earliestSuggested && <Text style={styles.chipCaption}>Earliest suggested delivery/departure · {formatKitchenClock(earliestSuggested)}</Text>}
+        </View>
+      )}
+      {advisorVisible && (
+        <View style={[styles.meter, styles.meterWarning]}>
+          <Text accessibilityRole="header" style={styles.warningText}>Smart Pit Advisor</Text>
+          {earliest && (
+            <View style={styles.group}>
+              <Text style={styles.label}>⚡ Earliest Conflict-Free Departure</Text>
+              <Pressable accessibilityRole="button" onPress={() => onPickSuggestion(getRecommendedCapacitySlot(earliest, 'Earliest Conflict-Free Departure'))}>
+                <Text style={styles.actionText}>Apply {formatKitchenClock(earliest.departureTime)} Departure · Salang {formatKitchenClock(earliest.salangTime)} · {earliest.projectedPeakPits}/{earliest.maxPits}</Text>
+              </Pressable>
+              <Text style={styles.chipCaption}>{earliest.note}</Text>
+            </View>
+          )}
+          {openSlots.length > 0 && (
+            <View style={styles.group}>
+              <Text style={styles.label}>Open Standard Slots</Text>
+              <View style={styles.chips}>{openSlots.map(renderRecommendation)}</View>
+            </View>
+          )}
+          <Text style={styles.label}>Keep This Time (Sizes That Still Fit)</Text>
+          <View style={styles.chips}>
+            {fittingSizes.length ? fittingSizes.map((size) => <Text key={size} style={styles.sizeBadge}>{size}</Text>) : <Text style={styles.chipCaption}>No size fits at this time.</Text>}
+          </View>
         </View>
       )}
       {collisions.length > 0 && (
@@ -180,8 +245,9 @@ const styles = StyleSheet.create({
   label: { color: '#292524', fontSize: 13, fontWeight: '700' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: { alignItems: 'center', backgroundColor: '#F5F5F4', borderWidth: 1, borderColor: '#E7E5E4', borderRadius: 9, minHeight: 42, minWidth: 52, justifyContent: 'center', paddingHorizontal: 8 },
-  chipSelected: { backgroundColor: '#FFEDD5', borderColor: '#EA580C' },
+  chipSelected: { borderColor: '#EA580C', borderWidth: 2 },
   chipCaption: { color: '#57534E', fontSize: 12 },
+  sizeBadge: { backgroundColor: '#FFFFFF', borderColor: '#FCD34D', borderWidth: 1, borderRadius: 4, color: '#78350F', fontSize: 12, fontWeight: '700', paddingHorizontal: 5, paddingVertical: 2 },
   meter: { backgroundColor: '#ECFDF3', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 9, gap: 4, paddingHorizontal: 10, paddingVertical: 8 },
   meterWarning: { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' },
   meterFull: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },

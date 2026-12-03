@@ -21,6 +21,7 @@ import {
   usePendingOwnerConfirmationsQuery,
 } from '../hooks/useFloorAction';
 import FloorActionView from '../components/orders/FloorActionView';
+import { needsDownpayment } from '../utils/orderAttention';
 import WalkInBadge from '../components/orders/WalkInBadge';
 import { getHeavyweightSize } from '../utils/kitchenCapacity';
 import { getVisibleOrders, ORDER_PAGE_SIZE } from '../utils/orderListWindow';
@@ -279,13 +280,7 @@ const OrderListCard = React.memo(function OrderListCard({
     (Number(item.fulfillment) === 1 && !item.deliveryAddress?.trim())
   );
   const daysUntilDelivery = getDaysUntilDelivery(item.targetDeliveryTime);
-  const isNoDp =
-    Number(item.downpayment || 0) === 0 &&
-    !item.isTrustedCustomer &&
-    balanceDue > 0 &&
-    !['InStaffDrawer', 'Settled'].includes(
-      item.settlementCustodyStatus || 'Uncollected'
-    );
+  const isNoDp = needsDownpayment(item);
   const isCriticalNoDp = isNoDp && daysUntilDelivery <= 2;
   const isAdvanceNoDp = isNoDp && daysUntilDelivery > 2;
 
@@ -567,7 +562,11 @@ export default function OrdersScreen({
   const [heavyweightsOnly, setHeavyweightsOnly] = useState(false);
   const [selectedDate, setSelectedDate] = useState('');
   const [balanceSubFilter, setBalanceSubFilter] = useState<BalanceSubFilter>('due-today');
-  const [selection, setSelection] = useState<{ id: number; order: OrderDirectoryDto | null } | null>(null);
+  const [selection, setSelection] = useState<{
+    id: number;
+    order: OrderDirectoryDto | null;
+    action?: 'details' | 'edit' | 'cancel';
+  } | null>(null);
 
   const { data: defrostRoster } = useDefrostRosterQuery();
   const { data: pendingConfirmations } = usePendingConfirmationsQuery();
@@ -651,8 +650,8 @@ export default function OrdersScreen({
   }, [rawOrders, activePill, balanceGroups, balanceSubFilter]);
 
   const selectOrder = useCallback((order: OrderDirectoryDto) => setSelection({ id: order.id, order }), []);
-  const selectOrderForDeposit = useCallback((id: number) => {
-    setSelection({ id, order: directoryOrders?.find((order) => order.id === id) ?? null });
+  const selectRadarOrder = useCallback((id: number, action: 'details' | 'edit' | 'cancel') => {
+    setSelection({ id, order: directoryOrders?.find((order) => order.id === id) ?? null, action });
   }, [directoryOrders]);
   const closeOrder = useCallback(() => setSelection(null), []);
   const refreshDirectory = useCallback(() => refetch({ cancelRefetch: false }), [refetch]);
@@ -705,7 +704,7 @@ export default function OrdersScreen({
           alertsActive={alertsActive}
           usesInAppFallback={usesInAppFallback}
           sendTestNotification={sendTestNotification}
-          onSelectOrderForDeposit={selectOrderForDeposit}
+          onSelectOrder={selectRadarOrder}
           onRefresh={refreshDirectory}
           isRefreshing={isRefetching}
         />
@@ -932,6 +931,7 @@ export default function OrdersScreen({
       <OrderDossierModal
         orderId={selection?.id ?? null}
         fallbackOrder={selection?.order ?? null}
+        initialAction={selection?.action}
         onClose={closeOrder}
       />
     </View>

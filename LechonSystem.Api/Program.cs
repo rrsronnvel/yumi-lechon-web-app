@@ -37,6 +37,7 @@ builder.Services.AddScoped<PaymentService>();
 builder.Services.AddScoped<IProcurementService, ProcurementService>();
 builder.Services.AddScoped<IAnalyticsService, AnalyticsService>();
 builder.Services.AddScoped<IReportService, ReportService>();
+builder.Services.AddScoped<SalesAdminService>();
 builder.Services.AddScoped<INotificationSender, SmsNotificationService>();
 builder.Services.AddScoped<ICmsService, CmsService>();
 builder.Services.AddHttpClient();
@@ -121,8 +122,9 @@ var app = builder.Build();
 // ==========================================
 // STARTUP DATA REPAIR: Backfill 0.00 OrderItem prices
 // ==========================================
-using (var scope = app.Services.CreateScope())
+if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
 {
+    using var scope = app.Services.CreateScope();
     var context = scope.ServiceProvider.GetRequiredService<LechonDbContext>();
     await context.Database.ExecuteSqlRawAsync(@"
         IF COL_LENGTH('Orders', 'RemittanceVariance') IS NULL
@@ -144,6 +146,7 @@ using (var scope = app.Services.CreateScope())
     ");
     await KitchenCapacitySchema.InitializeAsync(context);
     await SplitRiderSchema.InitializeAsync(context);
+    await PiggybackSchema.InitializeAsync(context);
 
     // Additive expense-ledger schema. Every guard is idempotent so startup can
     // safely upgrade an existing database without deleting or replacing records.
@@ -461,6 +464,8 @@ using (var scope = app.Services.CreateScope())
         END
     ");
 
+    await SalesAdminSchema.InitializeAsync(context);
+
     // Replace the legacy one-row-per-item index in place. The table and schedule rows are preserved.
     await context.Database.ExecuteSqlRawAsync(@"
         IF NOT EXISTS (
@@ -493,7 +498,7 @@ using (var scope = app.Services.CreateScope())
     ");
 
     // Fixed-date QA fixtures are intentionally Development-only and scoped to reserved QA records.
-    if (app.Environment.IsDevelopment())
+    if (app.Environment.IsDevelopment() && builder.Configuration.GetValue<bool>("SeedQaFixtures"))
     {
         await November15QaDataSeed.SeedAsync(context);
         await December2026PromoQaSeed.SeedAsync(context);
@@ -687,6 +692,15 @@ using (var scope = app.Services.CreateScope())
     var cookingProfiles = await context.ProductCookingProfiles
         .AsNoTracking()
         .ToDictionaryAsync(profile => profile.ItemCategoryId);
+    var linkSchedulePairs = await context.PiggybackPoleLinks
+        .AsNoTracking()
+        .Select(link => new { link.HostScheduleId, link.BellyScheduleId })
+        .ToListAsync();
+    var linkedScheduleIds = linkSchedulePairs
+        .SelectMany(pair => new[] { pair.HostScheduleId, pair.BellyScheduleId })
+        .Where(id => id.HasValue)
+        .Select(id => id!.Value)
+        .ToHashSet();
     var scheduleRepairChanges = 0;
 
     foreach (var order in scheduleRepairOrders)
@@ -718,7 +732,7 @@ using (var scope = app.Services.CreateScope())
 
         foreach (var schedule in schedules)
         {
-            if (schedule.IsManualOverride) continue;
+            if (schedule.IsManualOverride || linkedScheduleIds.Contains(schedule.Id)) continue;
             var hasInconsistentTimeline = schedule.PackagingStartTime > target ||
                 schedule.SalangStartTime > schedule.PackagingStartTime || schedule.TahiStartTime > schedule.SalangStartTime;
             var item = order.OrderItems.First(orderItem => orderItem.Id == schedule.OrderItemId);
@@ -762,6 +776,7 @@ using (var scope = app.Services.CreateScope())
     // QA data can remove/recreate scenario orders. It must be explicitly opted in
     // so ordinary local API restarts never mutate or purge operational records.
     if (app.Environment.IsDevelopment() &&
+        builder.Configuration.GetValue<bool>("SeedQaFixtures") &&
         builder.Configuration.GetValue<bool>("EnableQaDataSeeder"))
     {
         await QaDataSeeder.SeedQaDataAsync(scope.ServiceProvider);

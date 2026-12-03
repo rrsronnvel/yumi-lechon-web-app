@@ -13,19 +13,21 @@ interface LoginResponse {
   username: string;
   fullName: string;
   role: string;
-  expiresAt: string;
 }
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, isAuthenticated, apiEnv, apiBaseUrl, switchApiEnv } = useAuth();
+  const { login, isAuthenticated, sessionRejected, apiEnv, apiBaseUrl, switchApiEnv } = useAuth();
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const signInError = errorMessage ?? (sessionRejected
+    ? "Session expired or rejected by server (401). Please sign in again."
+    : null);
 
   // If already authenticated, redirect to target or root
   React.useEffect(() => {
@@ -81,11 +83,7 @@ export default function LoginPage() {
       toast.success(`Welcome back, ${data.fullName}!`, {
         description: `Logged in as ${data.role}. Your 12-hour shift session is active.`,
       });
-
-      const destination = (location.state as { from?: { pathname?: string } })?.from?.pathname || "/";
-      navigate(destination, { replace: true });
     } catch (error: unknown) {
-      console.error("Login failed:", error);
       const axiosError = error as { response?: { status?: number; data?: { message?: string } } };
       const serverMessage = axiosError.response?.data?.message;
       if (serverMessage) {
@@ -189,12 +187,12 @@ export default function LoginPage() {
               </div>
             </div>
             <form onSubmit={handleSubmit} className="space-y-4">
-              {errorMessage && (
+              {signInError && (
                 <div
                   role="alert"
                   className="p-3 text-xs bg-rose-950/50 border border-rose-800/80 text-rose-300 rounded-lg animate-in fade-in"
                 >
-                  {errorMessage}
+                  {signInError}
                 </div>
               )}
 

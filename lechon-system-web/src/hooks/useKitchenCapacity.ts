@@ -5,6 +5,7 @@ import apiClient from "@/services/apiClient";
 
 export type CapacityMode = "PeakHoliday" | "Weekend" | "Standard";
 export type CapacityStatus = "Open" | "LastSlot" | "Full" | "Overbooked";
+export type BookingStatus = "Open" | "Limited" | "Full";
 
 export interface KitchenBranch {
   id: number;
@@ -44,6 +45,27 @@ export interface CapacityRosterItem {
   riderDepartureTime: string;
   batchCode: string;
   batchLabel: string;
+  suggestedPiggybackHost?: SuggestedPiggybackHost | null;
+  isLocked?: boolean;
+  poleLabel?: string | null;
+  bellyPullOffTime?: string | null;
+  matchType?: string | null;
+  hostShiftMinutes?: number | null;
+  bellyShiftMinutes?: number | null;
+  bellyPriorityLabel?: string | null;
+  isExplicitStandalone?: boolean;
+}
+
+export interface SuggestedPiggybackHost {
+  priorityLabel: string;
+  hostSize: string;
+  hostSalangTime: string;
+  hostOrderReference: string;
+  hostCustomerName: string;
+  matchType?: "HostExact" | "HostEarly" | string | null;
+  shiftMinutes?: number | null;
+  syncedSalangTime?: string | null;
+  bellyPullOffTime?: string | null;
 }
 
 export interface CapacityBlock {
@@ -62,8 +84,36 @@ export interface CapacityBlock {
   directOrders: CapacityRosterItem[];
   piggybackedItems: CapacityRosterItem[];
   spilloverItems: CapacityRosterItem[];
+  lockedPoleItems?: CapacityRosterItem[];
+  standaloneBellies?: CapacityRosterItem[];
   remainingPits: number;
   status: CapacityStatus;
+  bookingStatus?: BookingStatus;
+  pitsFreeForSlot?: number;
+  peakPitsDuringSlot?: number;
+  peakHourLabel?: string | null;
+  fitsSummary?: string;
+  fittingSizes?: string[];
+  piggybackBellySlotsFree?: number;
+}
+
+export interface HourlyRoast {
+  orderReference: string;
+  customerName: string;
+  size: string;
+  quantity: number;
+  salangTime: string;
+  departureTime: string;
+}
+
+export interface HourlyLoad {
+  hour: number;
+  label: string;
+  peakPitsUsed: number;
+  maxPits: number;
+  status: "open" | "busy" | "atCap" | "over";
+  activeRoasts: HourlyRoast[];
+  clearingPits: { departureTime: string; pitsCleared: number; orders: HourlyRoast[] }[];
 }
 
 export interface KitchenCapacityDay {
@@ -77,6 +127,7 @@ export interface KitchenCapacityDay {
   peakConcurrentPits: number;
   jumboCount: number;
   superJumboCount: number;
+  hourlyLoads?: HourlyLoad[];
 }
 
 export interface CapacityItem {
@@ -117,6 +168,26 @@ export interface CrossBatchCollision {
   recommendedFitSizes: string[];
 }
 
+export interface SlotRecommendation {
+  slotCode: string;
+  label: string;
+  departureTime: string;
+  suggestedDeliveryTime: string;
+  status: BookingStatus | "EarlySalang";
+  projectedPeakPits: number;
+  maxPits: number;
+  reason: string;
+}
+
+export interface ConflictFreeDeparture {
+  departureTime: string;
+  suggestedDeliveryTime: string;
+  salangTime: string;
+  projectedPeakPits: number;
+  maxPits: number;
+  note: string;
+}
+
 export interface CapacityEvaluation {
   branchCode: string;
   batchCode: string | null;
@@ -137,6 +208,10 @@ export interface CapacityEvaluation {
   earliestAllowedSalangTime: string | null;
   suggestedEarliestDeliveryOrDepartureTime: string | null;
   crossBatchCollisions: CrossBatchCollision[];
+  isPeakRecommenderDay?: boolean;
+  slotRecommendations?: SlotRecommendation[];
+  smallerSizesThatFitRequestedTime?: string[];
+  earliestConflictFreeDeparture?: ConflictFreeDeparture | null;
 }
 
 const capacityKey = ["kitchen-capacity"] as const;
@@ -204,6 +279,11 @@ export function useChangeKitchenCapacityConfig() {
         await apiClient.post("/kitchen-capacity/batches", change.value);
       }
     },
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: capacityKey }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: capacityKey }),
+        queryClient.invalidateQueries({ queryKey: ["schedules", "daily-sheets"] }),
+      ]);
+    },
   });
 }

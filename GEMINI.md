@@ -169,7 +169,7 @@ yumi-lechon-web-app/
 │   │   ├── AnalyticsService.cs      # Sales aggregation & time-series analysis
 │   │   ├── CmsService.cs            # Dynamic price history & cooking profile management
 │   │   ├── CustomerService.cs       # Customer profile lookup, lazy seeding & notes upsert
-│   │   ├── DashboardService.cs      # Aggregates 4-day/1-day reminders & tomorrow's rosters
+│   │   ├── DashboardService.cs      # Seven-day follow-ups and tomorrow's rosters
 │   │   ├── InventoryService.cs      # Bank-statement ledger, safety stock & reservations
 │   │   ├── LogisticsService.cs      # Driver assignment, delivery dispatch & manifests
 │   │   ├── OrderService.cs          # Order lifecycle, price snapshotting, audit diffing
@@ -366,7 +366,7 @@ Every AI agent and software engineer working on this repository must strictly ad
 
 #### 2. The Freezer Bouncer & Audit Ledger
 * **Reservation Status Flow:**
-  - `PendingPayment`: Unpaid normal reservation (holds temporary slot until 4-day reminder window).
+  - `PendingPayment`: Unpaid normal reservation eligible for the seven-day follow-up radar.
   - `Committed`: Downpayment > ₱0 OR `IsTrustedCustomer == true` (VIP) locks physical inventory.
   - `Released`: Order cancellation immediately returns reserved stock to available inventory.
 * **Mandatory Adjustment Reason:** All manual inventory stock-ins or deductions must require a mandatory text reason to prevent unaccounted stock loss.
@@ -390,7 +390,7 @@ Every AI agent and software engineer working on this repository must strictly ad
 #### 4. The Zero-Inbox Dashboard Trigger Windows
 * **4-Day Reminder Window:** Surfaces unpaid orders for staff to follow up via Facebook Messenger.
 * **1-Day Follow-Up Window:** Critical warning to collect payment or trigger cancellation.
-* **Rush Order Bypass:** Same-day or next-day reservations bypass the 4-day/2-day queues directly into active rosters.
+* **Urgent follow-ups:** Active orders needing follow-up today or tomorrow receive an urgent countdown in the radar.
 * **Tomorrow's Operations Roster, Defrost Carcass Bouncer & 1-Click Defrost List Copier:** Unified table merging delivery verifications with tonight's freezer defrosting schedule (late additions flagged with `[RUSH / LATE DEFROST]`), paired with a 1-click `[ 📋 Copy Defrost List ]` button (`generateDefrostRosterMessage`) on both Web Dashboard and Mobile Floor Action views. Strictly enforces the Defrost Roster Carcass Bouncer (`MinimumWeightKg > 0` and non-carcass regex filters) to prevent add-ons (sauces, dinuguan, pancit, drinks, etc.) from ever polluting freezer pull-lists.
 * **Dispatch Planner Rider Anti-Complacency Guard & Carcass Bouncer:** `KitchenViewTab.tsx` enforces the 13-column sequence `NO. | TAHI | SALANG | PRIORITY | SIZE | WEIGHT | DEPARTURE / PICKUP | CUSTOMER | REMARKS | LOCATION | ADD-ONS | DELIVERY | RIDER`; the retired `PACKAGING` display column gives remarks/location more room. `InlineScheduleEditorModal.tsx` edits only Tahi, Salang, Departure/Pickup, Rider, and Remarks. Both daily sheets require `MinimumWeightKg > 0`, while Rider View exposes only the departure/pickup clock.
 * **Unremitted Cash Card:** Highlights riders holding unremitted funds, glowing **RED** if held past the dispatch date until settled on the manifest.
@@ -499,7 +499,7 @@ Push-Location lechon-system-mobile; npx tsc --noEmit; Pop-Location
       │   └── DrawerScreen.tsx         # 2-Hop Cash Custody & Tri-Modal Settlement Hub
       ├── hooks/
       │   ├── useOrders.ts             # Directory/details plus payment add/void and lifecycle mutations
-      │   ├── useFloorAction.ts        # Tomorrow's defrost roster & 4-day pending confirmation queries
+      │   ├── useFloorAction.ts        # Tomorrow's defrost roster and seven-day follow-up queries
       │   ├── usePos.ts                # Catalog, inventory balances, screenshot parser & order creation
       │   └── useManifest.ts           # Rider/Pickup/Lalamove settlements & 2-Hop QR custody mutations
       └── utils/
@@ -581,7 +581,7 @@ Push-Location lechon-system-mobile; npx tsc --noEmit; Pop-Location
 ### 2026-12-01 Kitchen Capacity and Dispatch V2
 
 * **Occupancy** An automatic roast starts at `RiderDepartureTime - 30 minutes - CookMinutes` using its effective cooking category. Occupancy is `[SalangTime, RiderDepartureTime)` with zero post-departure buffer. Direct slot totals share one belly of any size per XXS, XS, S, or M when enabled. Only overflow bellies use the safe and squeeze packing rates.
-* **Calendar** The Dispatch Planner shows the same peak concurrent bar daily. Dec 24 and 31 have five peak batches. Standard days and weekends have four clock-labeled slot cards. Dec 25 retains its noon notice. A slot popover details direct orders, shared bellies, and heavyweight spillover.
+* **Calendar** The Dispatch Planner shows hourly fire load from 3 AM to 8 PM, with active roasts and pit clearing by time. Booking anchors are 7 AM, 10 AM, 2 PM, and 5 PM, plus 8 PM on December 24 and 31. December 25 retains its noon notice. A slot popover details direct orders, shared bellies, and heavyweight spillover.
 * **Authorization** Set `EarliestSalangTime` and `AllowBellyPiggybackOnSmallMedium` per branch in the Owner CMS. The default floor is 3:00 AM. The API blocks Staff below the floor and requires explicit Owner VIP approval, recorded in `OrderAuditLog`. Cross-batch collisions show the overlap, projected load, and fit sizes as booking advice.
 * **Dispatch and directory** Keep heavyweight badges inside the Size column with per-head pills below. Use the same badge artwork in the 4K export and show the daily counts on the board. Apply the Jumbo / S. Jumbo directory chip together with the active filters.
 * **Development QA** `December01CapacityV2QaSeed` inserts `120326-920` and `123126-920` only when absent. The smoke script checks pit sharing, spillover, exact turnaround, delivery travel time, Staff and Owner authorization, and the December Option 2 Shanghai count. Use additive schema changes and insert-only fixtures.
@@ -592,3 +592,25 @@ Push-Location lechon-system-mobile; npx tsc --noEmit; Pop-Location
 * **Rider debt** A negative variance is recoverable from the rider who remitted. The customer balance remains settled through Hop 2. Owner and Cashier can collect via `/api/logistics/rider-shortages/{orderId}/collect`. Keep recovery attribution and notes in the immutable order audit. Custody reversal clears the variance and its collection fields.
 * **List reads** Keep the directory projection narrow. Return the normalized freebies summary on list reads and fetch the full configuration, payment logs, and audit history through per-order routes. Keep the no-tracking logistics projections and JSON compression enabled.
 * **Rendering** Web Orders starts at 30 rows and resets on filter changes. Mobile Orders starts at 20 and all Mobile Drawer streams start at 25. Keep the memoized cards, 200 ms search debounce, and query freshness of 30 seconds for Orders and 25 for Drawer. Preserve visited screens on bottom-tab switches and invalidate affected lists after mutations.
+
+### 2026-12-02 Dispatch, Sales Attribution, and Cash Downpayments
+
+* **Local database** Read `LechonSystem.Api/appsettings.Development.json` and verify the SQL Server host is local before issuing any restore command. The December 2 snapshot is `C:\temp\yumi_live_dec02.bak`. Keep `SeedQaFixtures: false` on the live mirror. Fixed-date fixtures run only in Development with the toggle enabled.
+* **Advisory pit sharing** Use saved Salang and departure clocks for same-slot pairings and leave those clocks as booked. Each XXS–M head can host one belly when its branch allows sharing. Use the same priority and pair metadata for the kitchen roster, slot breakdown, and 4K export.
+* **Sales attribution** Web and Mobile expose roster chips at POS, Edit Order, and Order Details. Owner manages the roster from Settings CMS. Persist canonical roster names and audit changes. Group blank attribution under `Unassigned / Direct` in Report 3 and CSV.
+* **Counter custody** Cash downpayment custody applies across booking sources. Keep store-counter custody beside the original booking source in the DP & Walk-In Tracker and include unremitted Cash in the held-by-staff total.
+
+### 2026-12-03 Order Editing, Follow-Ups, and Smart Capacity
+
+* **Edit hydration** Hydrate the exact edit snapshot in both clients. Treat promo, whole quantity, distance, fulfillment, and schedule changes as explicit user actions. A plain open and save preserves the stored discount, delivery fee, departure, promo/freebies, and draft flags without adding an order-update audit entry.
+* **Dispatch** Show one row for scheduled extras-only orders and count only whole heads and belly units in the roast footer. Keep the dated needs-attention panel outside the 4K capture and print layout. Completing an order refreshes both dispatch and capacity.
+* **Follow-ups** Use Philippine today through day 7, inclusive. Surface dated drafts, Time TBD, missing Delivery/Lalamove addresses, and eligible unpaid deposits. The No DP predicate requires positive total and balance, no positive downpayment, and a non-VIP customer.
+* **Smart capacity** Simulate exact overlapping roast windows at each booking anchor. Weekends and December 24/31 can suggest a feasible anchor or reuse a pit at the previous roast's exact departure. Keep delivery travel time when applying a suggestion. Regular weekdays retain the standard capacity and earliest-Salang checks.
+
+### 2026-12-03 Interactive Steel-Pole Belly Piggyback Pairing
+
+* **Strict `±30m` Steel-Pole Physics** Single Source of Truth `KitchenPiggybackMatcher`: only `XXS`/`XS`/`S`/`M` whole heads host at most 1 Belly (`2–5kg`). `SyncedSalang = min(HostBaseSalang, BellyBaseSalang)` with identical synced `Tahi`. `HostExact` (`0 <= diff <= 30m`) keeps Host untouched (`0m`); `HostEarly` (`-30m <= diff < 0`) pulls Host `1–30m` early and flags Host `MOD`. Server rejects `|diff| > 30m` and `< 03:00` Earliest Salang with `400 Bad Request` unless Host already holds approved early Salang. `BellyPullOffTime = SyncedSalang + BellyCookMinutes`.
+* **Multi-Belly Splitting vs Rider View** Multi-quantity Belly items split into individual `Belly 1/N` Kitchen View schedule rows while `Rider View (Cash Splits)` keeps strictly 1 financial row per order (`groupRiderRoster` `headTotal: 1`). `TOTAL ROASTS / HEADS` counts each whole head and individual belly unit while excluding Non-Lechon rows.
+* **Lock/Unlock Persistence & Resilience** `PiggybackPoleLinks` (`Original*` clocks & `Original*IsManualOverride`) and `PiggybackStandaloneBellies` persist cleanly (`POST/DELETE /api/schedules/piggyback-links`, `POST /api/schedules/piggyback-standalone`). `DELETE` restores exact baseline clocks and `MOD` state. Order edits (`>30m` drift or Host upgrade `>M`), cancellations, and manual schedule overrides reconcile/unlink stale poles automatically, always acquiring `KitchenCapacitySchema.LockAsync` before `SplitRiderSchema.LockOrderAsync`.
+* **14-Pit Capacity Priority & Interval Guard** Evaluate Locked Poles first (`lockedPoleItems`, `SyncedSalang` in Hourly Fire-Load Strip), Explicit Standalone Bellies second (`standaloneBellies`), and Unlinked Bellies third only within strict `±30m` of an unused `≤M` Host (`piggybackedItems`). Scope `LoadWorkload` strictly to `KitchenDate` within `[from, through]` so next-day pickups/deliveries never leak onto prior-day fire-load strips, and guard `ResolveStart` against negative or `> min(480m, cookMinutes + 120m)` stale `SalangStartTime` spans. Keep `SynchronizeItemSchedulesAsync` and `AnchorClockToTargetDate` consistent across AM/PM edits. Preserve existing live-mirror rows and always test destructive/stateful writes in an isolated clone DB (`LechonSystemDb_SteelPoleQA`) rather than `LechonSystemDb`.
+

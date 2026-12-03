@@ -15,6 +15,7 @@ public interface IOrderService
     Task<bool> CancelOrderAsync(int orderId, string reason = "Cancelled by dispatcher");
     Task<List<OrderDirectoryDto>> GetOrderDirectoryAsync(string? searchTerm, string? filterTab, DateTime? date = null);
     Task UpdateOrderAsync(int id, UpdateOrderDto request);
+    Task<string?> UpdateAssistedAdminAsync(int id, string? assistedByAdmin);
     Task<Order?> GetOrderByIdAsync(int orderId);
     Task<OrderDetailsDto?> GetOrderDetailsAsync(int orderId);
     Task<OrderDetailsDto> VoidPaymentAsync(int orderId, int paymentLogId, VoidPaymentRequest request);

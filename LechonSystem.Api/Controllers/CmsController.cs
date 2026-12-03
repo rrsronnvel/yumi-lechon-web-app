@@ -15,10 +15,55 @@ namespace LechonSystem.Api.Controllers
     public class CmsController : ControllerBase
     {
         private readonly ICmsService _cmsService;
+        private readonly SalesAdminService _salesAdmins;
 
-        public CmsController(ICmsService cmsService)
+        public CmsController(ICmsService cmsService, SalesAdminService salesAdmins)
         {
             _cmsService = cmsService;
+            _salesAdmins = salesAdmins;
+        }
+
+        [HttpGet("sales-admins")]
+        public async Task<IActionResult> GetSalesAdmins() => Ok(await _salesAdmins.ListAsync(User.IsInRole("Owner")));
+
+        [HttpPost("sales-admins")]
+        [Authorize(Roles = "Owner")]
+        public Task<IActionResult> CreateSalesAdmin(SaveSalesAdminRequest request) => SaveSalesAdminAsync(null, request);
+
+        [HttpPut("sales-admins/{id:int}")]
+        [Authorize(Roles = "Owner")]
+        public Task<IActionResult> UpdateSalesAdmin(int id, SaveSalesAdminRequest request) => SaveSalesAdminAsync(id, request);
+
+        [HttpDelete("sales-admins/{id:int}")]
+        [Authorize(Roles = "Owner")]
+        public async Task<IActionResult> DeactivateSalesAdmin(int id)
+        {
+            try
+            {
+                await _salesAdmins.DeactivateAsync(id);
+                return NoContent();
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
+            }
+        }
+
+        private async Task<IActionResult> SaveSalesAdminAsync(int? id, SaveSalesAdminRequest request)
+        {
+            try
+            {
+                var admin = await _salesAdmins.SaveAsync(id, request);
+                return id.HasValue ? Ok(admin) : StatusCode(StatusCodes.Status201Created, admin);
+            }
+            catch (KeyNotFoundException ex)
+            {
+                return NotFound(new { message = ex.Message });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         // GET: api/cms/delivery-pricing

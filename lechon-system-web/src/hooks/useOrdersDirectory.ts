@@ -43,6 +43,7 @@ export interface OrderDirectoryDto {
   freebiesConfigJson?: string | null;
   balanceDue: number;
   isTrustedCustomer: boolean;
+  needsDownpayment?: boolean;
   isCancelled: boolean;
   cancellationReason?: string | null;
   createdBy: string;

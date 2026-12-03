@@ -29,6 +29,7 @@ export function useEditOrder() {
       await queryClient.invalidateQueries({ queryKey: ["daily-sheets"] });
       await queryClient.invalidateQueries({ queryKey: ["kitchen-capacity"] });
       await queryClient.invalidateQueries({ queryKey: ["manifest", "downpayments"] });
+      await queryClient.invalidateQueries({ queryKey: ["reports"] });
     },
     onError: (error: any) => {
       // 1. Set a generic fallback

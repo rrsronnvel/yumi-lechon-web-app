@@ -34,6 +34,7 @@ import {
   TemplateOrderData,
 } from '../utils/messengerTemplates';
 import FreebiesSelector from '../components/orders/FreebiesSelector';
+import { AssistedByAdminField } from '../components/orders/AssistedByAdminField';
 import PromoPackageSelector from '../components/orders/PromoPackageSelector';
 import { parsePromoItems, PromoPackageDto, usePromosForDate } from '../hooks/usePromos';
 import {
@@ -43,6 +44,7 @@ import {
   normalizeName,
 } from '../utils/similarityHelper';
 import { normalizeDateInput } from '../utils/dateNormalizer';
+import { isWalkInOrder } from '../utils/walkIn';
 import {
   fixDeliveryDateYear,
   getCurrentPhilippineYear,
@@ -169,7 +171,6 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
   const [source, setSource] = useState<string>('Business FB Page');
   const [eventType, setEventType] = useState<string>('');
   const [assistedByAdmin, setAssistedByAdmin] = useState('');
-  const [showAssistedByAdmin, setShowAssistedByAdmin] = useState(false);
   const [fulfillment, setFulfillment] = useState<number>(1); // 1 = Delivery, 0 = Pickup, 2 = Lalamove
   const [deliveryAddress, setDeliveryAddress] = useState('');
   const [landmark, setLandmark] = useState('');
@@ -907,7 +908,6 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     }
     setEventType(draft.eventType || '');
     setAssistedByAdmin(draft.assistedByAdmin || '');
-    setShowAssistedByAdmin(Boolean(draft.assistedByAdmin?.trim()));
 
     const nextFulfillment =
       draft.fulfillment !== undefined && draft.fulfillment !== null
@@ -1108,7 +1108,6 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     setSource('Business FB Page');
     setEventType('');
     setAssistedByAdmin('');
-    setShowAssistedByAdmin(false);
     setFulfillment(1);
     setDeliveryAddress('');
     setLandmark('');
@@ -1906,37 +1905,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
             </View>
           </View>}
 
-          {!showAssistedByAdmin ? (
-            <Pressable
-              style={styles.addContactButton}
-              onPress={() => setShowAssistedByAdmin(true)}
-            >
-              <Text style={styles.addContactButtonText}>👤 + Assisted by Admin</Text>
-            </Pressable>
-          ) : (
-            <View style={styles.fieldGroup}>
-              <View style={styles.contactLabelRow}>
-                <Text style={styles.fieldLabel}>Assisted by Admin</Text>
-                <Pressable
-                  style={styles.removeContactButton}
-                  onPress={() => {
-                    setAssistedByAdmin('');
-                    setShowAssistedByAdmin(false);
-                  }}
-                >
-                  <Text style={styles.removeContactButtonText}>Hide</Text>
-                </Pressable>
-              </View>
-              <TextInput
-                style={styles.textInput}
-                maxLength={64}
-                placeholder="Admin name for sales / commission tracking"
-                placeholderTextColor="#A8A29E"
-                value={assistedByAdmin}
-                onChangeText={setAssistedByAdmin}
-              />
-            </View>
-          )}
+          <AssistedByAdminField value={assistedByAdmin} onChange={setAssistedByAdmin} />
 
           {/* Tri-Modal Segmented Fulfillment Toggle */}
           <View style={styles.fieldGroup}>
@@ -2719,6 +2688,11 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
                 value={downpaymentMethod}
                 onChange={setDownpaymentMethod}
               />
+            )}
+            {effectiveDownpayment > 0 && downpaymentMethod === 'Cash' && !isWalkInOrder({ source }) && (
+              <Text style={styles.cashDownpaymentNote}>
+                🏪 Cash DP will be tracked as Received at Store Counter
+              </Text>
             )}
           </View>
 
@@ -4016,6 +3990,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '800',
     color: '#065F46',
+  },
+  cashDownpaymentNote: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#92400E',
   },
   vipToggleBox: {
     flexDirection: 'row',

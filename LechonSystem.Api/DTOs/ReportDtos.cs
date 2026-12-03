@@ -31,6 +31,7 @@ public class LechonSizeBreakdownDto
 public class AdminPerformanceRowDto
 {
     public string AdminName { get; set; } = string.Empty;
+    public bool IsUnassigned { get; set; }
     public int TotalOrdersAssisted { get; set; }
     public decimal TotalSalesGenerated { get; set; }
     public int CompletedOrdersCount { get; set; }

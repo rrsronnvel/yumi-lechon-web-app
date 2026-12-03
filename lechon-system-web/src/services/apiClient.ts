@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { ParsedOrderDraftDto } from '@/schemas/orderSchema';
-import { clearAuthSession, readAuthSession } from './authSession';
+import { AUTH_SESSION_CHANGED_EVENT, clearAuthSession, readAuthSession, rejectAuthSession } from './authSession';
 export { TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from './authSession';
 
 export type ApiEnvironment = 'cloud' | 'local';
@@ -66,11 +66,13 @@ apiClient.interceptors.request.use((config) => {
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
-    if (error.response?.status === 401 && !isPublicAuthRoute(error.config?.method, error.config?.url)) {
-      clearAuthSession();
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
+  (error: unknown) => {
+    if (axios.isAxiosError(error) && error.response?.status === 401 && error.config &&
+        !isPublicAuthRoute(error.config.method, error.config.url)) {
+      const authorization = error.config.headers.get('Authorization');
+      const sentToken = typeof authorization === 'string' ? /^Bearer (\S+)$/i.exec(authorization)?.[1] : undefined;
+      if (sentToken && rejectAuthSession(sentToken)) {
+        window.dispatchEvent(new Event(AUTH_SESSION_CHANGED_EVENT));
       }
     }
     return Promise.reject(error);

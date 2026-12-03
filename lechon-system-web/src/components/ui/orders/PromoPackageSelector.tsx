@@ -15,6 +15,7 @@ interface PromoPackageSelectorProps {
   wholePigCount: number;
   value?: string | null;
   autoSelectDefault?: boolean;
+  scaleCustomizationOnQuantityChange?: boolean;
   onChange: (promo: PromoPackage) => void;
   onResolved?: (promo: PromoPackage | null) => void;
   promoCustomized?: boolean;
@@ -30,6 +31,7 @@ export default function PromoPackageSelector({
   wholePigCount,
   value,
   autoSelectDefault = true,
+  scaleCustomizationOnQuantityChange = true,
   onChange,
   onResolved,
   promoCustomized = false,
@@ -72,7 +74,7 @@ export default function PromoPackageSelector({
     }
     const previousQty = previousQtyRef.current;
     previousQtyRef.current = wholePigCount;
-    if (!promoCustomized || !selected || previousQty <= 0 || previousQty === wholePigCount) return;
+    if (!scaleCustomizationOnQuantityChange || !promoCustomized || !selected || previousQty <= 0 || previousQty === wholePigCount) return;
     const scaled = Object.fromEntries(
       PROMO_FREEBIE_ITEMS.map((item) => [
         item,
@@ -80,7 +82,7 @@ export default function PromoPackageSelector({
       ]),
     );
     onCustomizationChange?.(true, scaled);
-  }, [onCustomizationChange, promoCounts, promoCustomized, selected, wholePigCount]);
+  }, [onCustomizationChange, promoCounts, promoCustomized, scaleCustomizationOnQuantityChange, selected, wholePigCount]);
 
   if (wholePigCount <= 0 || dateKind === "regular") return null;
 

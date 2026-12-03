@@ -1,3 +1,16 @@
+import type { DownpaymentTrackerItem } from '../hooks/useManifest';
+
+export function isStoreCounterCash(
+  item: Pick<DownpaymentTrackerItem, 'receivedAtStore' | 'paymentMethod' | 'downpaymentMethod'>,
+): boolean {
+  if (item.receivedAtStore != null) return item.receivedAtStore;
+
+  const method = (item.paymentMethod || item.downpaymentMethod || '')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+  return ['cash', 'countercash', 'physicalcash'].includes(method);
+}
+
 export function getPaymentChannelBadgeText(
   order?: {
     downpaymentMethod?: string | null;

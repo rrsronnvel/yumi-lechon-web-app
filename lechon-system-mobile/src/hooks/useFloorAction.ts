@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
+import type { AttentionFlag } from '../utils/orderAttention';
 
 export interface DefrostRosterItemDto {
   id: number;
@@ -43,6 +44,8 @@ export interface PendingConfirmationItemDto {
   totalAmount?: number;
   balanceDue: number;
   itemsSummary: string;
+  daysUntil: number;
+  attentionFlags: AttentionFlag[];
 }
 
 export interface PendingOwnerConfirmationDto {
@@ -83,7 +86,13 @@ export const usePendingConfirmationsQuery = () => {
     queryKey: ['dashboard', 'pending-confirmations'],
     queryFn: async () => {
       const response = await apiClient.get<PendingConfirmationItemDto[]>('/dashboard/pending-confirmations');
-      return response.data;
+      return response.data.flatMap((order) => {
+        const flags: AttentionFlag[] = order.attentionFlags ?? ['No DP'];
+        const total = order.totalAmount ?? order.grandTotal;
+        const canOweDeposit = total > 0 && (order.balanceDue ?? total) > 0;
+        const attentionFlags = canOweDeposit ? flags : flags.filter((flag) => flag !== 'No DP');
+        return attentionFlags.length ? [{ ...order, attentionFlags }] : [];
+      });
     },
     staleTime: 1000 * 30,
   });

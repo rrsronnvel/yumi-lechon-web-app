@@ -20,8 +20,8 @@ internal static class OrderScheduleStartupRepair
             .Where(item => item.Quantity > 0 && item.Order != null && !item.Order.IsCancelled && !item.Order.IsDraft
                 && item.ItemCategory != null
                 && (item.FulfilledItemCategory != null ? item.FulfilledItemCategory.MinimumWeightKg : item.ItemCategory.MinimumWeightKg) > 0
-                && !(item.FulfilledItemCategory != null ? item.FulfilledItemCategory.Name : item.ItemCategory.Name).ToLower().Contains("belly")
-                && item.Quantity > item.OrderItemSchedules.Count)
+                && (item.Quantity > item.OrderItemSchedules.Count
+                    || item.OrderItemSchedules.Any(schedule => schedule.UnitTotal != item.Quantity)))
             .ToListAsync();
 
         foreach (var item in items)

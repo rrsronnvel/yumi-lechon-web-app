@@ -8,6 +8,10 @@ namespace LechonSystem.Api.Services;
 
 public interface IReportService
 {
+    Task<List<AdminPerformanceRowDto>> GetAdminPerformanceAsync(
+        DateTime? startDate,
+        DateTime? endDate,
+        string? preset);
     Task<ReportsAnalyticsDto> GetAnalyticsAsync(
         DateTime? startDate,
         DateTime? endDate,
@@ -22,10 +26,35 @@ public class ReportService : IReportService
     ];
 
     private readonly LechonDbContext _context;
+    private readonly SalesAdminService _salesAdmins;
 
-    public ReportService(LechonDbContext context)
+    public ReportService(LechonDbContext context, SalesAdminService salesAdmins)
     {
         _context = context;
+        _salesAdmins = salesAdmins;
+    }
+
+    public async Task<List<AdminPerformanceRowDto>> GetAdminPerformanceAsync(
+        DateTime? startDate,
+        DateTime? endDate,
+        string? preset)
+    {
+        var (rangeStart, rangeEnd, _) = ResolveRange(startDate, endDate, preset);
+        var activeOrders = await OrdersInRange(rangeStart, rangeEnd)
+            .Where(order => !order.IsCancelled)
+            .Select(order => new Order
+            {
+                Id = order.Id,
+                AssistedByAdmin = order.AssistedByAdmin,
+                RoutingStatus = order.RoutingStatus,
+                SettlementCustodyStatus = order.SettlementCustodyStatus,
+                GrandTotal = order.GrandTotal,
+                Price = order.Price,
+                DeliveryFee = order.DeliveryFee,
+                Discount = order.Discount
+            })
+            .ToListAsync();
+        return BuildAdminPerformance(activeOrders, await _salesAdmins.LoadNameMapAsync());
     }
 
     public async Task<ReportsAnalyticsDto> GetAnalyticsAsync(
@@ -34,18 +63,12 @@ public class ReportService : IReportService
         string? preset)
     {
         var (rangeStart, rangeEnd, normalizedPreset) = ResolveRange(startDate, endDate, preset);
-        var exclusiveEnd = rangeEnd.AddDays(1);
 
-        var orders = await _context.Orders
-            .AsNoTracking()
+        var orders = await OrdersInRange(rangeStart, rangeEnd)
             .Include(order => order.OrderItems)
                 .ThenInclude(item => item.ItemCategory)
             .Include(order => order.OrderItems)
                 .ThenInclude(item => item.FulfilledItemCategory)
-            .Where(order => !order.IsDraft
-                && order.TargetDeliveryTime.HasValue
-                && order.TargetDeliveryTime.Value >= rangeStart
-                && order.TargetDeliveryTime.Value < exclusiveEnd)
             .ToListAsync();
 
         var activeOrders = orders.Where(order => !order.IsCancelled).ToList();
@@ -62,20 +85,7 @@ public class ReportService : IReportService
         var grossSales = activeOrders.Sum(GetOrderTotal);
         var completedOrders = activeOrders.Count(IsCompleted);
         var sizeRows = BuildSizeBreakdown(activeOrders);
-        var adminRows = activeOrders
-            .GroupBy(order => string.IsNullOrWhiteSpace(order.AssistedByAdmin)
-                ? order.CreatedBy
-                : order.AssistedByAdmin!)
-            .Select(group => new AdminPerformanceRowDto
-            {
-                AdminName = string.IsNullOrWhiteSpace(group.Key) ? "System" : group.Key,
-                TotalOrdersAssisted = group.Count(),
-                TotalSalesGenerated = group.Sum(GetOrderTotal),
-                CompletedOrdersCount = group.Count(IsCompleted)
-            })
-            .OrderByDescending(row => row.TotalSalesGenerated)
-            .ThenBy(row => row.AdminName)
-            .ToList();
+        var adminRows = BuildAdminPerformance(activeOrders, await _salesAdmins.LoadNameMapAsync());
 
         var paymentReport = BuildPaymentReport(activeOrders, payments, grossSales);
 
@@ -98,6 +108,34 @@ public class ReportService : IReportService
             PaymentCollection = paymentReport
         };
     }
+
+    private IQueryable<Order> OrdersInRange(DateTime start, DateTime end)
+    {
+        var exclusiveEnd = end.AddDays(1);
+        return _context.Orders.AsNoTracking()
+            .Where(order => !order.IsDraft
+                && order.TargetDeliveryTime.HasValue
+                && order.TargetDeliveryTime.Value >= start
+                && order.TargetDeliveryTime.Value < exclusiveEnd);
+    }
+
+    internal static List<AdminPerformanceRowDto> BuildAdminPerformance(
+        IEnumerable<Order> orders,
+        IReadOnlyDictionary<string, string> nameMap) => orders
+        .OrderBy(order => order.Id)
+        .GroupBy(order => SalesAdminService.NormalizeName(order.AssistedByAdmin, nameMap), StringComparer.OrdinalIgnoreCase)
+        .Select(group => new AdminPerformanceRowDto
+        {
+            AdminName = group.Key ?? "Unassigned / Direct",
+            IsUnassigned = group.Key is null,
+            TotalOrdersAssisted = group.Count(),
+            TotalSalesGenerated = group.Sum(GetOrderTotal),
+            CompletedOrdersCount = group.Count(IsCompleted)
+        })
+        .OrderBy(row => row.IsUnassigned)
+        .ThenByDescending(row => row.TotalSalesGenerated)
+        .ThenBy(row => row.AdminName, StringComparer.OrdinalIgnoreCase)
+        .ToList();
 
     private static List<LechonSizeBreakdownDto> BuildSizeBreakdown(List<Order> orders)
     {

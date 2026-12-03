@@ -34,6 +34,7 @@ public class SchedulesController : ControllerBase
 
     [HttpGet("daily-sheets")]
     [HttpGet("daily")]
+    [ProducesResponseType(typeof(DailySheetsResponseDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<DailySheetsResponseDto>> GetDailySheetsAsync([FromQuery] DateTime? date = null)
     {
         var dailySheets = await _schedulingService.GetDailySheetsAsync(date);
@@ -180,6 +181,88 @@ public class SchedulesController : ControllerBase
         catch (KeyNotFoundException ex)
         {
             return NotFound(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("piggyback-links")]
+    [ProducesResponseType(typeof(PiggybackPoleLinkDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> CreatePiggybackPoleLink([FromBody] CreatePiggybackPoleLinkRequest request)
+    {
+        if (request == null || !ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        try
+        {
+            var created = await _schedulingService.CreatePiggybackPoleLinkAsync(request);
+            return Created($"/api/schedules/piggyback-links/{created.Id}", created);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpDelete("piggyback-links/{linkId:int}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DeletePiggybackPoleLink(int linkId)
+    {
+        var deleted = await _schedulingService.DeletePiggybackPoleLinkAsync(linkId);
+        if (!deleted)
+        {
+            return NotFound(new { message = $"Steel-pole pairing #{linkId} was not found." });
+        }
+
+        return Ok(new { unlinkedId = linkId });
+    }
+
+    [HttpPost("piggyback-standalone")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SetStandaloneBelly([FromBody] SetPiggybackStandaloneRequest request)
+    {
+        if (request == null || !ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        try
+        {
+            var isStandalone = await _schedulingService.SetStandaloneBellyAsync(request);
+            return Ok(new
+            {
+                scheduleDate = request.ScheduleDate,
+                bellyOrderId = request.BellyOrderId,
+                bellyUnitIndex = request.BellyUnitIndex,
+                isStandalone
+            });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
         }
         catch (ArgumentException ex)
         {

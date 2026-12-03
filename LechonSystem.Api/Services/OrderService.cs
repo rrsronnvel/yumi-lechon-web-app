@@ -22,6 +22,7 @@ namespace LechonSystem.Api.Services
         private readonly IInventoryService _inventoryService;
         private readonly INotificationSender _notificationSender;
         private readonly IHttpContextAccessor _httpContextAccessor;
+        private readonly SalesAdminService _salesAdmins;
 
         private string CurrentUser => UserIdentityHelper.ResolveDisplayName(_httpContextAccessor.HttpContext?.User);
 
@@ -132,7 +133,8 @@ namespace LechonSystem.Api.Services
             SplitRiderService splitRiders,
             IInventoryService inventoryService,
             INotificationSender notificationSender,
-            IHttpContextAccessor httpContextAccessor)
+            IHttpContextAccessor httpContextAccessor,
+            SalesAdminService salesAdmins)
         {
             _context = context;
             _schedulingService = schedulingService;
@@ -141,6 +143,7 @@ namespace LechonSystem.Api.Services
             _inventoryService = inventoryService;
             _notificationSender = notificationSender;
             _httpContextAccessor = httpContextAccessor;
+            _salesAdmins = salesAdmins;
         }
 
         private static DateTime AsStoreLocal(DateTime value) =>
@@ -287,9 +290,7 @@ namespace LechonSystem.Api.Services
                 Discount = request.Discount,
                 GrandTotal = request.GrandTotal,
                 CreatedBy = CurrentUser,
-                AssistedByAdmin = string.IsNullOrWhiteSpace(request.AssistedByAdmin)
-                    ? null
-                    : request.AssistedByAdmin.Trim()
+                AssistedByAdmin = await _salesAdmins.NormalizeForOrderAsync(request.AssistedByAdmin)
             };
 
             if (!string.IsNullOrWhiteSpace(normalizedPhone))
@@ -436,6 +437,8 @@ namespace LechonSystem.Api.Services
                 ChangedBy = CurrentUser,
                 Timestamp = DateTime.UtcNow
             };
+            if (order.AssistedByAdmin is not null)
+                auditLog.Changes += $" | Assisted by admin: '{order.AssistedByAdmin}'";
             _context.OrderAuditLogs.Add(auditLog);
             if (capacity?.RequiresOwnerOverride == true)
                 RecordCapacityOverride(order, capacity);
@@ -559,6 +562,10 @@ namespace LechonSystem.Api.Services
 
         public async Task<bool> CancelOrderAsync(int orderId, string reason = "Cancelled by dispatcher")
         {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+            await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
             // 1. Find the master order
             var order = await _context.Orders.FindAsync(orderId);
 
@@ -592,8 +599,10 @@ namespace LechonSystem.Api.Services
             };
             _context.OrderAuditLogs.Add(auditLog);
 
-            // 5. Save everything to the SQL database
+            // 5. Save everything to the SQL database and unlink any steel-pole pairings cleanly
             await _context.SaveChangesAsync();
+            await _schedulingService.ReconcileOrderPiggybackLinksAsync(orderId, forceUnlink: true);
+            await transaction.CommitAsync();
 
             return true;
         }
@@ -905,11 +914,19 @@ namespace LechonSystem.Api.Services
                 .ToDictionaryAsync(category => category.Id);
             var isNonLechonOrder = request.Items.Any() && request.Items.All(item =>
                 requestedCategories.TryGetValue(item.ItemCategoryId, out var category) && category.MinimumWeightKg <= 0);
-            var effectiveTargetDeliveryTime = request.IsTimeTbd && request.TargetDeliveryTime.HasValue
+            var wasNonLechonOrder = order.OrderItems.Count > 0 &&
+                order.OrderItems.All(item => item.ItemCategory?.MinimumWeightKg <= 0);
+            var timingUnchanged = !isFinalizing &&
+                order.TargetDeliveryTime == request.TargetDeliveryTime &&
+                order.RiderDepartureTime == request.RiderDepartureTime &&
+                order.IsTimeTbd == request.IsTimeTbd &&
+                order.Fulfillment == request.Fulfillment &&
+                wasNonLechonOrder == isNonLechonOrder;
+            var effectiveTargetDeliveryTime = !timingUnchanged && request.IsTimeTbd && request.TargetDeliveryTime.HasValue
                 ? request.TargetDeliveryTime.Value.Date.AddHours(12)
                 : request.TargetDeliveryTime;
 
-            if (!requestedDraft && effectiveTargetDeliveryTime.HasValue && effectiveTargetDeliveryTime.Value.Year < 2025)
+            if (!timingUnchanged && !requestedDraft && effectiveTargetDeliveryTime.HasValue && effectiveTargetDeliveryTime.Value.Year < 2025)
             {
                 effectiveTargetDeliveryTime = PhilippineTime.NormalizeYear(effectiveTargetDeliveryTime.Value);
             }
@@ -959,7 +976,8 @@ namespace LechonSystem.Api.Services
             }
 
             var isPickupOrLalamove = request.Fulfillment == FulfillmentType.Pickup || request.Fulfillment == FulfillmentType.Lalamove;
-            var effectiveRiderDepartureTime = request.IsTimeTbd || isNonLechonOrder
+            var effectiveRiderDepartureTime = timingUnchanged ? order.RiderDepartureTime
+                : request.IsTimeTbd || isNonLechonOrder
                 ? null
                 : effectiveTargetDeliveryTime.HasValue
                 ? ResolveDepartureTime(
@@ -986,7 +1004,7 @@ namespace LechonSystem.Api.Services
                 }
             }
 
-            if (effectiveTargetDeliveryTime.HasValue)
+            if (!timingUnchanged && effectiveTargetDeliveryTime.HasValue)
             {
                 effectiveTargetDeliveryTime = AsStoreLocal(effectiveTargetDeliveryTime.Value);
                 effectiveRiderDepartureTime = request.IsTimeTbd || isNonLechonOrder
@@ -1079,31 +1097,38 @@ namespace LechonSystem.Api.Services
             var effectivePromoLabel = request.PromoPackageCode == null
                 ? order.PromoPackageLabel
                 : (string.IsNullOrWhiteSpace(request.PromoPackageLabel) ? null : request.PromoPackageLabel.Trim());
-            PromoPackage? effectivePromoPackage = null;
             string? resolvedFreebiesSummary = null;
             string? resolvedFreebiesConfigJson = null;
 
             if (!isNonLechonOrder)
             {
-                effectivePromoPackage = await LoadPromoPackageAsync(effectivePromoCode);
-                if (string.IsNullOrWhiteSpace(effectivePromoLabel) && effectivePromoPackage != null)
-                {
-                    effectivePromoLabel = effectivePromoPackage.Name;
-                }
-
                 var (wholePigCount, bellyItems) = ExtractCategoryCounts(
                     request.Items.Select(i => (i.ItemCategoryId, i.Quantity)),
                     requestedCategories);
-                var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
-                (resolvedFreebiesSummary, resolvedFreebiesConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
-                    request.FreebiesConfigJson ?? order.FreebiesConfigJson,
-                    request.FreebiesSummary ?? order.FreebiesSummary,
-                    effectivePromoCode,
-                    effectivePromoLabel,
-                    effectivePromoPackage,
-                    wholePigCount,
-                    bellyItems,
-                    noFreebiesDiscount);
+                var (previousWholePigCount, previousBellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
+                var freebiesEdited = (request.FreebiesConfigJson != null && request.FreebiesConfigJson != order.FreebiesConfigJson)
+                    || (request.FreebiesSummary != null && request.FreebiesSummary != order.FreebiesSummary)
+                    || effectivePromoCode != order.PromoPackageCode || effectivePromoLabel != order.PromoPackageLabel
+                    || wholePigCount != previousWholePigCount || !bellyItems.SequenceEqual(previousBellyItems);
+                if (freebiesEdited)
+                {
+                    var effectivePromoPackage = await LoadPromoPackageAsync(effectivePromoCode);
+                    if (string.IsNullOrWhiteSpace(effectivePromoLabel) && effectivePromoPackage != null)
+                    {
+                        effectivePromoLabel = effectivePromoPackage.Name;
+                    }
+
+                    var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
+                    (resolvedFreebiesSummary, resolvedFreebiesConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
+                        request.FreebiesConfigJson ?? order.FreebiesConfigJson,
+                        request.FreebiesSummary ?? order.FreebiesSummary,
+                        effectivePromoCode,
+                        effectivePromoLabel,
+                        effectivePromoPackage,
+                        wholePigCount,
+                        bellyItems,
+                        noFreebiesDiscount);
+                }
             }
 
             var freebiesSummaryChanged = !isNonLechonOrder &&
@@ -1207,9 +1232,12 @@ namespace LechonSystem.Api.Services
             order.DeliveryAddress = newDeliveryAddress;
             order.Landmark = newLandmark;
             order.Remarks = newRemarks;
-            order.AssistedByAdmin = string.IsNullOrWhiteSpace(request.AssistedByAdmin)
-                ? null
-                : request.AssistedByAdmin.Trim();
+            if (request.AssistedByAdminSpecified)
+            {
+                var assistedByAdmin = await _salesAdmins.NormalizeForOrderAsync(request.AssistedByAdmin);
+                var attributionChange = ApplyAssistedAdmin(order, assistedByAdmin);
+                if (attributionChange is not null) auditChanges.Add(attributionChange);
+            }
             order.TargetDeliveryTime = effectiveTargetDeliveryTime;
             order.RiderDepartureTime = effectiveRiderDepartureTime;
             order.IsTimeTbd = request.IsTimeTbd;
@@ -1221,7 +1249,7 @@ namespace LechonSystem.Api.Services
             order.DownpaymentMethod = request.Downpayment > 0
                 ? PaymentChannels.Normalize(request.DownpaymentMethod, "GCash")
                 : "None";
-            if (isNonLechonOrder)
+            if (isNonLechonOrder && !wasNonLechonOrder)
             {
                 order.FreebiesSummary = null;
                 order.FreebiesConfigJson = null;
@@ -1437,6 +1465,7 @@ namespace LechonSystem.Api.Services
             if (!order.IsDraft && !isNonLechonOrder && !order.IsTimeTbd && order.TargetDeliveryTime.HasValue &&
                 (isFinalizing || requiresRescheduling))
             {
+                await _schedulingService.PrepareOrderSchedulesForRescheduleAsync(order);
                 var itemCatIds = order.OrderItems.Select(i => i.FulfilledItemCategoryId ?? i.ItemCategoryId).Distinct().ToList();
                 var itemCategories = await _context.ItemCategories
                     .Where(c => itemCatIds.Contains(c.Id))
@@ -1484,7 +1513,46 @@ namespace LechonSystem.Api.Services
             {
                 await _schedulingService.RealignOrderScheduleDatesAsync(order.Id);
             }
+            await _schedulingService.ReconcileOrderPiggybackLinksAsync(order.Id);
             await transaction.CommitAsync();
+        }
+
+        public async Task<string?> UpdateAssistedAdminAsync(int id, string? assistedByAdmin)
+        {
+            var normalized = await _salesAdmins.NormalizeForOrderAsync(assistedByAdmin);
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await SplitRiderSchema.LockOrderAsync(_context, id);
+
+            var order = await _context.Orders.FindAsync(id)
+                ?? throw new KeyNotFoundException($"Order with ID {id} not found.");
+            var attributionChange = ApplyAssistedAdmin(order, normalized);
+            if (attributionChange is not null)
+            {
+                var timestamp = DateTime.UtcNow;
+                order.UpdatedAt = timestamp;
+                _context.OrderAuditLogs.Add(new OrderAuditLog
+                {
+                    OrderId = id,
+                    ActionType = "Assisted Admin Updated",
+                    Changes = attributionChange,
+                    ChangedBy = CurrentUser,
+                    Timestamp = timestamp
+                });
+            }
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return normalized;
+        }
+
+        private static string? ApplyAssistedAdmin(Order order, string? name)
+        {
+            var previous = order.AssistedByAdmin;
+            order.AssistedByAdmin = name;
+            if (string.IsNullOrWhiteSpace(previous)) previous = null;
+            return string.Equals(previous, name, StringComparison.Ordinal)
+                ? null
+                : $"Assisted by admin changed from '{previous ?? "Unassigned"}' to '{name ?? "Unassigned"}'";
         }
 
         public async Task<List<OrderAuditLog>> GetOrderAuditLogsAsync(int orderId)
@@ -1567,6 +1635,8 @@ namespace LechonSystem.Api.Services
                 FreebiesConfigJson = detailConfigJson ?? order.FreebiesConfigJson,
                 PromoPackageCode = order.PromoPackageCode,
                 PromoPackageLabel = order.PromoPackageLabel ?? detailPromoPackage?.Name,
+                EditSnapshot = new OrderEditSnapshotDto(
+                    order.IsDraft, order.FreebiesSummary, order.FreebiesConfigJson, order.PromoPackageLabel),
                 Discount = order.Discount,
                 GrandTotal = order.GrandTotal,
                 BalanceDue = CalculateOperationalBalanceDue(order, order.Downpayment),
