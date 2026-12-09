@@ -11,9 +11,22 @@ import { DispatchAttentionPanel } from "@/components/daily-sheets/DispatchAttent
 import { RiderViewTab } from "@/components/daily-sheets/RiderViewTab";
 import { FreebiesPrepViewTab } from "@/components/daily-sheets/FreebiesPrepViewTab";
 import { StorePalutoModal } from "@/components/daily-sheets/StorePalutoModal";
+import { ExportSheetsModal } from "@/components/daily-sheets/ExportSheetsModal";
 import { Button } from "@/components/ui/button";
-import { useDailySheets } from "@/hooks/useSchedules";
+import {
+  EXPORT_DOWNLOAD_STAGGER_MS,
+  EXPORT_MIN_HEIGHT,
+  EXPORT_PIXEL_RATIO,
+  EXPORT_WIDTH,
+  buildExportFileName,
+  paginateExportRows,
+  type ExportPagePlan,
+  type ExportRowMetric,
+} from "@/utils/dispatchExportPagination";
+import { useDailySheets, useOverrideScheduleMutation, type ScheduleUndoEntry } from "@/hooks/useSchedules";
 import { useKitchenCapacityDay } from "@/hooks/useKitchenCapacity";
+import { useMenuCategories } from "@/hooks/useCms";
+import { getKitchenRosterRows, type KitchenRosterTarget } from "@/utils/dispatchRoster";
 import { useAuth } from "@/context/AuthContext";
 import {
   CalendarDays,
@@ -29,13 +42,40 @@ import {
 } from "lucide-react";
 
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
-const EXPORT_WIDTH = 1920;
-const EXPORT_MIN_HEIGHT = 1080;
-const EXPORT_PIXEL_RATIO = 2;
+
+const waitForNextPaint = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => resolve());
+    });
+  });
+
+const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+function triggerBlobDownload(blob: Blob, fileName: string) {
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.download = fileName;
+  link.href = blobUrl;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1_000);
+}
+
+function measureOuterHeight(element: Element | null): number {
+  if (!element) return 0;
+  const rect = element.getBoundingClientRect();
+  const styles = window.getComputedStyle(element);
+  const marginTop = parseFloat(styles.marginTop) || 0;
+  const marginBottom = parseFloat(styles.marginBottom) || 0;
+  return rect.height + marginTop + marginBottom;
+}
 
 function isValidIsoDate(value: string | null): value is string {
-  if (!value || !ISO_DATE_PATTERN.test(value)) return false;
-  return getPhilippineDateString(value) === value;
+  if (!value || !ISO_DATE_PATTERN.test(value) || value.startsWith("0000-")) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 function getPhilippineDate(): string {
@@ -43,9 +83,9 @@ function getPhilippineDate(): string {
 }
 
 function addDays(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split("-").map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d + days, 12, 0, 0));
-  return getPhilippineDateString(date);
+  const date = new Date(`${isoDate}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 }
 
 function formatIsoDate(isoDate: string): string {
@@ -58,6 +98,50 @@ function formatIsoDate(isoDate: string): string {
   }).format(new Date(`${isoDate}T00:00:00Z`));
 }
 
+function ScheduleUndoButton({
+  undoStack,
+  onPopUndo,
+}: {
+  undoStack: ScheduleUndoEntry[];
+  onPopUndo: () => void;
+}) {
+  const overrideMutation = useOverrideScheduleMutation();
+  const latestUndo = undoStack.at(-1);
+
+  const handleUndo = async () => {
+    if (!latestUndo || overrideMutation.isPending) return;
+    try {
+      await overrideMutation.mutateAsync({
+        orderItemId: latestUndo.primaryOrderItemId,
+        unitIndex: latestUndo.primaryUnitIndex,
+        restoreSnapshots: latestUndo.snapshots,
+      });
+      onPopUndo();
+      toast.success(`Undid ${latestUndo.label}.`);
+    } catch {
+      toast.error("Could not undo last schedule edit.");
+    }
+  };
+
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      disabled={undoStack.length === 0 || overrideMutation.isPending}
+      onClick={handleUndo}
+      title={latestUndo ? `Undo ${latestUndo.label}` : "No schedule edits to undo"}
+      className="h-8 border-amber-300 bg-amber-50 px-2.5 text-xs font-bold text-amber-950 hover:bg-amber-100 disabled:border-stone-200 disabled:bg-stone-50 disabled:text-stone-400"
+    >
+      {overrideMutation.isPending
+        ? "Undoing..."
+        : latestUndo
+        ? `↩ Undo (${latestUndo.label})`
+        : "↩ Undo"}
+    </Button>
+  );
+}
+
 export default function DailySheetsPage() {
   const { user } = useAuth();
   const isOwner = user?.role === "Owner";
@@ -66,8 +150,17 @@ export default function DailySheetsPage() {
   const [activeTab, setActiveTab] = useState<string>("kitchen");
   const [isStorePalutoOpen, setIsStorePalutoOpen] = useState(false);
   const [isSavingImage, setIsSavingImage] = useState(false);
+  const [exportPages, setExportPages] = useState<ExportPagePlan[]>([]);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportBusyAction, setExportBusyAction] = useState<string | null>(null);
+  const [downloadedPages, setDownloadedPages] = useState<Set<number>>(new Set());
+  const [activeExportPage, setActiveExportPage] = useState<ExportPagePlan | null>(null);
   const [selectedBranch, setSelectedBranch] = useState<string>();
+  const [capacityJump, setCapacityJump] = useState<{ date: string; branch?: string; target: KitchenRosterTarget }>();
+  const [undoStack, setUndoStack] = useState<ScheduleUndoEntry[]>([]);
+  const kitchenPanelRef = useRef<HTMLDivElement>(null);
   const exportSheetRef = useRef<HTMLDivElement>(null);
+  const exportPageRef = useRef<HTMLDivElement>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const philippineToday = useMemo(() => getPhilippineDate(), []);
   const requestedDate = searchParams.get("date");
@@ -75,12 +168,44 @@ export default function DailySheetsPage() {
   const tomorrow = addDays(philippineToday, 1);
   const { data: dailySheets } = useDailySheets(selectedDate);
   const attentionDrafts = dailySheets?.targetDate === selectedDate ? dailySheets.needsAttentionDrafts ?? [] : [];
-  const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, activeTab === "kitchen");
+  const showCapacity = mode === "edit" || activeTab === "kitchen";
+  const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, showCapacity);
   const activeBranches = defaultCapacity.data?.activeBranches ?? [];
   const alternateBranch = activeBranches.find((branch) => branch.code === selectedBranch && !branch.isDefault)?.code;
-  const branchCapacity = useKitchenCapacityDay(selectedDate, alternateBranch, activeTab === "kitchen" && Boolean(alternateBranch));
+  const branchCapacity = useKitchenCapacityDay(selectedDate, alternateBranch, showCapacity && Boolean(alternateBranch));
   const capacity = alternateBranch ? branchCapacity : defaultCapacity;
+  const hasOvercap = capacity.data?.hourlyLoads?.some((load) => load.peakPitsUsed > load.maxPits) ?? false;
+  const { data: cookingProfiles } = useMenuCategories(mode === "edit" && hasOvercap);
   const kitchenBranch = alternateBranch ?? defaultCapacity.data?.branch.code;
+  const kitchenRows = useMemo(() => getKitchenRosterRows(
+    dailySheets?.targetDate === selectedDate ? dailySheets.items : [], kitchenBranch,
+  ), [dailySheets, selectedDate, kitchenBranch]);
+  const activeJump = mode === "edit" && activeTab === "kitchen" &&
+    capacityJump?.date === selectedDate && capacityJump.branch === kitchenBranch ? capacityJump : undefined;
+
+  const jumpToKitchen = (target: KitchenRosterTarget) => {
+    setCapacityJump({ date: selectedDate, branch: kitchenBranch, target });
+    setActiveTab("kitchen");
+  };
+
+  useEffect(() => {
+    if (!activeJump) return;
+    const frame = requestAnimationFrame(() => {
+      const rows = kitchenPanelRef.current?.querySelectorAll<HTMLTableRowElement>("[data-kitchen-row]");
+      const row = rows && Array.from(rows).find((item) => item.dataset.kitchenRow === activeJump.target.rowKeys[0]);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    });
+    const timeout = window.setTimeout(() => setCapacityJump(undefined), 2800);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timeout);
+    };
+  }, [activeJump]);
+
+  useEffect(() => {
+    if (capacityJump && !activeJump) setCapacityJump(undefined);
+  }, [activeJump, capacityJump]);
   const formattedDate =
     dailySheets?.targetDate === selectedDate
       ? dailySheets.formattedDate
@@ -94,6 +219,25 @@ export default function DailySheetsPage() {
     setSearchParams(nextParams, { replace: true });
   }, [requestedDate, searchParams, selectedDate, setSearchParams]);
 
+  useEffect(() => {
+    setIsExportModalOpen(false);
+    setExportPages([]);
+    setDownloadedPages(new Set());
+    setActiveExportPage(null);
+  }, [activeTab, selectedDate, kitchenBranch]);
+
+  useEffect(() => {
+    setUndoStack([]);
+  }, [selectedDate]);
+
+  const pushUndoEntry = (entry: ScheduleUndoEntry) => {
+    setUndoStack((prev) => [...prev, entry].slice(-15));
+  };
+
+  const popUndoEntry = () => {
+    setUndoStack((prev) => prev.slice(0, -1));
+  };
+
   const selectDate = (date: string) => {
     if (!isValidIsoDate(date)) return;
 
@@ -106,50 +250,166 @@ export default function DailySheetsPage() {
     window.print();
   };
 
+  const tabSlug = activeTab === "freebies" ? "Freebies-Prep" : activeTab;
+  const sheetTitle =
+    activeTab === "kitchen"
+      ? "Kitchen Production Roster"
+      : activeTab === "rider"
+      ? "Rider Logistics & Settlement Manifest"
+      : "Freebies & Sides Prep Sheet";
+  const sheetCopyLabel =
+    activeTab === "kitchen"
+      ? "Roasting Pit Copy"
+      : activeTab === "rider"
+      ? "Logistics Settlement Copy"
+      : "Kitchen Prep & Packing Copy";
+
+  const captureNodeToPngDownload = async (node: HTMLDivElement, fileName: string, waitForFonts = true) => {
+    if (waitForFonts && document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+    const dataUrl = await toPng(node, {
+      width: EXPORT_WIDTH,
+      height: Math.max(EXPORT_MIN_HEIGHT, node.scrollHeight),
+      pixelRatio: EXPORT_PIXEL_RATIO,
+      backgroundColor: "#ffffff",
+      cacheBust: true,
+      style: {
+        width: `${EXPORT_WIDTH}px`,
+        minWidth: `${EXPORT_WIDTH}px`,
+        maxWidth: "none",
+        maxHeight: "none",
+        overflow: "visible",
+        padding: "32px",
+        paddingBottom: "48px",
+        backgroundColor: "#ffffff",
+        textRendering: "optimizeLegibility",
+      },
+    });
+    const blob = await (await fetch(dataUrl)).blob();
+    triggerBlobDownload(blob, fileName);
+  };
+
+  const capturePlannedPage = async (page: ExportPagePlan) => {
+    setActiveExportPage(page);
+    await waitForNextPaint();
+    const pageNode = exportPageRef.current;
+    if (!pageNode) {
+      throw new Error("Export page renderer is not ready.");
+    }
+    const fileName = buildExportFileName(tabSlug, selectedDate, page.pageNumber, page.totalPages);
+    await captureNodeToPngDownload(pageNode, fileName);
+    setDownloadedPages((prev) => {
+      const next = new Set(prev);
+      next.add(page.pageNumber);
+      return next;
+    });
+  };
+
   const handleSaveAsImage = async () => {
     const exportNode = exportSheetRef.current;
     if (!exportNode || isSavingImage) return;
 
-    const tabSlug = activeTab === "freebies" ? "Freebies-Prep" : activeTab;
-    const fileName = `Yumi-Lechon-${tabSlug}-${selectedDate}-4K.png`;
     setIsSavingImage(true);
-
     try {
-      await document.fonts?.ready;
-      const dataUrl = await toPng(exportNode, {
-        width: EXPORT_WIDTH,
-        height: Math.max(EXPORT_MIN_HEIGHT, exportNode.scrollHeight),
-        pixelRatio: EXPORT_PIXEL_RATIO,
-        backgroundColor: "#ffffff",
-        cacheBust: true,
-        style: {
-          width: `${EXPORT_WIDTH}px`,
-          minWidth: `${EXPORT_WIDTH}px`,
-          maxWidth: "none",
-          maxHeight: "none",
-          overflow: "visible",
-          padding: "32px",
-          paddingBottom: "48px",
-          backgroundColor: "#ffffff",
-          textRendering: "optimizeLegibility",
-        },
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+
+      const headerHeight = measureOuterHeight(exportNode.querySelector('[data-export-header="true"]'));
+      const preambleHeight = measureOuterHeight(exportNode.querySelector('[data-export-preamble="true"]'));
+      const sectionHeaderHeight = measureOuterHeight(
+        exportNode.querySelector('[data-export-section-header="true"]'),
+      );
+      const theadHeight = measureOuterHeight(exportNode.querySelector('[data-export-thead="true"]'));
+      const tfootHeight = measureOuterHeight(exportNode.querySelector('[data-export-tfoot="true"]'));
+      const rowElements = Array.from(
+        exportNode.querySelectorAll<HTMLTableRowElement>("tr[data-export-row-index]"),
+      );
+      const rowMetrics: ExportRowMetric[] = rowElements.map((rowEl) => ({
+        index: Number(rowEl.dataset.exportRowIndex),
+        height: rowEl.getBoundingClientRect().height,
+        groupKey: rowEl.dataset.exportGroupKey || null,
+      }));
+
+      const plan = paginateExportRows(rowMetrics, {
+        headerHeight,
+        preambleHeight,
+        sectionHeaderHeight,
+        theadHeight,
+        tfootHeight,
+        separatePreambleWhenMultiPage: activeTab === "freebies",
       });
-      const blob = await (await fetch(dataUrl)).blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.download = fileName;
-      link.href = blobUrl;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1_000);
-      toast.success("Daily sheet PNG saved.");
+
+      if (!plan.isMultiPage) {
+        const fileName = buildExportFileName(tabSlug, selectedDate);
+        await captureNodeToPngDownload(exportNode, fileName, false);
+        toast.success("Daily sheet PNG saved.");
+        return;
+      }
+
+      setExportPages(plan.pages);
+      setDownloadedPages(new Set());
+      setActiveExportPage(plan.pages[0] ?? null);
+      setIsExportModalOpen(true);
     } catch (error) {
       toast.error("Could not save the daily sheet image.", {
         description: error instanceof Error ? error.message : "Please try again.",
       });
     } finally {
       setIsSavingImage(false);
+    }
+  };
+
+  const handleDownloadAllPages = async () => {
+    if (exportBusyAction || exportPages.length === 0) return;
+    setExportBusyAction("all");
+    try {
+      for (let i = 0; i < exportPages.length; i++) {
+        await capturePlannedPage(exportPages[i]);
+        if (i < exportPages.length - 1) {
+          await sleep(EXPORT_DOWNLOAD_STAGGER_MS);
+        }
+      }
+      toast.success(`Saved all ${exportPages.length} pages.`);
+    } catch (error) {
+      toast.error("Could not complete multi-page export.", {
+        description: error instanceof Error ? error.message : "Try downloading individual pages below.",
+      });
+    } finally {
+      setExportBusyAction(null);
+    }
+  };
+
+  const handleDownloadSinglePage = async (page: ExportPagePlan) => {
+    if (exportBusyAction) return;
+    setExportBusyAction(`page-${page.pageNumber}`);
+    try {
+      await capturePlannedPage(page);
+      toast.success(`Saved Page ${page.pageNumber} of ${page.totalPages}.`);
+    } catch (error) {
+      toast.error(`Could not save Page ${page.pageNumber}.`, {
+        description: error instanceof Error ? error.message : "Please try again.",
+      });
+    } finally {
+      setExportBusyAction(null);
+    }
+  };
+
+  const handleDownloadSingleLongImage = async () => {
+    const exportNode = exportSheetRef.current;
+    if (!exportNode || exportBusyAction) return;
+    setExportBusyAction("single");
+    try {
+      const fileName = buildExportFileName(tabSlug, selectedDate);
+      await captureNodeToPngDownload(exportNode, fileName);
+      toast.success("Full single-image PNG saved.");
+    } catch (error) {
+      toast.error("Could not save the full sheet image.", {
+        description: error instanceof Error ? error.message : "Please try again.",
+      });
+    } finally {
+      setExportBusyAction(null);
     }
   };
 
@@ -250,6 +510,10 @@ export default function DailySheetsPage() {
             >
               {isSavingImage ? "Preparing PNG…" : "📸 Save as Image"}
             </Button>
+
+            {mode === "edit" && isOwner && (
+              <ScheduleUndoButton undoStack={undoStack} onPopUndo={popUndoEntry} />
+            )}
 
             <div className="inline-flex rounded-lg border border-stone-300 bg-stone-100 p-0.5 shadow-xs">
               {isOwner && <Button
@@ -410,19 +674,27 @@ export default function DailySheetsPage() {
             </TabsList>
           )}
 
-          <TabsContent value="kitchen" className="mt-0 focus-visible:outline-none">
+          {showCapacity && (
             <KitchenCapacityMonitor
               day={capacity.data}
               branches={activeBranches}
               selectedBranch={kitchenBranch}
               onBranchChange={setSelectedBranch}
               isError={capacity.isError}
+              forExport={mode === "clean"}
+              isOwner={isOwner}
+              cookingProfiles={cookingProfiles}
+              kitchenRows={mode === "edit" ? kitchenRows : undefined}
+              onJumpToKitchen={mode === "edit" ? jumpToKitchen : undefined}
             />
-            <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} canAssignRiders={canAssignRiders} branch={kitchenBranch} />
+          )}
+          <TabsContent ref={kitchenPanelRef} value="kitchen" className="mt-0 focus-visible:outline-none">
+            <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} isOwner={isOwner} canAssignRiders={canAssignRiders} branch={kitchenBranch}
+              jumpTargets={mode === "edit"} spotlightRows={activeJump?.target.rowKeys} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
           </TabsContent>
 
           <TabsContent value="rider" className="mt-0 focus-visible:outline-none">
-            <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} canAssignRiders={canAssignRiders} />
+            <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} canAssignRiders={canAssignRiders} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
           </TabsContent>
 
           <TabsContent value="freebies" className="mt-0 focus-visible:outline-none">
@@ -440,6 +712,7 @@ export default function DailySheetsPage() {
         <DispatchAttentionPanel key={selectedDate} drafts={attentionDrafts} dateLabel={formattedDate} />
       )}
 
+      {/* Offscreen Full Sheet (Used for Height Measurement, Single-Page PNG, Archive Long PNG, and Print/PDF) */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed left-[-10000px] top-0 z-[-1] w-[1920px] overflow-visible bg-white print:static print:w-full"
@@ -448,18 +721,14 @@ export default function DailySheetsPage() {
           ref={exportSheetRef}
           className="w-full overflow-visible bg-white p-8 pb-12 text-black no-scrollbar print:p-0"
         >
-          <div className="mb-4 flex items-end justify-between gap-2 border-b-2 border-black pb-3">
+          <div data-export-header="true" className="mb-4 flex items-end justify-between gap-2 border-b-2 border-black pb-3">
             <div>
               <div className="flex items-center gap-2">
                 <span className="rounded-xs bg-black px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-white">
                   YUMI LECHON
                 </span>
                 <h1 className="text-2xl font-black uppercase tracking-tight text-black">
-                  {activeTab === "kitchen"
-                    ? "Kitchen Production Roster"
-                    : activeTab === "rider"
-                    ? "Rider Logistics & Settlement Manifest"
-                    : "Freebies & Sides Prep Sheet"}
+                  {sheetTitle}
                 </h1>
               </div>
               <p className="mt-1 text-xs font-bold text-slate-700">
@@ -467,16 +736,14 @@ export default function DailySheetsPage() {
               </p>
             </div>
             <span className="inline-block border-2 border-black bg-slate-50 px-2.5 py-1 text-xs font-black uppercase tracking-wide text-black">
-              {activeTab === "kitchen"
-                ? "Roasting Pit Copy"
-                : activeTab === "rider"
-                ? "Logistics Settlement Copy"
-                : "Kitchen Prep & Packing Copy"}
+              {sheetCopyLabel}
             </span>
           </div>
           {activeTab === "kitchen" ? (
             <>
-              <KitchenCapacityMonitor day={capacity.data} isError={capacity.isError} forExport />
+              <div data-export-preamble="true">
+                <KitchenCapacityMonitor day={capacity.data} isError={capacity.isError} forExport />
+              </div>
               <KitchenViewTab mode="clean" selectedDate={selectedDate} canEdit={false} branch={kitchenBranch} />
             </>
           ) : activeTab === "rider" ? (
@@ -486,6 +753,105 @@ export default function DailySheetsPage() {
           )}
         </div>
       </div>
+
+      {/* Offscreen Single Paginated Sheet Renderer (For Multi-Page 4:3 PNG Export) */}
+      {activeExportPage && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed left-[-10000px] top-0 z-[-1] w-[1920px] overflow-visible bg-white print:hidden"
+        >
+          <div
+            ref={exportPageRef}
+            className="w-full overflow-visible bg-white p-8 pb-12 text-black no-scrollbar"
+          >
+            <div className="mb-4 flex items-end justify-between gap-2 border-b-2 border-black pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-xs bg-black px-2 py-0.5 text-[10px] font-black uppercase tracking-widest text-white">
+                    YUMI LECHON
+                  </span>
+                  <h1 className="text-2xl font-black uppercase tracking-tight text-black">
+                    {sheetTitle}
+                  </h1>
+                </div>
+                <p className="mt-1 text-xs font-bold text-slate-700">
+                  Target Operations: <span className="font-extrabold text-black">{formattedDate}</span> • Generated: {formatIsoDate(philippineToday)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="inline-block border-2 border-black bg-black px-3 py-1 text-sm font-black uppercase tracking-wider text-white">
+                  PAGE {activeExportPage.pageNumber} OF {activeExportPage.totalPages}
+                </span>
+                <span className="inline-block border-2 border-black bg-slate-50 px-2.5 py-1 text-xs font-black uppercase tracking-wide text-black">
+                  {sheetCopyLabel}
+                </span>
+              </div>
+            </div>
+
+            {activeTab === "kitchen" ? (
+              <>
+                {activeExportPage.includePreamble && (
+                  <KitchenCapacityMonitor day={capacity.data} isError={capacity.isError} forExport />
+                )}
+                <KitchenViewTab
+                  mode="clean"
+                  selectedDate={selectedDate}
+                  canEdit={false}
+                  branch={kitchenBranch}
+                  rowStart={activeExportPage.rowStart}
+                  rowEnd={activeExportPage.rowEnd}
+                  showFooter={activeExportPage.includeFooter}
+                />
+              </>
+            ) : activeTab === "rider" ? (
+              <RiderViewTab
+                mode="clean"
+                selectedDate={selectedDate}
+                canEdit={false}
+                rowStart={activeExportPage.rowStart}
+                rowEnd={activeExportPage.rowEnd}
+                showFooter={activeExportPage.includeFooter}
+              />
+            ) : activeExportPage.kind === "totals-only" ? (
+              <FreebiesPrepViewTab
+                mode="clean"
+                selectedDate={selectedDate}
+                canEdit={false}
+                sectionMode="totals-only"
+                totalsBoardMode="dedicated-page"
+                showFooter={false}
+              />
+            ) : (
+              <FreebiesPrepViewTab
+                mode="clean"
+                selectedDate={selectedDate}
+                canEdit={false}
+                sectionMode="roster-only"
+                rowStart={activeExportPage.rowStart}
+                rowEnd={activeExportPage.rowEnd}
+                showFooter={activeExportPage.includeFooter}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      <ExportSheetsModal
+        open={isExportModalOpen}
+        sheetTitle={sheetTitle}
+        formattedDate={formattedDate}
+        pages={exportPages}
+        busyAction={exportBusyAction}
+        downloadedPages={downloadedPages}
+        onDownloadAll={handleDownloadAllPages}
+        onDownloadPage={handleDownloadSinglePage}
+        onDownloadSingleLong={handleDownloadSingleLongImage}
+        onClose={() => {
+          if (!exportBusyAction) {
+            setIsExportModalOpen(false);
+          }
+        }}
+      />
 
       <StorePalutoModal
         isOpen={isStorePalutoOpen}

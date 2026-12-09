@@ -238,9 +238,10 @@ namespace LechonSystem.Api.Services
             var rawPrimaryPhone = CustomerService.ExtractPrimaryContactNumber(rawContactNumber);
             var normalizedPhone = CustomerService.NormalizePhoneNumber(rawContactNumber);
 
-            var resolvedDeliveryAddress = !string.IsNullOrWhiteSpace(request.DeliveryAddress)
+            var rawDeliveryAddress = !string.IsNullOrWhiteSpace(request.DeliveryAddress)
                 ? request.DeliveryAddress
                 : request.Address;
+            var resolvedDeliveryAddress = OrderAttention.SanitizeAddressForFulfillment(rawDeliveryAddress, request.Fulfillment);
 
             var order = new Order
             {
@@ -306,6 +307,7 @@ namespace LechonSystem.Api.Services
                         ? request.FacebookName.Trim()
                         : profile.FacebookName;
                     profile.DefaultAddress = !string.IsNullOrWhiteSpace(resolvedDeliveryAddress)
+                        && !OrderAttention.IsStorePickupAddressPlaceholder(resolvedDeliveryAddress)
                         ? resolvedDeliveryAddress.Trim()
                         : profile.DefaultAddress;
                     profile.DefaultLandmark = !string.IsNullOrWhiteSpace(request.Landmark)
@@ -372,6 +374,7 @@ namespace LechonSystem.Api.Services
             {
                 var (wholePigCount, bellyItems) = ExtractCategoryCounts(request.Items.Select(i => (i.ItemCategoryId, i.Quantity)), categories);
                 var promoPackage = await LoadPromoPackageAsync(order.PromoPackageCode);
+                PromoDateRules.ValidateSelection(promoPackage, effectiveTargetDeliveryTime);
                 if (promoPackage != null && string.IsNullOrWhiteSpace(order.PromoPackageLabel))
                 {
                     order.PromoPackageLabel = promoPackage.Name;
@@ -894,7 +897,8 @@ namespace LechonSystem.Api.Services
             var oldRemarks = NormalizeAuditText(order.Remarks);
             var newRemarks = NormalizeAuditText(request.Remarks);
             var oldDeliveryAddress = NormalizeAuditText(order.DeliveryAddress);
-            var newDeliveryAddress = NormalizeAuditText(request.DeliveryAddress);
+            var sanitizedDeliveryAddress = OrderAttention.SanitizeAddressForFulfillment(request.DeliveryAddress, request.Fulfillment);
+            var newDeliveryAddress = NormalizeAuditText(sanitizedDeliveryAddress);
             var oldLandmark = NormalizeAuditText(order.Landmark);
             var newLandmark = NormalizeAuditText(request.Landmark);
 
@@ -955,7 +959,7 @@ namespace LechonSystem.Api.Services
                 {
                     throw new ArgumentException("At least one order item is required to finalize order.");
                 }
-                if ((request.Fulfillment == FulfillmentType.Delivery || request.Fulfillment == FulfillmentType.Lalamove) && string.IsNullOrWhiteSpace(request.DeliveryAddress))
+                if ((request.Fulfillment == FulfillmentType.Delivery || request.Fulfillment == FulfillmentType.Lalamove) && string.IsNullOrWhiteSpace(sanitizedDeliveryAddress))
                 {
                     throw new ArgumentException("Delivery address is required to finalize delivery/courier order.");
                 }
@@ -1113,6 +1117,9 @@ namespace LechonSystem.Api.Services
                 if (freebiesEdited)
                 {
                     var effectivePromoPackage = await LoadPromoPackageAsync(effectivePromoCode);
+                    if (!string.Equals(effectivePromoCode, order.PromoPackageCode, StringComparison.OrdinalIgnoreCase))
+                        PromoDateRules.ValidateSelection(effectivePromoPackage, effectiveTargetDeliveryTime);
+
                     if (string.IsNullOrWhiteSpace(effectivePromoLabel) && effectivePromoPackage != null)
                     {
                         effectivePromoLabel = effectivePromoPackage.Name;
@@ -1178,8 +1185,16 @@ namespace LechonSystem.Api.Services
             if (oldDeliveryAddress != newDeliveryAddress)
                 auditChanges.Add($"Address changed from '{oldDeliveryAddress}' to '{newDeliveryAddress}'");
 
-            if (order.DeliveryFee != request.DeliveryFee)
-                auditChanges.Add($"Delivery Fee changed from ₱{order.DeliveryFee} to ₱{request.DeliveryFee}");
+            var fulfillmentChanged = order.Fulfillment != request.Fulfillment;
+            var effectiveDeliveryFee = fulfillmentChanged && request.Fulfillment == FulfillmentType.Pickup
+                ? 0m
+                : request.DeliveryFee;
+            var effectiveGrandTotal = fulfillmentChanged && request.Fulfillment == FulfillmentType.Pickup && request.DeliveryFee > 0m
+                ? Math.Max(0m, request.GrandTotal - request.DeliveryFee)
+                : request.GrandTotal;
+
+            if (order.DeliveryFee != effectiveDeliveryFee)
+                auditChanges.Add($"Delivery Fee changed from ₱{order.DeliveryFee} to ₱{effectiveDeliveryFee}");
 
             if (order.Price != request.Price)
                 auditChanges.Add($"Lechon Subtotal changed from ₱{order.Price} to ₱{request.Price}");
@@ -1229,7 +1244,7 @@ namespace LechonSystem.Api.Services
                 order.Source = request.Source;
             }
             order.EventType = isNonLechonOrder ? null : request.EventType;
-            order.DeliveryAddress = newDeliveryAddress;
+            order.DeliveryAddress = sanitizedDeliveryAddress;
             order.Landmark = newLandmark;
             order.Remarks = newRemarks;
             if (request.AssistedByAdminSpecified)
@@ -1244,7 +1259,7 @@ namespace LechonSystem.Api.Services
             order.Fulfillment = request.Fulfillment;
             order.Price = request.Price;
             order.AddOns = newAddOns;
-            order.DeliveryFee = request.DeliveryFee;
+            order.DeliveryFee = effectiveDeliveryFee;
             order.Downpayment = request.Downpayment;
             order.DownpaymentMethod = request.Downpayment > 0
                 ? PaymentChannels.Normalize(request.DownpaymentMethod, "GCash")
@@ -1273,7 +1288,7 @@ namespace LechonSystem.Api.Services
                 }
             }
             order.Discount = request.Discount;
-            order.GrandTotal = request.GrandTotal;
+            order.GrandTotal = effectiveGrandTotal;
             order.UpdatedAt = DateTime.UtcNow;
 
             // --- Highly Detailed Item Tracking ---

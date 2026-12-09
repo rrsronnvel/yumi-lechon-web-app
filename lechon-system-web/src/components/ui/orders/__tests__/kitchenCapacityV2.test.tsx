@@ -165,16 +165,71 @@ describe("Kitchen Capacity V2", () => {
   });
 
   it("shows active roasts and the exact pit clearing time when opening an hour", async () => {
-    const roast = { ...pairedBelly, departureTime: "2026-12-03T08:35:00" };
+    const roast = { ...pairedBelly, cookFinishTime: "2026-12-03T08:35:00", departureTime: "2026-12-03T09:05:00" };
     await act(async () => root.render(<KitchenCapacityMonitor day={{ ...capacityDay, hourlyLoads: [{
       hour: 8, label: "8 AM", peakPitsUsed: 15, maxPits: 14, status: "over",
-      activeRoasts: [roast], clearingPits: [{ departureTime: roast.departureTime, pitsCleared: 2, orders: [roast] }],
+      activeRoasts: [roast], clearingPits: [{ cookFinishTime: roast.cookFinishTime, pitsCleared: 2, orders: [roast] }],
     }] }} />));
     const hour = container.querySelector<HTMLButtonElement>('button[aria-label="8 AM, 15 of 14 pits"]')!;
     await act(async () => hour.click());
     const breakdown = document.querySelector('[role="dialog"]');
     expect(breakdown?.textContent).toContain("Active on Fire");
     expect(breakdown?.textContent).toContain("8:35 AM · 2 pits clear");
+  });
+
+  it("shows a mid-hour drop, the two checkpoints, and bookable departures above the fire roster", async () => {
+    const clearingTime = "2026-12-03T09:30:00";
+    const checkpoints = [
+      { time: "2026-12-03T09:00:00", activePits: 14, freePits: 0 },
+      { time: clearingTime, activePits: 5, freePits: 9 },
+    ];
+    const roast = {
+      ...pairedBelly, size: "M", salangTime: "2026-12-03T06:30:00",
+      cookFinishTime: clearingTime, departureTime: "2026-12-03T10:00:00",
+    };
+    const openWindow = {
+      salangTime: clearingTime, freePits: 9,
+      departures: [{
+        sizeLabel: "Belly", earliestDeparture: "2026-12-03T12:00:00", latestDeparture: "2026-12-03T12:00:00",
+      }],
+    };
+    await act(async () => root.render(<KitchenCapacityMonitor day={{
+      ...capacityDay,
+      batches: capacityDay.batches.map((batch) => ({
+        ...batch, nextOpenWave: { salangTime: clearingTime, freePits: 9 },
+      })),
+      hourlyLoads: [{
+        hour: 9, label: "9 AM", maxPits: 14, peakPitsUsed: 14, status: "atCap",
+        endOfHourPits: 5, clearsMidHour: true, midHourLowPits: 5, checkpoints, openWindow,
+        activeRoasts: [roast], clearingPits: [{ cookFinishTime: clearingTime, pitsCleared: 9, orders: [roast] }],
+      }],
+      halfHourLoads: [{
+        startTime: clearingTime, activePits: 5, freePits: 9, status: "open", clearingCount: 9,
+        roasts: [], openWindow,
+      }],
+    }} />));
+
+    expect(container.textContent).toContain("9 AM · 14→5");
+    expect(container.textContent).toContain("Next wave: 9 pits free @ 9:30 AM");
+    const hour = container.querySelector<HTMLButtonElement>('button[aria-label="9 AM, 14 of 14 pits, drops to 5"]')!;
+    await act(async () => hour.click());
+    const popover = document.querySelector('[role="dialog"]')!;
+    const headings = Array.from(popover.querySelectorAll("h4")).map((heading) => heading.textContent);
+    expect(headings).toEqual(["Pits Clearing & Open Windows", "🔥 Active on Fire"]);
+    expect(popover.textContent).toContain("9:00 AM · 14/14FULL");
+    expect(popover.textContent).toContain("9:30 AM · 5/149 pits free");
+    expect(popover.textContent).toContain("Bookable Departures if Salang @ 9:30 AM");
+    expect(popover.textContent).toContain("Belly → 12:00 PM");
+    expect(popover.textContent).toContain("6:30 AM → 9:30 AM fire");
+    expect(popover.textContent).toContain("Dep 10:00 AM");
+    await act(async () => popover.querySelector<HTMLButtonElement>('button[aria-label="Close fire load"]')!.click());
+
+    const toggle = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "30m")!;
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    const halfHour = container.querySelector<HTMLButtonElement>('button[aria-label="9:30 AM, 5 of 14 pits"]')!;
+    expect(halfHour.textContent).toBe("9:30 AM · 5");
+    expect(halfHour.classList).toContain("bg-emerald-50");
   });
 
   it("applies a peak-day recommendation and an exact turnover while preserving delivery lead time", async () => {

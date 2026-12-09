@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useDailySheets, RoastingScheduleItem } from "@/hooks/useSchedules";
+import { useDailySheets, RoastingScheduleItem, type ScheduleUndoEntry } from "@/hooks/useSchedules";
 import { useRidersQuery } from "@/hooks/useRiders";
 import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { InlineScheduleEditorModal } from "./InlineScheduleEditorModal";
@@ -20,7 +20,8 @@ import {
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
-import { groupRiderRoster, rosterNeedsDownpayment } from "@/utils/dispatchRoster";
+import { getKitchenRosterRows, groupRiderRoster, rosterNeedsDownpayment } from "@/utils/dispatchRoster";
+import { formatDispatchLocation } from "@/utils/fulfillmentAddress";
 import { getHeavyweightSize } from "@/utils/heavyweightSizes";
 import { backupRiderLabel, namedRider } from "@/utils/splitMoto";
 
@@ -29,6 +30,10 @@ interface RiderViewTabProps {
   selectedDate?: string;
   canEdit?: boolean;
   canAssignRiders?: boolean;
+  rowStart?: number | null;
+  rowEnd?: number | null;
+  showFooter?: boolean;
+  onPushUndo?: (entry: ScheduleUndoEntry) => void;
 }
 
 // Bulletproof Time Formatter
@@ -72,7 +77,16 @@ const formatWeightDisplay = (weight?: string | null): string => {
     .trim() || "-";
 };
 
-export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canAssignRiders = canEdit }: RiderViewTabProps) {
+export function RiderViewTab({
+  mode = "edit",
+  selectedDate,
+  canEdit = true,
+  canAssignRiders = canEdit,
+  rowStart,
+  rowEnd,
+  showFooter = true,
+  onPushUndo,
+}: RiderViewTabProps) {
   const { data: dailySheets, isLoading, isError } = useDailySheets(selectedDate);
   const [selectedItem, setSelectedItem] = useState<RoastingScheduleItem | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -150,10 +164,11 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
     toast.success(`${alertType} copied for Messenger!`);
   };
 
-  // Financial summary calculations
-  const totalAmountToCollect = sortedByDelivery.reduce((acc, item) => {
-    return acc + (Number(item.totalToCollect) || 0);
-  }, 0);
+  const visibleDeliveries =
+    rowStart != null && rowEnd != null
+      ? sortedByDelivery.slice(rowStart, rowEnd)
+      : sortedByDelivery;
+  const rowIndexOffset = rowStart ?? 0;
 
   return (
     <div className="space-y-3 w-full">
@@ -178,7 +193,7 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
           </colgroup>
 
           {/* High-Contrast Bold Table Header */}
-          <thead className="bg-black text-white">
+          <thead data-export-thead="true" className="bg-black text-white">
             <tr className="border-b-2 border-black">
               <th className="px-2 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 min-w-[120px] whitespace-nowrap font-mono font-bold">No.</th>
               <th className="px-1.5 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 whitespace-nowrap">Size</th>
@@ -200,7 +215,8 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
 
           {/* Table Body */}
           <tbody className="divide-y divide-slate-300 bg-white">
-            {sortedByDelivery.map((item) => {
+            {visibleDeliveries.map((item, localIndex) => {
+              const globalRowIndex = rowIndexOffset + localIndex;
               const freebiesSummary = sanitizeFreebiesSummary(item.freebiesSummary);
               const promoCustomization = parsePromoCustomization(item.freebiesConfigJson);
               const promoBadge = formatPromoBadge(
@@ -245,9 +261,12 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
               const canEditAssignment = !isCleanView && canAssignRiders && !isStorePickup && !isLalamove;
               const openOrderRiders = () => setRiderOrderId(orderId ?? null);
 
+              const locationDisplay = formatDispatchLocation(item.location, isStorePickup, "Store Pickup");
+
               return (
                 <tr
                   key={item.orderId ?? item.orderReference ?? item.id}
+                  data-export-row-index={globalRowIndex}
                   className={`${needsDpConfirmation ? "bg-amber-50 border-l-4 border-l-amber-500" : isWalkIn && isEdit ? "bg-indigo-50/40" : "even:bg-slate-50 odd:bg-white"} text-slate-900 hover:bg-amber-50/40`}
                 >
                   {/* 1. No. */}
@@ -319,9 +338,11 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
                   {/* 6. Location (Wrap naturally without truncation!) */}
                   <td
                     className="px-1.5 py-2 text-slate-800 border-r border-slate-300 text-[10.5px] sm:text-[11px] font-medium leading-tight break-words"
-                    title={item.location || undefined}
+                    title={locationDisplay.isMissing ? "Missing delivery address" : locationDisplay.text}
                   >
-                    <div>{item.location || "-"}</div>
+                    <div className={locationDisplay.isMissing ? "italic text-amber-800 font-semibold" : undefined}>
+                      {locationDisplay.text}
+                    </div>
                     {item.landmark && (
                       <div className="text-[9.5px] text-amber-800 font-semibold mt-0.5">
                         🧭 {item.landmark}
@@ -433,20 +454,19 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
             })}
           </tbody>
 
-          {/* Clean High-Contrast Footer Summary */}
-          <tfoot className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
-            <tr>
-              <td colSpan={5} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">
-                Total Deliveries: {sortedByDelivery.length}
-              </td>
-              <td colSpan={4} className="px-3 py-2.5 text-left font-bold border-r border-slate-300">
-                Logistics Dispatch Manifest
-              </td>
-              <td colSpan={4} className="px-3 py-2.5 text-right font-black text-green-800 text-xs sm:text-[13px] uppercase">
-                Total Cash to Collect: {formatPHP(totalAmountToCollect)}
-              </td>
-            </tr>
-          </tfoot>
+          {/* Clean High-Contrast Footer Summary (Grand cash total intentionally omitted on Rider View) */}
+          {showFooter && (
+            <tfoot data-export-tfoot="true" className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
+              <tr>
+                <td colSpan={6} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">
+                  Total Deliveries: {sortedByDelivery.length}
+                </td>
+                <td colSpan={7} className="px-3 py-2.5 text-right font-black uppercase text-slate-700">
+                  Logistics Dispatch Manifest
+                </td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 
@@ -455,6 +475,8 @@ export function RiderViewTab({ mode = "edit", selectedDate, canEdit = true, canA
         item={selectedItem}
         open={isEditorOpen}
         onOpenChange={setIsEditorOpen}
+        allRows={getKitchenRosterRows(dailySheets?.items ?? [])}
+        onPushUndo={onPushUndo}
       />
       {riderOrderId && <RiderAssignmentDialog orderId={riderOrderId} onClose={() => setRiderOrderId(null)} />}
     </div>

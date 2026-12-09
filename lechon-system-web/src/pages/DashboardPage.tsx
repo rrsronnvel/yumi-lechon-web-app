@@ -20,6 +20,7 @@ import { useMenuCategories } from "@/hooks/useCms";
 import { sanitizeFreebiesSummary } from "@/utils/freebiesHelper";
 import { attentionLabels, getAttentionUrgency } from "@/utils/orderAttention";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { OrderCalendarModal } from "@/components/dashboard/OrderCalendarModal";
 
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import {
@@ -76,6 +77,7 @@ export default function DashboardPage() {
 
   // Dialog State for POS Order Entry
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
+  const [isOrderCalendarOpen, setIsOrderCalendarOpen] = useState(false);
 
   // Mutations
   const cancelOrderMutation = useMutation({
@@ -302,11 +304,19 @@ export default function DashboardPage() {
             </p>
           </div>
 
-          <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto sm:justify-end">
+            <Button
+              variant="outline"
+              onClick={() => setIsOrderCalendarOpen(true)}
+              className="h-10 border-stone-300 bg-white px-4 text-xs text-stone-700 shadow-2xs hover:bg-stone-100 sm:text-sm"
+            >
+              <span aria-hidden>📅</span>
+              Order Calendar
+            </Button>
             <Button
               variant="outline"
               onClick={() => window.open("/daily-sheets", "_blank")}
-              className="h-10 w-full border-stone-300 bg-white px-4 text-xs text-stone-700 shadow-2xs hover:bg-stone-100 sm:w-auto sm:text-sm"
+              className="h-10 border-stone-300 bg-white px-4 text-xs text-stone-700 shadow-2xs hover:bg-stone-100 sm:text-sm"
             >
               <FileText className="w-4 h-4 mr-1.5" />
               Daily Sheets
@@ -314,7 +324,7 @@ export default function DashboardPage() {
 
             <Button
               onClick={() => setIsOrderModalOpen(true)}
-              className="h-10 w-full bg-[#C81E1E] px-4 text-xs font-medium text-white shadow-sm transition-colors hover:bg-[#A81818] sm:w-auto sm:text-sm"
+              className="h-10 bg-[#C81E1E] px-4 text-xs font-medium text-white shadow-sm transition-colors hover:bg-[#A81818] sm:text-sm"
             >
               <Plus className="w-4 h-4 mr-1.5" />
               New Order
@@ -1023,6 +1033,8 @@ export default function DashboardPage() {
             )}
           </CardContent>
         </Card>
+
+      {isOrderCalendarOpen && <OrderCalendarModal onClose={() => setIsOrderCalendarOpen(false)} />}
 
       {/* 🚀 New Order POS Terminal Dialog Modal */}
       <Dialog open={isOrderModalOpen} onOpenChange={setIsOrderModalOpen}>

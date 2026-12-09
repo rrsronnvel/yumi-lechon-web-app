@@ -46,7 +46,9 @@ public sealed record PiggybackPoleLinkDto(
     DateTime? OriginalHostTahiTime,
     DateTime? OriginalHostSalangTime,
     DateTime? OriginalBellyTahiTime,
-    DateTime? OriginalBellySalangTime);
+    DateTime? OriginalBellySalangTime,
+    bool OriginalHostIsManualOverride = false,
+    bool OriginalBellyIsManualOverride = false);
 
 public sealed record PiggybackCandidateDto(
     int HostOrderId,
@@ -65,3 +67,63 @@ public sealed record PiggybackCandidateDto(
     DateTime SyncedTahiTime,
     DateTime SyncedSalangTime,
     DateTime BellyPullOffTime);
+
+public sealed record BellyUnitRef(
+    [Range(1, int.MaxValue)] int OrderId,
+    [Range(1, int.MaxValue)] int UnitIndex,
+    int? ScheduleId = null);
+
+public sealed record UpsertBellyPoleGroupRequest(
+    [Required] DateOnly ScheduleDate,
+    int? GroupId = null,
+    List<BellyUnitRef>? Members = null);
+
+public sealed record SetBellyAutoGroupOptOutRequest(
+    [Required] DateOnly ScheduleDate,
+    [Range(1, int.MaxValue)] int BellyOrderId,
+    [Range(1, int.MaxValue)] int BellyUnitIndex,
+    bool IsOptedOut,
+    int? BellyScheduleId = null,
+    List<BellyUnitRef>? Units = null);
+
+public sealed record BellyPoleMemberDto(
+    int OrderId,
+    int UnitIndex,
+    int? ScheduleId,
+    string OrderReference,
+    string CustomerName,
+    string Size,
+    int? Priority,
+    DateTime BaseTahiTime,
+    DateTime BaseSalangTime,
+    DateTime RiderDepartureTime,
+    int ShiftMinutes,
+    bool OriginalIsManualOverride = false);
+
+public sealed record BellyPoleGroupDto(
+    string GroupKey,
+    int? GroupId,
+    DateOnly ScheduleDate,
+    int BranchId,
+    string PoleLabel,
+    bool IsLocked,
+    bool IsSqueeze,
+    int MemberCount,
+    int SafeCapacity,
+    int MaxSqueezeCapacity,
+    DateTime SyncedTahiTime,
+    DateTime SyncedSalangTime,
+    IReadOnlyList<BellyPoleMemberDto> Members);
+
+public sealed record BellyPoleCandidateDto(
+    string Kind,
+    int? TargetGroupId,
+    string? TargetPoleLabel,
+    bool TargetIsAuto,
+    int CurrentMemberCount,
+    int ResultingMemberCount,
+    bool RequiresOwnerSqueeze,
+    DateTime SyncedTahiTime,
+    DateTime SyncedSalangTime,
+    int SpreadMinutes,
+    IReadOnlyList<BellyPoleMemberDto> PreviewMembers);

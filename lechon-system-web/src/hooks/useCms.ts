@@ -49,10 +49,10 @@ export interface DeliveryPricingDto {
 }
 
 // 1. Fetch the live menu categories
-export function useMenuCategories() {
+export function useMenuCategories(enabled = true) {
     const { isAuthenticated } = useAuth();
     return useQuery<ItemCategory[]>({
-        enabled: isAuthenticated,
+        enabled: isAuthenticated && enabled,
         queryKey: ['inventory', 'categories'],
         queryFn: async () => {
             const response = await apiClient.get<ItemCategory[]>('/inventory/categories');

@@ -210,4 +210,121 @@ test("getPoleColorPalette maps POLE A through POLE D deterministically and cycle
   assert.equal(getPoleColorPalette("POLE D").hex, "#059669");
   assert.ok(getPoleColorPalette("POLE E").badge.includes("bg-teal-50"));
   assert.equal(getPoleColorPalette("POLE E").hex, "#0D9488");
+  assert.equal(getPoleColorPalette("POLE A", { isSqueeze: true }).hex, "#B45309");
+});
+
+test("sortAndNumberKitchenRoster keeps 3-belly and 4-belly Belly-Only Poles contiguous with first/middle/last positions", () => {
+  const bellyGroup3 = {
+    groupKey: "auto-1-20261224-1",
+    groupId: null,
+    scheduleDate: "2026-12-24",
+    branchId: 1,
+    poleLabel: "POLE B",
+    isLocked: false,
+    isSqueeze: false,
+    memberCount: 3,
+    safeCapacity: 3,
+    maxSqueezeCapacity: 4,
+    syncedTahiTime: "2026-12-24T10:30:00",
+    syncedSalangTime: "2026-12-24T11:30:00",
+    members: [
+      {
+        orderId: 201,
+        unitIndex: 1,
+        scheduleId: 401,
+        orderReference: "122426-201",
+        customerName: "B1",
+        size: "Belly 3kg",
+        baseTahiTime: "2026-12-24T10:30:00",
+        baseSalangTime: "2026-12-24T11:30:00",
+        riderDepartureTime: "2026-12-24T14:00:00",
+        shiftMinutes: 0,
+      },
+      {
+        orderId: 202,
+        unitIndex: 1,
+        scheduleId: 402,
+        orderReference: "122426-202",
+        customerName: "B2",
+        size: "Belly 4kg",
+        baseTahiTime: "2026-12-24T10:45:00",
+        baseSalangTime: "2026-12-24T11:45:00",
+        riderDepartureTime: "2026-12-24T14:15:00",
+        shiftMinutes: -15,
+      },
+      {
+        orderId: 203,
+        unitIndex: 1,
+        scheduleId: 403,
+        orderReference: "122426-203",
+        customerName: "B3",
+        size: "Belly 5kg",
+        baseTahiTime: "2026-12-24T11:00:00",
+        baseSalangTime: "2026-12-24T12:00:00",
+        riderDepartureTime: "2026-12-24T14:30:00",
+        shiftMinutes: -30,
+      },
+    ],
+  };
+
+  const b3 = makeSchedule({
+    id: 403,
+    orderId: 203,
+    orderItemId: 603,
+    orderReference: "122426-203",
+    customerName: "B3",
+    isBelly: true,
+    size: "Belly 5kg",
+    tahiStartTime: "2026-12-24T10:30:00",
+    salangStartTime: "2026-12-24T11:30:00",
+    bellyPoleGroup: bellyGroup3,
+  });
+  const b1 = makeSchedule({
+    id: 401,
+    orderId: 201,
+    orderItemId: 601,
+    orderReference: "122426-201",
+    customerName: "B1",
+    isBelly: true,
+    size: "Belly 3kg",
+    tahiStartTime: "2026-12-24T10:30:00",
+    salangStartTime: "2026-12-24T11:30:00",
+    bellyPoleGroup: bellyGroup3,
+  });
+  const ungrouped = makeSchedule({
+    id: 405,
+    orderId: 205,
+    orderItemId: 605,
+    orderReference: "122426-205",
+    size: "L",
+    tahiStartTime: "2026-12-24T10:30:00",
+    salangStartTime: "2026-12-24T11:30:00",
+  });
+  const b2 = makeSchedule({
+    id: 402,
+    orderId: 202,
+    orderItemId: 602,
+    orderReference: "122426-202",
+    customerName: "B2",
+    isBelly: true,
+    size: "Belly 4kg",
+    tahiStartTime: "2026-12-24T10:30:00",
+    salangStartTime: "2026-12-24T11:30:00",
+    bellyPoleGroup: bellyGroup3,
+  });
+
+  // Pass scrambled rows with same synced Salang and an interleaved L whole pig
+  const rendered = sortAndNumberKitchenRoster([b3, ungrouped, b2, b1]);
+  assert.deepEqual(
+    rendered.map((r) => r.item.orderReference),
+    ["122426-201", "122426-202", "122426-203", "122426-205"],
+  );
+  assert.deepEqual(
+    rendered.map((r) => r.bellyPolePosition),
+    ["first", "middle", "last", null],
+  );
+  assert.deepEqual(
+    rendered.map((r) => r.priority),
+    [1, 2, 3, 4],
+  );
 });

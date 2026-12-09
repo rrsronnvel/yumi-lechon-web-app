@@ -43,6 +43,7 @@ export interface CapacityRosterItem {
   quantity: number;
   salangTime: string;
   riderDepartureTime: string;
+  cookFinishTime?: string | null;
   batchCode: string;
   batchLabel: string;
   suggestedPiggybackHost?: SuggestedPiggybackHost | null;
@@ -54,6 +55,11 @@ export interface CapacityRosterItem {
   bellyShiftMinutes?: number | null;
   bellyPriorityLabel?: string | null;
   isExplicitStandalone?: boolean;
+  isAutoGrouped?: boolean;
+  isSqueeze?: boolean;
+  memberCount?: number | null;
+  safeCapacity?: number | null;
+  groupSummary?: string | null;
 }
 
 export interface SuggestedPiggybackHost {
@@ -86,6 +92,7 @@ export interface CapacityBlock {
   spilloverItems: CapacityRosterItem[];
   lockedPoleItems?: CapacityRosterItem[];
   standaloneBellies?: CapacityRosterItem[];
+  bellyPoleItems?: CapacityRosterItem[];
   remainingPits: number;
   status: CapacityStatus;
   bookingStatus?: BookingStatus;
@@ -95,6 +102,7 @@ export interface CapacityBlock {
   fitsSummary?: string;
   fittingSizes?: string[];
   piggybackBellySlotsFree?: number;
+  nextOpenWave?: { salangTime: string; freePits: number } | null;
 }
 
 export interface HourlyRoast {
@@ -104,6 +112,12 @@ export interface HourlyRoast {
   quantity: number;
   salangTime: string;
   departureTime: string;
+  cookFinishTime?: string;
+  isBellyPoleGroup?: boolean;
+  poleLabel?: string | null;
+  isLockedPole?: boolean;
+  isSqueeze?: boolean;
+  memberSummary?: string | null;
 }
 
 export interface HourlyLoad {
@@ -113,7 +127,84 @@ export interface HourlyLoad {
   maxPits: number;
   status: "open" | "busy" | "atCap" | "over";
   activeRoasts: HourlyRoast[];
-  clearingPits: { departureTime: string; pitsCleared: number; orders: HourlyRoast[] }[];
+  clearingPits: KitchenPitClearing[];
+  endOfHourPits?: number;
+  clearsMidHour?: boolean;
+  midHourLowPits?: number | null;
+  checkpoints?: KitchenFireCheckpoint[];
+  openWindow?: KitchenOpenWindow | null;
+}
+
+type KitchenPitClearing = {
+  pitsCleared: number;
+  orders: HourlyRoast[];
+} & (
+  | { cookFinishTime: string; departureTime?: never }
+  | { cookFinishTime?: never; departureTime: string }
+);
+
+interface KitchenFireCheckpoint {
+  time: string;
+  activePits: number;
+  freePits: number;
+}
+
+interface KitchenOpenWindow {
+  salangTime: string;
+  freePits: number;
+  departures: { sizeLabel: string; earliestDeparture: string; latestDeparture: string }[];
+}
+
+export interface HalfHourLoad {
+  startTime: string;
+  activePits: number;
+  freePits: number;
+  status: HourlyLoad["status"];
+  clearingCount: number;
+  roasts: HourlyRoast[];
+  openWindow: KitchenOpenWindow | null;
+}
+
+export interface ZeroPitBellyOpening {
+  sourceType: "WholeHostTip" | "BellyPoleRoom" | string;
+  availableCount: number;
+  hostSalangTime: string;
+  departureStart2To4Kg: string;
+  departureEnd2To4Kg: string;
+  departureStart5Kg: string;
+  departureEnd5Kg: string;
+  supports5Kg: boolean;
+  poleLabel?: string | null;
+  orderId: number;
+  orderReference: string;
+  customerName: string;
+  sizeLabel: string;
+  unitIndex: number;
+  memberCount: number;
+  safeCapacity: number;
+  activeHourStart: number;
+  overlappingHours: number[];
+  priority?: number | null;
+  memberPriorities?: number[];
+  isLockedPole?: boolean;
+}
+
+export interface ZeroPitBellySuggestion {
+  sourceType: "WholeHostTip" | "BellyPoleRoom" | "Combined" | string;
+  label: string;
+  hostSalangTime: string;
+  recommendedDepartureTime: string;
+  recommendedDeliveryTime: string;
+  availableCount: number;
+  supports5Kg: boolean;
+  poleLabel?: string | null;
+  sizeLabel?: string | null;
+  memberCount?: number | null;
+  safeCapacity?: number | null;
+  note?: string | null;
+  safeDepartureWindowEnd?: string | null;
+  availableSlotCount?: number | null;
+  sourceSummary?: string | null;
 }
 
 export interface KitchenCapacityDay {
@@ -128,6 +219,9 @@ export interface KitchenCapacityDay {
   jumboCount: number;
   superJumboCount: number;
   hourlyLoads?: HourlyLoad[];
+  halfHourLoads?: HalfHourLoad[];
+  zeroPitBellyOpenings?: ZeroPitBellyOpening[];
+  totalZeroPitBellySlots?: number;
 }
 
 export interface CapacityItem {
@@ -212,6 +306,12 @@ export interface CapacityEvaluation {
   slotRecommendations?: SlotRecommendation[];
   smallerSizesThatFitRequestedTime?: string[];
   earliestConflictFreeDeparture?: ConflictFreeDeparture | null;
+  zeroPitBellySuggestions?: ZeroPitBellySuggestion[];
+  isZeroPitBellyFit?: boolean;
+  zeroPitFitSourceLabel?: string | null;
+  zeroPitFitSalangTime?: string | null;
+  zeroPitFitDepartureWindowStart?: string | null;
+  zeroPitFitDepartureWindowEnd?: string | null;
 }
 
 const capacityKey = ["kitchen-capacity"] as const;

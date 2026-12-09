@@ -76,6 +76,9 @@ public class DailySheetItemDto
     public PiggybackPoleLinkDto? PiggybackLink { get; set; }
     public bool IsStandaloneBelly { get; set; }
     public IReadOnlyList<PiggybackCandidateDto>? PiggybackCandidates { get; set; }
+    public BellyPoleGroupDto? BellyPoleGroup { get; set; }
+    public bool IsBellyAutoGroupOptedOut { get; set; }
+    public IReadOnlyList<BellyPoleCandidateDto>? BellyPoleCandidates { get; set; }
     public string Location { get; set; } = string.Empty;
     public string Remarks { get; set; } = string.Empty;
     public string? FreebiesSummary { get; set; }

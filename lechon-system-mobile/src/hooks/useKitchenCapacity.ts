@@ -6,6 +6,7 @@ import { getRoastingDate, isCapacityBlocked, isKitchenDate, needsCapacityApprova
 interface KitchenBranch {
   code: string;
   name: string;
+  safeBelliesPerPit?: number;
   maxSqueezeBelliesPerPit: number;
 }
 
@@ -25,6 +26,7 @@ export interface KitchenBatch {
   piggybackBellySlotsFree?: number;
   lockedPoleItems?: CapacityRosterItem[];
   standaloneBellies?: CapacityRosterItem[];
+  bellyPoleItems?: CapacityRosterItem[];
 }
 
 export interface SuggestedPiggybackHost {
@@ -47,6 +49,7 @@ export interface CapacityRosterItem {
   quantity: number;
   salangTime: string;
   riderDepartureTime: string;
+  cookFinishTime?: string | null;
   batchCode: string;
   batchLabel: string;
   suggestedPiggybackHost?: SuggestedPiggybackHost | null;
@@ -58,6 +61,11 @@ export interface CapacityRosterItem {
   bellyShiftMinutes?: number | null;
   bellyPriorityLabel?: string | null;
   isExplicitStandalone?: boolean;
+  isAutoGrouped?: boolean;
+  isSqueeze?: boolean;
+  memberCount?: number | null;
+  safeCapacity?: number | null;
+  groupSummary?: string | null;
 }
 
 interface KitchenCapacityDay {

@@ -112,7 +112,10 @@ public static class KitchenCapacitySchema
         await transaction.CommitAsync();
     }
 
-    public static Task LockAsync(LechonDbContext context) => context.Database.ExecuteSqlRawAsync("""
+    public static Task LockAsync(LechonDbContext context) =>
+        !context.Database.IsSqlServer()
+            ? Task.CompletedTask
+            : context.Database.ExecuteSqlRawAsync("""
         DECLARE @lock int;
         EXEC @lock = sys.sp_getapplock @Resource = N'LechonKitchenCapacity', @LockMode = N'Exclusive',
             @LockOwner = N'Transaction', @LockTimeout = 15000;

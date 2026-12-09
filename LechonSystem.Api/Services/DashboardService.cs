@@ -98,6 +98,19 @@ namespace LechonSystem.Api.Services
         public decimal BalanceDue { get; set; }
     }
 
+    public sealed record OrderCalendarWholeSizeDto(string SizeLabel, long Count, int SortOrder, bool IsHeavyweight);
+
+    public sealed record OrderCalendarBellySizeDto(string SizeLabel, long Count, int SortOrder);
+
+    public sealed record OrderCalendarDayDto(DateOnly Date, long WholeHeadsCount, long BellyCount,
+        long HeavyweightCount, int OrderCount, int DraftCount, bool IsPeakHoliday,
+        IReadOnlyList<OrderCalendarWholeSizeDto>? WholeSizeBreakdown = null,
+        IReadOnlyList<OrderCalendarBellySizeDto>? BellySizeBreakdown = null);
+
+    public sealed record OrderCalendarDto(IReadOnlyList<OrderCalendarDayDto> Days,
+        long TotalWholeHeads, long TotalBellies, long TotalHeavyweight, int TotalOrders,
+        DateOnly? BusiestDate, long BusiestWholeHeads);
+
     // 2. THE INTERFACE
     public interface IDashboardService
     {
@@ -106,6 +119,7 @@ namespace LechonSystem.Api.Services
         Task<List<DeliveryVerificationDto>> GetDeliveryVerificationsAsync();
         Task<List<DefrostRosterDto>> GetDefrostingRosterAsync();
         Task<List<RenegotiationTaskDto>> GetRenegotiationTasksAsync();
+        Task<OrderCalendarDto> GetOrderCalendarAsync(DateOnly firstOfMonth, CancellationToken cancellationToken);
     }
 
     // 3. THE IMPLEMENTATION
@@ -116,6 +130,109 @@ namespace LechonSystem.Api.Services
         public DashboardService(LechonDbContext context)
         {
             _context = context;
+        }
+
+        public async Task<OrderCalendarDto> GetOrderCalendarAsync(DateOnly firstOfMonth, CancellationToken cancellationToken)
+        {
+            // TargetDeliveryTime is stored as Philippine local wall time.
+            var start = firstOfMonth.ToDateTime(TimeOnly.MinValue);
+            var dayCount = DateTime.DaysInMonth(start.Year, start.Month);
+            var endInclusive = start.AddDays(dayCount - 1).AddTicks(TimeSpan.TicksPerDay - 1);
+            var bookings = await _context.Orders.AsNoTracking()
+                .Where(order => !order.IsCancelled && order.TargetDeliveryTime > DateTime.MinValue
+                    && order.TargetDeliveryTime >= start && order.TargetDeliveryTime <= endInclusive)
+                .Select(order => new
+                {
+                    Date = order.TargetDeliveryTime!.Value.Date,
+                    IsTentative = order.IsDraft || order.IsTimeTbd,
+                    Roasts = order.OrderItems
+                        .Where(item => !order.IsDraft && !order.IsTimeTbd && item.Quantity > 0)
+                        .Select(item => new
+                        {
+                            item.Quantity,
+                            Name = item.FulfilledItemCategory != null
+                                ? item.FulfilledItemCategory.Name : item.ItemCategory!.Name,
+                            MinimumWeightKg = item.FulfilledItemCategory != null
+                                ? item.FulfilledItemCategory.MinimumWeightKg : item.ItemCategory!.MinimumWeightKg
+                        })
+                        .Where(item => item.MinimumWeightKg > 0)
+                        .ToList()
+                })
+                .ToListAsync(cancellationToken);
+
+            var byDate = bookings.ToLookup(booking => DateOnly.FromDateTime(booking.Date));
+            var days = Enumerable.Range(0, dayCount).Select(offset =>
+            {
+                var date = firstOfMonth.AddDays(offset);
+                var orders = byDate[date];
+                long wholeHeads = 0, bellies = 0, heavyweights = 0;
+                var wholeBySize = new Dictionary<string, (long Count, int SortOrder, bool IsHeavyweight)>(StringComparer.OrdinalIgnoreCase);
+                var bellyBySize = new Dictionary<string, (long Count, int SortOrder)>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var item in orders.SelectMany(order => order.Roasts))
+                {
+                    var label = item.Name.Trim();
+                    if (FreebiesHelper.IsBellyCategoryName(label, item.MinimumWeightKg))
+                    {
+                        bellies += item.Quantity;
+                        var sortOrder = (int)Math.Round(item.MinimumWeightKg * 10m);
+                        if (bellyBySize.TryGetValue(label, out var existing))
+                            bellyBySize[label] = (existing.Count + item.Quantity, Math.Min(existing.SortOrder, sortOrder));
+                        else
+                            bellyBySize[label] = (item.Quantity, sortOrder);
+                    }
+                    else if (item.MinimumWeightKg >= 13m)
+                    {
+                        wholeHeads += item.Quantity;
+                        var isHeavy = label.Equals("Jumbo", StringComparison.OrdinalIgnoreCase) ||
+                                      label.Equals("S. Jumbo", StringComparison.OrdinalIgnoreCase) ||
+                                      label.Equals("Super Jumbo", StringComparison.OrdinalIgnoreCase);
+                        if (isHeavy)
+                            heavyweights += item.Quantity;
+
+                        var sortOrder = WholeSizeSortOrder(label, item.MinimumWeightKg);
+                        if (wholeBySize.TryGetValue(label, out var existing))
+                            wholeBySize[label] = (existing.Count + item.Quantity, Math.Min(existing.SortOrder, sortOrder), existing.IsHeavyweight || isHeavy);
+                        else
+                            wholeBySize[label] = (item.Quantity, sortOrder, isHeavy);
+                    }
+                }
+
+                var wholeBreakdown = wholeBySize
+                    .Select(kvp => new OrderCalendarWholeSizeDto(kvp.Key, kvp.Value.Count, kvp.Value.SortOrder, kvp.Value.IsHeavyweight))
+                    .OrderBy(entry => entry.SortOrder)
+                    .ThenBy(entry => entry.SizeLabel, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                var bellyBreakdown = bellyBySize
+                    .Select(kvp => new OrderCalendarBellySizeDto(kvp.Key, kvp.Value.Count, kvp.Value.SortOrder))
+                    .OrderBy(entry => entry.SortOrder)
+                    .ThenBy(entry => entry.SizeLabel, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                return new OrderCalendarDayDto(date, wholeHeads, bellies, heavyweights,
+                    orders.Count(order => !order.IsTentative), orders.Count(order => order.IsTentative),
+                    PromoDateRules.IsPeakHoliday(date), wholeBreakdown, bellyBreakdown);
+            }).ToList();
+
+            var busiest = days.Where(day => day.WholeHeadsCount > 0)
+                .OrderByDescending(day => day.WholeHeadsCount).ThenBy(day => day.Date).FirstOrDefault();
+            return new(days, days.Sum(day => day.WholeHeadsCount), days.Sum(day => day.BellyCount),
+                days.Sum(day => day.HeavyweightCount), days.Sum(day => day.OrderCount),
+                busiest?.Date, busiest?.WholeHeadsCount ?? 0);
+        }
+
+        private static readonly string[] WholeSizeOrderDescending =
+        [
+            "S. Jumbo", "Jumbo", "XXL", "XL", "L", "M", "S", "XS", "XXS"
+        ];
+
+        private static int WholeSizeSortOrder(string label, decimal minWeightKg)
+        {
+            if (label.Equals("Super Jumbo", StringComparison.OrdinalIgnoreCase))
+                return 0;
+            var idx = Array.FindIndex(WholeSizeOrderDescending, candidate => candidate.Equals(label, StringComparison.OrdinalIgnoreCase));
+            return idx >= 0 ? idx : 1000 - (int)Math.Round(minWeightKg * 10m);
         }
 
         public async Task<List<PendingConfirmationDto>> GetPendingConfirmationsAsync()

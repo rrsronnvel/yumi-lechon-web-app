@@ -9,6 +9,7 @@ import {
   calculateBellySlotsUsed,
   canIncrementBellyFreebie,
   createDefaultBellyCokeSwap,
+  getPromoDateKind,
   hydrateBellyFreebiesFromOverrides,
 } from "../freebiesHelper.ts";
 
@@ -365,13 +366,27 @@ describe("December promo package parsing", () => {
   it("maps Bopis on Dec 24 to the peak Bopis package", () => {
     const draft = parsePromo("December 24, 2026 4:00 PM", "Dec 24/31 – Bopis");
     assert.strictEqual(draft.promoPackageCode, "DEC_PEAK_BOPIS");
-    assert.strictEqual(draft.promoPackageLabel, "Dec 24/31 – Bopis");
+    assert.strictEqual(draft.promoPackageLabel, "Dec 24, 25 & 31 – Bopis");
   });
 
   it("defaults a Dec 31 selection without Bopis to peak Dinuguan", () => {
     const draft = parsePromo("December 31, 2026 11:00 AM", "Peak Holiday Freebies");
     assert.strictEqual(draft.promoPackageCode, "DEC_PEAK_DINUGUAN");
-    assert.strictEqual(draft.promoPackageLabel, "Dec 24/31 – Dinuguan");
+    assert.strictEqual(draft.promoPackageLabel, "Dec 24, 25 & 31 – Dinuguan");
+  });
+
+  it("resolves and parses December 25 with the same peak promo packages as December 24 and 31", () => {
+    for (const day of [24, 25, 31]) {
+      assert.equal(getPromoDateKind(`2026-12-${day}T16:00`), "decemberPeak");
+      const bopis = parsePromo(`December ${day}, 2026 4:00 PM`, "Peak Holiday Freebies – Bopis");
+      const dinuguan = parsePromo(`December ${day}, 2026 4:00 PM`, "Peak Holiday Freebies");
+      assert.equal(bopis.promoPackageCode, "DEC_PEAK_BOPIS");
+      assert.equal(dinuguan.promoPackageCode, "DEC_PEAK_DINUGUAN");
+      assert.equal(bopis.freebiesOptOut, false);
+      assert.equal(dinuguan.freebiesOptOut, false);
+    }
+    assert.equal(getPromoDateKind("2026-12-26"), "decemberRegular");
+    assert.equal(getPromoDateKind("2026-11-25"), "regular");
   });
 });
 

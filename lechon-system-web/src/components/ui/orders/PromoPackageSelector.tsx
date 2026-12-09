@@ -6,6 +6,7 @@ import {
   createPromoPackageCounts,
   getPromoSlotsUsed,
   getPromoDateKind,
+  PEAK_PROMO_DATES_LABEL,
   parsePromoIncludedItems,
   PROMO_FREEBIE_ITEMS,
 } from "@/utils/freebiesHelper";
@@ -45,6 +46,7 @@ export default function PromoPackageSelector({
   const dateKind = getPromoDateKind(date);
   const { data: promos = [], isLoading } = usePromosForDate(date);
   const selected = promos.find((promo) => promo.code === value) ?? null;
+  const selectedItems = parsePromoIncludedItems(selected?.includedItemsJson);
 
   const grouped = useMemo(() => {
     const map = new Map<string, PromoPackage[]>();
@@ -91,7 +93,7 @@ export default function PromoPackageSelector({
       <div>
         <p className="text-xs font-black text-stone-950">
           {dateKind === "decemberPeak"
-            ? "🎄 Peak Holiday Freebies (Dec 24 & 31)"
+            ? `🎄 Peak Holiday Freebies (${PEAK_PROMO_DATES_LABEL})`
             : "🎄 Selected December Promo"}
         </p>
         <p className="mt-0.5 text-[10px] text-stone-600">
@@ -128,20 +130,19 @@ export default function PromoPackageSelector({
       {selected && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap gap-1.5">
-          {selected.discountAmount > 0 ? (
-            <span className="rounded-full border border-rose-300 bg-white px-2 py-1 text-[10px] font-bold text-rose-800">
-              1x Liver Sauce Only + ₱{selected.discountAmount.toLocaleString()} Discount / Whole Lechon
-            </span>
-          ) : (
-            formatPromoIncludedItems(parsePromoIncludedItems(selected.includedItemsJson)).map((label) => (
+            {formatPromoIncludedItems(selectedItems).map((label) => (
               <span key={label} className="rounded-full border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-900">
                 {label}
               </span>
-            ))
-          )}
+            ))}
+            {selected.discountAmount > 0 && (
+              <span className="rounded-full border border-rose-300 bg-white px-2 py-1 text-[10px] font-bold text-rose-800">
+                ₱{selected.discountAmount.toLocaleString()} Discount / Whole Lechon
+              </span>
+            )}
           </div>
 
-          {selected.discountAmount === 0 && getPromoSlotsUsed(parsePromoIncludedItems(selected.includedItemsJson)) > 1 && (
+          {selected.discountAmount === 0 && getPromoSlotsUsed(selectedItems) > 1 && (
             <div className="space-y-2 border-t border-stone-200 pt-2.5">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <button

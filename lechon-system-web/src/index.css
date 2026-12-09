@@ -3,6 +3,23 @@
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
 
+@media screen {
+    tr[data-capacity-spotlight] {
+        outline: 3px solid #d97706;
+        outline-offset: -3px;
+        animation: capacity-spotlight 2.8s ease-out both;
+    }
+
+    @keyframes capacity-spotlight {
+        0%, 74% { outline-color: #d97706; }
+        100% { outline-color: transparent; }
+    }
+}
+
+@media screen and (prefers-reduced-motion: reduce) {
+    tr[data-capacity-spotlight] { animation: none; }
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -147,4 +164,13 @@ input[type='number'] {
 .no-scrollbar {
   -ms-overflow-style: none !important;
   scrollbar-width: none !important;
+}
+
+/* Native modal dialog scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }

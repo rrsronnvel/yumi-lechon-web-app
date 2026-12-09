@@ -1,3 +1,5 @@
+import { getPromoDateKind, PEAK_PROMO_DATES_LABEL } from "./freebiesHelper.ts";
+
 export interface ItemCategory {
   id: number;
   name: string;
@@ -1163,11 +1165,7 @@ export function parseMessengerTextToDraft(
     }),
   );
 
-  const deliveryDate = targetDeliveryTime?.slice(0, 10) || "";
-  const deliveryMonth = Number(deliveryDate.slice(5, 7));
-  const deliveryDay = Number(deliveryDate.slice(8, 10));
-  const isDecember = deliveryMonth === 12;
-  const isDecemberPeak = isDecember && (deliveryDay === 24 || deliveryDay === 31);
+  const promoDateKind = getPromoDateKind(targetDeliveryTime);
   const wholeLechonQty = items.reduce((total, item) => {
     const category = activeCategories.find((candidate) => candidate.id === item.itemCategoryId);
     return category && category.minimumWeightKg >= 13
@@ -1185,13 +1183,11 @@ export function parseMessengerTextToDraft(
   let promoPackageCode: string | null = null;
   let promoPackageLabel: string | null = null;
 
-  if (isDecemberPeak && wholeLechonQty > 0) {
+  if (promoDateKind === "decemberPeak" && wholeLechonQty > 0) {
     const useBopis = /\bbopis\b/i.test(promoText);
     promoPackageCode = useBopis ? "DEC_PEAK_BOPIS" : "DEC_PEAK_DINUGUAN";
-    promoPackageLabel = useBopis
-      ? "Dec 24/31 – Bopis"
-      : "Dec 24/31 – Dinuguan";
-  } else if (isDecember && wholeLechonQty > 0) {
+    promoPackageLabel = `${PEAK_PROMO_DATES_LABEL} – ${useBopis ? "Bopis" : "Dinuguan"}`;
+  } else if (promoDateKind === "decemberRegular" && wholeLechonQty > 0) {
     if (/\boption\s*3\b|\b2,?000\s*cash\s*discount\b|\bless\s*2\s*k\b/i.test(promoText)) {
       promoPackageCode = "DEC_OPT3_LESS_2K";
       promoPackageLabel = "Option 3 – ₱2,000 Cash Discount";

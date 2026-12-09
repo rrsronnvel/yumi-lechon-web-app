@@ -80,7 +80,21 @@ const POLE_PALETTES = [
   },
 ] as const;
 
-export function getPoleColorPalette(poleLabel?: string | null) {
+const SQUEEZE_POLE_PALETTE = {
+  badge: "border-amber-500 bg-amber-50 text-amber-950",
+  hover: "hover:bg-amber-100",
+  dot: "bg-amber-600",
+  hex: "#B45309",
+  pillFillHex: "#92400E",
+  tintBgHex: "#FFFBEB",
+  seamHex: "#F59E0B",
+  bellyBadgeBgHex: "#FEF3C7",
+  bellyBadgeTextHex: "#78350F",
+  bellyBadgeBorderHex: "#B45309",
+} as const;
+
+export function getPoleColorPalette(poleLabel?: string | null, options?: { isSqueeze?: boolean }) {
+  if (options?.isSqueeze) return SQUEEZE_POLE_PALETTE;
   const letters = (poleLabel ?? "").replace(/^POLE\s+/i, "").trim().toUpperCase();
   if (!letters) return POLE_PALETTES[0];
   let index = 0;

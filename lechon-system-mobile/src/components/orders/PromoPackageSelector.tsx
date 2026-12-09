@@ -4,8 +4,10 @@ import { parsePromoItems, PromoPackageDto } from '../../hooks/usePromos';
 import {
   PROMO_KITCHEN_ITEMS,
   createPromoPackageCounts,
+  getPromoDateKind,
   getPromoSlotsUsed,
   normalizePromoKitchenCounts,
+  PEAK_PROMO_DATES_LABEL,
 } from '../../utils/freebiesHelper';
 
 interface PromoPackageSelectorProps {
@@ -23,8 +25,6 @@ interface PromoPackageSelectorProps {
   onPromoCountsChange?: (counts: Record<string, number>) => void;
 }
 
-const isDecemberDate = (date: string): boolean => /^\d{4}-12-\d{2}$/.test(date);
-
 export default function PromoPackageSelector({
   date,
   wholePigCount,
@@ -40,8 +40,8 @@ export default function PromoPackageSelector({
   onPromoCountsChange,
 }: PromoPackageSelectorProps) {
   const [isCustomExpanded, setIsCustomExpanded] = useState(false);
-  const day = Number(date.slice(8, 10));
-  const isPeak = isDecemberDate(date) && (day === 24 || day === 31);
+  const dateKind = getPromoDateKind(date);
+  const isPeak = dateKind === 'decemberPeak';
   const selectedPromo = promos.find((promo) => promo.code === selectedCode) ?? null;
   const groupedPromos = useMemo(() => {
     const groups = new Map<string, PromoPackageDto[]>();
@@ -76,7 +76,7 @@ export default function PromoPackageSelector({
     setIsCustomExpanded(Boolean(promoCustomized));
   }, [selectedCode, promoCustomized]);
 
-  if (!isDecemberDate(date) || wholePigCount <= 0) return null;
+  if (dateKind === 'regular' || wholePigCount <= 0) return null;
 
   const updatePromoCount = (item: string, delta: number) => {
     if (!onPromoCountsChange || (rawInnards && item === 'Dinuguan')) return;
@@ -92,7 +92,7 @@ export default function PromoPackageSelector({
     <View style={[styles.container, isPeak && styles.peakContainer]}>
       <Text style={[styles.title, isPeak && styles.peakTitle]}>
         {isPeak
-          ? '🎄 Peak Holiday Freebies (Dec 24 & 31)'
+          ? `🎄 Peak Holiday Freebies (${PEAK_PROMO_DATES_LABEL})`
           : '🎄 Selected December Promo'}
       </Text>
       <Text style={styles.subtitle}>

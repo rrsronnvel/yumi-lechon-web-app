@@ -30,7 +30,9 @@ public sealed record KitchenCapacityLoad(
     long PeakPitsDuringSlot, string PeakHourLabel, string FitsSummary, IReadOnlyList<string> FittingSizes,
     long PiggybackBellySlotsFree,
     IReadOnlyList<KitchenCapacityBreakdownItem>? LockedPoleItems = null,
-    IReadOnlyList<KitchenCapacityBreakdownItem>? StandaloneBellies = null);
+    IReadOnlyList<KitchenCapacityBreakdownItem>? StandaloneBellies = null,
+    IReadOnlyList<KitchenCapacityBreakdownItem>? BellyPoleItems = null,
+    KitchenNextOpenWave? NextOpenWave = null);
 
 public sealed record KitchenCapacityBreakdownItem(
     int OrderId, string OrderReference, string CustomerName, string Size, long Quantity,
@@ -38,7 +40,9 @@ public sealed record KitchenCapacityBreakdownItem(
     SuggestedPiggybackHost? SuggestedPiggybackHost = null,
     bool IsLocked = false, string? PoleLabel = null, DateTime? BellyPullOffTime = null,
     string? MatchType = null, int? HostShiftMinutes = null, int? BellyShiftMinutes = null,
-    string? BellyPriorityLabel = null, bool IsExplicitStandalone = false);
+    string? BellyPriorityLabel = null, bool IsExplicitStandalone = false,
+    bool IsAutoGrouped = false, bool IsSqueeze = false, int? MemberCount = null,
+    int? SafeCapacity = null, string? GroupSummary = null, DateTime? CookFinishTime = null);
 
 public sealed record SuggestedPiggybackHost(
     string PriorityLabel, string HostSize, DateTime HostSalangTime, string HostOrderReference, string HostCustomerName,
@@ -48,15 +52,72 @@ public sealed record KitchenCapacityDay(
     DateOnly Date, string Mode, bool IsHalfDayHoliday, KitchenBranch Branch,
     IReadOnlyList<KitchenBranch> ActiveBranches, IReadOnlyList<KitchenCapacityLoad> Batches,
     IReadOnlyList<KitchenCapacityLoad> TimeBlocks, long PeakConcurrentPits, long JumboCount, long SuperJumboCount,
-    IReadOnlyList<KitchenHourlyLoad> HourlyLoads);
+    IReadOnlyList<KitchenHourlyLoad> HourlyLoads, IReadOnlyList<KitchenHalfHourLoad> HalfHourLoads,
+    IReadOnlyList<ZeroPitBellyOpening>? ZeroPitBellyOpenings = null,
+    int TotalZeroPitBellySlots = 0);
+
+public sealed record ZeroPitBellyOpening(
+    string SourceType,
+    int AvailableCount,
+    DateTime HostSalangTime,
+    DateTime DepartureStart2To4Kg,
+    DateTime DepartureEnd2To4Kg,
+    DateTime DepartureStart5Kg,
+    DateTime DepartureEnd5Kg,
+    bool Supports5Kg,
+    string? PoleLabel,
+    int OrderId,
+    string OrderReference,
+    string CustomerName,
+    string SizeLabel,
+    int UnitIndex,
+    int MemberCount,
+    int SafeCapacity,
+    int ActiveHourStart,
+    IReadOnlyList<int> OverlappingHours,
+    int? Priority = null,
+    IReadOnlyList<int>? MemberPriorities = null,
+    bool IsLockedPole = false);
+
+public sealed record ZeroPitBellySuggestion(
+    string SourceType,
+    string Label,
+    DateTime HostSalangTime,
+    DateTime RecommendedDepartureTime,
+    DateTime RecommendedDeliveryTime,
+    int AvailableCount,
+    bool Supports5Kg,
+    string? PoleLabel = null,
+    string? SizeLabel = null,
+    int? MemberCount = null,
+    int? SafeCapacity = null,
+    string? Note = null,
+    DateTime? SafeDepartureWindowEnd = null,
+    int? AvailableSlotCount = null,
+    string? SourceSummary = null);
 
 public sealed record KitchenHourlyLoad(int Hour, string Label, long PeakPitsUsed, int MaxPits, string Status,
-    IReadOnlyList<KitchenHourlyRoast> ActiveRoasts, IReadOnlyList<KitchenPitClearing> ClearingPits);
+    IReadOnlyList<KitchenHourlyRoast> ActiveRoasts, IReadOnlyList<KitchenPitClearing> ClearingPits,
+    long EndOfHourPits, bool ClearsMidHour, long? MidHourLowPits, IReadOnlyList<KitchenFireCheckpoint> Checkpoints,
+    KitchenOpenWindow? OpenWindow);
+
+public sealed record KitchenFireCheckpoint(DateTime Time, long ActivePits, long FreePits);
+
+public sealed record KitchenHalfHourLoad(DateTime StartTime, long ActivePits, long FreePits, string Status, long ClearingCount,
+    IReadOnlyList<KitchenHourlyRoast> Roasts, KitchenOpenWindow? OpenWindow);
 
 public sealed record KitchenHourlyRoast(string OrderReference, string CustomerName, string Size, long Quantity,
-    DateTime SalangTime, DateTime DepartureTime);
+    DateTime SalangTime, DateTime CookFinishTime, DateTime DepartureTime,
+    bool IsBellyPoleGroup = false, string? PoleLabel = null, bool IsLockedPole = false,
+    bool IsSqueeze = false, string? MemberSummary = null);
 
-public sealed record KitchenPitClearing(DateTime DepartureTime, long PitsCleared, IReadOnlyList<KitchenHourlyRoast> Orders);
+public sealed record KitchenPitClearing(DateTime CookFinishTime, long PitsCleared, IReadOnlyList<KitchenHourlyRoast> Orders);
+
+public sealed record KitchenNextOpenWave(DateTime SalangTime, long FreePits);
+
+public sealed record KitchenOpenWindow(DateTime SalangTime, long FreePits, IReadOnlyList<KitchenBookableDeparture> Departures);
+
+public sealed record KitchenBookableDeparture(string SizeLabel, DateTime EarliestDeparture, DateTime LatestDeparture);
 
 public sealed record SuggestedKitchenSlot(
     DateOnly Date, DateTime TargetTime, DateTime RiderDepartureTime, string? BatchCode, string Label);
@@ -69,7 +130,13 @@ public sealed record KitchenCapacityEvaluation(
     DateTime EarliestAllowedSalangTime, DateTime? SuggestedEarliestDeliveryOrDepartureTime,
     IReadOnlyList<KitchenCrossBatchCollision> CrossBatchCollisions, bool IsPeakRecommenderDay,
     IReadOnlyList<KitchenSlotRecommendation> SlotRecommendations, IReadOnlyList<string> SmallerSizesThatFitRequestedTime,
-    KitchenConflictFreeDeparture? EarliestConflictFreeDeparture);
+    KitchenConflictFreeDeparture? EarliestConflictFreeDeparture,
+    IReadOnlyList<ZeroPitBellySuggestion>? ZeroPitBellySuggestions = null,
+    bool IsZeroPitBellyFit = false,
+    string? ZeroPitFitSourceLabel = null,
+    DateTime? ZeroPitFitSalangTime = null,
+    DateTime? ZeroPitFitDepartureWindowStart = null,
+    DateTime? ZeroPitFitDepartureWindowEnd = null);
 
 public sealed record KitchenSlotRecommendation(string SlotCode, string Label, DateTime DepartureTime,
     DateTime SuggestedDeliveryTime, string Status, long ProjectedPeakPits, int MaxPits, string Reason);

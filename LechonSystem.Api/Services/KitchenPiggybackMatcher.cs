@@ -26,6 +26,31 @@ internal static class KitchenPiggybackMatcher
     internal readonly record struct Window(DateTime Tahi, DateTime Salang, DateTime Departure, int SortPriority = 0);
     internal readonly record struct MatchResult(int BellyIndex, int HostIndex, SteelPoleSyncResult Sync);
 
+    internal readonly record struct BellyPoleWindow(
+        DateTime Tahi,
+        DateTime Salang,
+        DateTime Departure,
+        int SortPriority = 0,
+        bool HasEarlyApproval = false);
+
+    internal readonly record struct BellyPoleMemberSync(
+        int Index,
+        DateTime SyncedTahiTime,
+        DateTime SyncedSalangTime,
+        int ShiftMinutes);
+
+    internal readonly record struct BellyPoleGroupSyncResult(
+        bool IsValid,
+        string? ErrorMessage,
+        DateTime SyncedTahiTime,
+        DateTime SyncedSalangTime,
+        int SpreadMinutes,
+        IReadOnlyList<BellyPoleMemberSync> Members);
+
+    internal readonly record struct BellyAutoCluster(
+        IReadOnlyList<int> MemberIndices,
+        BellyPoleGroupSyncResult Sync);
+
     internal static bool IsEligibleHostSize(string? size) =>
         size?.Trim().ToUpperInvariant() is "XXS" or "XS" or "S" or "M";
 
@@ -181,32 +206,202 @@ internal static class KitchenPiggybackMatcher
         }
     }
 
+    internal static BellyPoleGroupSyncResult EvaluateBellyPoleGroupSync(
+        IReadOnlyList<BellyPoleWindow> members,
+        TimeSpan earliestSalangTimeOfDay,
+        int maxAllowedMembers = 4)
+    {
+        if (members.Count < 2)
+        {
+            return new(false, "A Belly-Only Steel Pole requires at least 2 bellies.", default, default, 0, []);
+        }
+        if (members.Count > maxAllowedMembers)
+        {
+            return new(false, $"A Belly-Only Steel Pole supports at most {maxAllowedMembers} bellies.", default, default, 0, []);
+        }
+
+        var minSalang = members.Min(m => m.Salang);
+        var maxSalang = members.Max(m => m.Salang);
+        var spreadSpan = maxSalang - minSalang;
+        var spreadMinutes = (int)Math.Round(spreadSpan.TotalMinutes);
+
+        if (spreadSpan > Tolerance)
+        {
+            return new(
+                false,
+                $"Belly-only pole requires baseline Salang times within ±30 minutes (currently {spreadMinutes}m spread).",
+                default,
+                minSalang,
+                spreadMinutes,
+                []);
+        }
+
+        var syncedSalang = minSalang;
+        var earliestMember = members
+            .OrderBy(m => m.Salang)
+            .ThenBy(m => m.Tahi)
+            .ThenBy(m => m.SortPriority)
+            .First();
+        var earliestBoundary = syncedSalang.Date.Add(earliestSalangTimeOfDay);
+        if (syncedSalang < earliestBoundary && !earliestMember.HasEarlyApproval)
+        {
+            return new(
+                false,
+                $"Belly-only pole rejected: synced Salang ({syncedSalang:h:mm tt}) would cross earlier than {earliestBoundary:h:mm tt} kitchen open without an approved early Salang.",
+                earliestMember.Tahi,
+                syncedSalang,
+                spreadMinutes,
+                []);
+        }
+
+        if (members.Any(m => syncedSalang >= m.Departure))
+        {
+            return new(
+                false,
+                "Belly-only pole rejected: synced Salang must be earlier than every member's departure or pickup time.",
+                earliestMember.Tahi,
+                syncedSalang,
+                spreadMinutes,
+                []);
+        }
+
+        var poleTahiOffset = earliestMember.Salang > earliestMember.Tahi
+            ? earliestMember.Salang - earliestMember.Tahi
+            : TimeSpan.Zero;
+        var syncedTahi = syncedSalang - poleTahiOffset;
+
+        var syncedMembers = new List<BellyPoleMemberSync>(members.Count);
+        for (var i = 0; i < members.Count; i++)
+        {
+            var m = members[i];
+            var shiftSpan = syncedSalang - m.Salang;
+            var shiftMinutes = (int)Math.Round(shiftSpan.TotalMinutes);
+            syncedMembers.Add(new BellyPoleMemberSync(i, syncedTahi, syncedSalang, shiftMinutes));
+        }
+
+        return new(
+            true,
+            null,
+            syncedTahi,
+            syncedSalang,
+            spreadMinutes,
+            syncedMembers);
+    }
+
+    internal static IReadOnlyList<BellyAutoCluster> AutoClusterBellies(
+        IReadOnlyList<BellyPoleWindow> bellies,
+        TimeSpan earliestSalangTimeOfDay,
+        int maxSafePerPole)
+    {
+        var limit = Math.Clamp(maxSafePerPole, 2, 4);
+        if (bellies.Count < 2)
+            return [];
+
+        var sortedIndices = Enumerable.Range(0, bellies.Count)
+            .OrderBy(i => bellies[i].Salang)
+            .ThenBy(i => bellies[i].Tahi)
+            .ThenBy(i => bellies[i].SortPriority)
+            .ThenBy(i => i)
+            .ToList();
+
+        var clusters = new List<BellyAutoCluster>();
+        var cursor = 0;
+        while (cursor < sortedIndices.Count)
+        {
+            var groupIndices = new List<int> { sortedIndices[cursor] };
+            var groupWindows = new List<BellyPoleWindow> { bellies[sortedIndices[cursor]] };
+            BellyPoleGroupSyncResult? bestSync = null;
+
+            for (var next = cursor + 1; next < sortedIndices.Count && groupIndices.Count < limit; next++)
+            {
+                var nextIdx = sortedIndices[next];
+                var nextWindow = bellies[nextIdx];
+                if ((nextWindow.Salang - groupWindows[0].Salang) > Tolerance)
+                    break;
+
+                var candidateWindows = new List<BellyPoleWindow>(groupWindows) { nextWindow };
+                var sync = EvaluateBellyPoleGroupSync(candidateWindows, earliestSalangTimeOfDay, limit);
+                if (!sync.IsValid)
+                    break;
+
+                groupIndices.Add(nextIdx);
+                groupWindows = candidateWindows;
+                bestSync = sync;
+            }
+
+            if (groupIndices.Count >= 2 && bestSync is { IsValid: true })
+            {
+                clusters.Add(new BellyAutoCluster(groupIndices, bestSync.Value));
+                cursor += groupIndices.Count;
+            }
+            else
+            {
+                cursor += 1;
+            }
+        }
+
+        return clusters;
+    }
+
     internal static List<T> OrderWithLockedPoles<T>(
         IReadOnlyList<T> rows,
         IReadOnlyList<(int HostKey, int BellyKey)> lockedPairs,
         Func<T, int> getKey,
         Func<T, (DateTime Salang, DateTime Tahi, int OrderItemId, int UnitIndex)> sortKey)
     {
-        if (rows.Count <= 1 || lockedPairs.Count == 0)
+        var groups = lockedPairs
+            .Select(pair => (IReadOnlyList<int>)new[] { pair.HostKey, pair.BellyKey })
+            .ToList();
+        return OrderWithPoles(rows, groups, getKey, sortKey);
+    }
+
+    internal static List<T> OrderWithPoles<T>(
+        IReadOnlyList<T> rows,
+        IReadOnlyList<IReadOnlyList<int>> poleGroups,
+        Func<T, int> getKey,
+        Func<T, (DateTime Salang, DateTime Tahi, int OrderItemId, int UnitIndex)> sortKey)
+    {
+        if (rows.Count <= 1 || poleGroups.Count == 0)
             return rows.OrderBy(sortKey).ToList();
 
         var byKey = rows.ToDictionary(getKey);
-        var bellyByHost = new Dictionary<int, T>();
-        var lockedBellyKeys = new HashSet<int>();
-        foreach (var (hostKey, bellyKey) in lockedPairs)
+        var followersByLeader = new Dictionary<int, List<T>>();
+        var attachedFollowerKeys = new HashSet<int>();
+
+        foreach (var group in poleGroups)
         {
-            if (hostKey == bellyKey || !byKey.ContainsKey(hostKey) || !byKey.TryGetValue(bellyKey, out var bellyRow))
+            if (group.Count < 2) continue;
+            var leaderKey = group[0];
+            if (!byKey.ContainsKey(leaderKey) || attachedFollowerKeys.Contains(leaderKey))
                 continue;
-            if (!lockedBellyKeys.Contains(bellyKey) && bellyByHost.TryAdd(hostKey, bellyRow))
-                lockedBellyKeys.Add(bellyKey);
+
+            var followers = new List<T>();
+            for (var i = 1; i < group.Count; i++)
+            {
+                var followerKey = group[i];
+                if (followerKey == leaderKey || !byKey.TryGetValue(followerKey, out var followerRow))
+                    continue;
+                if (attachedFollowerKeys.Add(followerKey))
+                    followers.Add(followerRow);
+            }
+
+            if (followers.Count > 0 && followersByLeader.TryAdd(leaderKey, followers))
+            {
+                // Leader owns these followers
+            }
+            else
+            {
+                foreach (var f in followers)
+                    attachedFollowerKeys.Remove(getKey(f));
+            }
         }
 
         var ordered = new List<T>(rows.Count);
-        foreach (var row in rows.Where(r => !lockedBellyKeys.Contains(getKey(r))).OrderBy(sortKey))
+        foreach (var row in rows.Where(r => !attachedFollowerKeys.Contains(getKey(r))).OrderBy(sortKey))
         {
             ordered.Add(row);
-            if (bellyByHost.TryGetValue(getKey(row), out var pairedBelly))
-                ordered.Add(pairedBelly);
+            if (followersByLeader.TryGetValue(getKey(row), out var followers))
+                ordered.AddRange(followers);
         }
         return ordered;
     }

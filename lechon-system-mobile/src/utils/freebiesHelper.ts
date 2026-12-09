@@ -25,6 +25,16 @@ export type PromoKitchenItem = (typeof PROMO_KITCHEN_ITEMS)[number];
 
 export type FreebieItem = (typeof FREEBIE_ITEMS)[number];
 
+export type PromoDateKind = "regular" | "decemberRegular" | "decemberPeak";
+export const PEAK_PROMO_DATES_LABEL = "Dec 24, 25 & 31";
+
+export const getPromoDateKind = (date?: string | null): PromoDateKind => {
+  const match = date?.slice(0, 10).match(/^\d{4}-(\d{2})-(\d{2})$/);
+  if (!match || Number(match[1]) !== 12) return "regular";
+  const day = Number(match[2]);
+  return day === 24 || day === 25 || day === 31 ? "decemberPeak" : "decemberRegular";
+};
+
 export interface PromoPackageLike {
   code?: string | null;
   name?: string | null;

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using System.Collections.Generic;
 using LechonSystem.Api.Services;
 using LechonSystem.Api.DTOs;
+using LechonSystem.Api.Common;
 
 namespace LechonSystem.Api.Controllers
 {
@@ -19,6 +20,20 @@ namespace LechonSystem.Api.Controllers
         {
             _dashboardService = dashboardService;
             _orderService = orderService;
+        }
+
+        [HttpGet("order-calendar")]
+        public async Task<ActionResult<OrderCalendarDto>> GetOrderCalendar(
+            [FromQuery] int? year, [FromQuery] int? month, CancellationToken cancellationToken)
+        {
+            var today = PhilippineTime.Today;
+            var calendarYear = year ?? today.Year;
+            var calendarMonth = month ?? today.Month;
+            if (calendarYear is < 1 or > 9999 || calendarMonth is < 1 or > 12)
+                return BadRequest(new { message = "Enter a valid calendar year and month." });
+
+            var firstOfMonth = new DateOnly(calendarYear, calendarMonth, 1);
+            return Ok(await _dashboardService.GetOrderCalendarAsync(firstOfMonth, cancellationToken));
         }
 
         [HttpGet("pending-confirmations")]

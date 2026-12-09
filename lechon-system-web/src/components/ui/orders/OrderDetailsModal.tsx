@@ -133,12 +133,13 @@ export default function OrderDetailsModal({
     () => parsePromoCustomization(orderDetails?.freebiesConfigJson),
     [orderDetails?.freebiesConfigJson],
   );
+  const promoPackage = promos?.find((promo) => promo.code === orderDetails?.promoPackageCode);
   const promoBadge = formatPromoBadge(
     orderDetails?.promoPackageCode,
-    orderDetails?.promoPackageLabel,
+    orderDetails?.promoPackageLabel || promoPackage?.name,
     promoCustomization.customized,
   );
-  const promoPackage = promos?.find((promo) => promo.code === orderDetails?.promoPackageCode);
+  const isDiscountPromo = (promoPackage?.discountAmount ?? 0) > 0 || orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K";
   const wholePigCount = useMemo(
     () =>
       (orderDetails?.orderItems || []).reduce((total: number, item: any) => (
@@ -576,7 +577,7 @@ export default function OrderDetailsModal({
                     <Badge
                       variant="outline"
                       className={`h-auto max-w-full whitespace-normal text-xs font-semibold py-1 ${
-                        orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K"
+                        isDiscountPromo
                           ? "bg-rose-50 text-rose-800 border-rose-300"
                           : "bg-emerald-50 text-emerald-800 border-emerald-300"
                       }`}

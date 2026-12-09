@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId, useMemo } from "react";
 import {
   Dialog,
   DialogContent,
@@ -11,9 +11,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
-import { useOverrideScheduleMutation, RoastingScheduleItem } from "@/hooks/useSchedules";
+import {
+  useOverrideScheduleMutation,
+  useResetSchedulesToAutoMutation,
+  type RoastingScheduleItem,
+  type ScheduleSnapshotRestorePayload,
+  type ScheduleUndoEntry,
+} from "@/hooks/useSchedules";
 import { useMenuCategories } from "@/hooks/useCms";
 import { useRidersQuery } from "@/hooks/useRiders";
+import type { RenderedKitchenRow } from "@/utils/dispatchRoster";
 import { getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
 import { Clock, User, MapPin, Package, FileText, Calendar } from "lucide-react";
 
@@ -24,6 +31,31 @@ interface InlineScheduleEditorModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editHead?: boolean;
+  allRows?: RenderedKitchenRow[];
+  onPushUndo?: (entry: ScheduleUndoEntry) => void;
+}
+
+interface PoleMemberSnapshotInfo {
+  scheduleId?: number;
+  orderItemId: number;
+  unitIndex: number;
+  priority: number | null;
+  tahiStartTime: string;
+  salangStartTime: string;
+  packagingStartTime?: string;
+  riderDepartureTime: string | null;
+  clearRiderDepartureTime: boolean;
+  isManualOverride: boolean;
+  effectiveCategoryId?: number;
+  targetDeliveryTime?: string;
+}
+
+interface PoleEditingContext {
+  poleLabel: string;
+  checkboxLabel: string;
+  poleScheduleIds: number[];
+  members: PoleMemberSnapshotInfo[];
+  hasAnyManualOverride: boolean;
 }
 
 const formatToHHMM = (timeString?: string | null): string => {
@@ -99,14 +131,204 @@ const buildIsoTime = (referenceDateStr: string | undefined, timeHHMM: string): s
   return `${orderDateStr}T${hours}:${minutes}:00`;
 };
 
+const timeToMinutes = (hhmm: string): number | null => {
+  if (!hhmm || !hhmm.includes(":")) return null;
+  const [h, m] = hhmm.split(":").map(Number);
+  if (isNaN(h) || isNaN(m)) return null;
+  return h * 60 + m;
+};
+
+const minutesToTime = (totalMinutes: number): string => {
+  const normalized = ((totalMinutes % 1440) + 1440) % 1440;
+  const h = Math.floor(normalized / 60);
+  const m = normalized % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+};
+
+function formatUndoPriorityPrefix(priorities: (number | null | undefined)[], fallbackRef: string): string {
+  const unique = [...new Set(priorities.filter((p): p is number => typeof p === "number" && p > 0))].sort(
+    (a, b) => a - b
+  );
+  if (unique.length === 0) return fallbackRef;
+  if (unique.length === 1) return `P${unique[0]}`;
+  const isContiguous = unique.every((p, idx) => idx === 0 || p === unique[idx - 1] + 1);
+  return isContiguous ? `P${unique[0]}–P${unique[unique.length - 1]}` : unique.map((p) => `P${p}`).join(", ");
+}
+
+function toSnapshotPayload(member: PoleMemberSnapshotInfo): ScheduleSnapshotRestorePayload {
+  return {
+    orderItemId: member.orderItemId,
+    unitIndex: member.unitIndex,
+    scheduleId: member.scheduleId,
+    tahiStartTime: member.tahiStartTime,
+    salangStartTime: member.salangStartTime,
+    packagingStartTime: member.packagingStartTime,
+    riderDepartureTime: member.riderDepartureTime,
+    clearRiderDepartureTime: member.clearRiderDepartureTime,
+    isManualOverride: member.isManualOverride,
+  };
+}
+
+function resolvePoleEditingContext(
+  item: RoastingScheduleItem | null,
+  allRows: RenderedKitchenRow[]
+): PoleEditingContext | null {
+  if (!item) return null;
+
+  const findRowByScheduleOrUnit = (
+    scheduleId?: number | null,
+    orderId?: number,
+    unitIndex?: number
+  ): RenderedKitchenRow | undefined => {
+    if (scheduleId != null) {
+      const byId = allRows.find((r) => r.item.id === scheduleId);
+      if (byId) return byId;
+    }
+    if (orderId != null && unitIndex != null) {
+      return allRows.find(
+        (r) =>
+          r.item.orderId === orderId &&
+          (r.item.orderUnitIndex ?? r.item.unitIndex ?? 1) === unitIndex
+      );
+    }
+    return undefined;
+  };
+
+  if (item.piggybackLink) {
+    const link = item.piggybackLink;
+    const hostRow =
+      findRowByScheduleOrUnit(link.hostScheduleId, link.hostOrderId, link.hostHeadIndex) ??
+      (!item.isBelly ? { item, priority: item.priority ?? null } : undefined);
+    const bellyRow =
+      findRowByScheduleOrUnit(link.bellyScheduleId, link.bellyOrderId, link.bellyUnitIndex) ??
+      (item.isBelly ? { item, priority: item.priority ?? null } : undefined);
+
+    const members: PoleMemberSnapshotInfo[] = [
+      {
+        scheduleId: link.hostScheduleId ?? hostRow?.item.id,
+        orderItemId: hostRow?.item.orderItemId ?? 0,
+        unitIndex: hostRow?.item.unitIndex ?? 1,
+        priority: hostRow?.priority ?? link.hostPriority ?? null,
+        tahiStartTime: link.originalHostTahiTime ?? hostRow?.item.tahiStartTime ?? link.syncedTahiTime,
+        salangStartTime: link.originalHostSalangTime ?? hostRow?.item.salangStartTime ?? link.syncedSalangTime,
+        packagingStartTime: hostRow?.item.packagingStartTime,
+        riderDepartureTime: hostRow?.item.riderDepartureTime ?? null,
+        clearRiderDepartureTime: hostRow ? hostRow.item.riderDepartureTime == null : false,
+        isManualOverride:
+          link.originalHostIsManualOverride ??
+          (link.matchType === "HostEarly" ? false : Boolean(hostRow?.item.isManualOverride)),
+        effectiveCategoryId: hostRow?.item.fulfilledItemCategoryId ?? hostRow?.item.bookedItemCategoryId,
+        targetDeliveryTime: hostRow?.item.targetDeliveryTime,
+      },
+      {
+        scheduleId: link.bellyScheduleId ?? bellyRow?.item.id,
+        orderItemId: bellyRow?.item.orderItemId ?? 0,
+        unitIndex: bellyRow?.item.unitIndex ?? 1,
+        priority: bellyRow?.priority ?? link.bellyPriority ?? null,
+        tahiStartTime: link.originalBellyTahiTime ?? bellyRow?.item.tahiStartTime ?? link.syncedTahiTime,
+        salangStartTime: link.originalBellySalangTime ?? bellyRow?.item.salangStartTime ?? link.syncedSalangTime,
+        packagingStartTime: bellyRow?.item.packagingStartTime,
+        riderDepartureTime: bellyRow?.item.riderDepartureTime ?? null,
+        clearRiderDepartureTime: bellyRow ? bellyRow.item.riderDepartureTime == null : false,
+        isManualOverride: link.originalBellyIsManualOverride ?? Boolean(bellyRow?.item.isManualOverride),
+        effectiveCategoryId: bellyRow?.item.fulfilledItemCategoryId ?? bellyRow?.item.bookedItemCategoryId,
+        targetDeliveryTime: bellyRow?.item.targetDeliveryTime,
+      },
+    ];
+
+    const poleScheduleIds = members
+      .map((m) => m.scheduleId)
+      .filter((id): id is number => typeof id === "number" && id > 0);
+    const hasExplicitLinkMod =
+      link.originalHostIsManualOverride !== undefined || link.originalBellyIsManualOverride !== undefined;
+    const hasAnyManualOverride = hasExplicitLinkMod
+      ? Boolean(link.originalHostIsManualOverride || link.originalBellyIsManualOverride)
+      : Boolean(
+          (hostRow?.item.isManualOverride && link.matchType !== "HostEarly") ||
+            bellyRow?.item.isManualOverride
+        );
+
+    return {
+      poleLabel: link.poleLabel,
+      checkboxLabel: `Shift entire ${link.poleLabel} together (Host + Belly)`,
+      poleScheduleIds,
+      members,
+      hasAnyManualOverride,
+    };
+  }
+
+  if (item.bellyPoleGroup) {
+    const group = item.bellyPoleGroup;
+    const members: PoleMemberSnapshotInfo[] =
+      group.members.length > 0
+        ? group.members.map((m) => {
+            const row =
+              findRowByScheduleOrUnit(m.scheduleId, m.orderId, m.unitIndex) ??
+              (m.scheduleId === item.id ||
+              (m.orderId === item.orderId && m.unitIndex === (item.orderUnitIndex ?? item.unitIndex ?? 1))
+                ? { item, priority: item.priority ?? null }
+                : undefined);
+            return {
+              scheduleId: m.scheduleId ?? row?.item.id,
+              orderItemId: row?.item.orderItemId ?? 0,
+              unitIndex: row?.item.unitIndex ?? m.unitIndex,
+              priority: row?.priority ?? m.priority ?? null,
+              tahiStartTime: m.baseTahiTime ?? row?.item.tahiStartTime ?? group.syncedTahiTime,
+              salangStartTime: m.baseSalangTime ?? row?.item.salangStartTime ?? group.syncedSalangTime,
+              packagingStartTime: row?.item.packagingStartTime,
+              riderDepartureTime: row?.item.riderDepartureTime ?? m.riderDepartureTime ?? null,
+              clearRiderDepartureTime: row ? row.item.riderDepartureTime == null : false,
+              isManualOverride: Boolean(m.originalIsManualOverride || row?.item.isManualOverride),
+              effectiveCategoryId: row?.item.fulfilledItemCategoryId ?? row?.item.bookedItemCategoryId,
+              targetDeliveryTime: row?.item.targetDeliveryTime,
+            };
+          })
+        : allRows
+            .filter((r) => r.item.bellyPoleGroup?.groupKey === group.groupKey)
+            .map((row) => ({
+              scheduleId: row.item.id,
+              orderItemId: row.item.orderItemId ?? row.item.id,
+              unitIndex: row.item.unitIndex ?? 1,
+              priority: row.priority,
+              tahiStartTime: row.item.tahiStartTime,
+              salangStartTime: row.item.salangStartTime,
+              packagingStartTime: row.item.packagingStartTime,
+              riderDepartureTime: row.item.riderDepartureTime ?? null,
+              clearRiderDepartureTime: row.item.riderDepartureTime == null,
+              isManualOverride: Boolean(row.item.isManualOverride),
+              effectiveCategoryId: row.item.fulfilledItemCategoryId ?? row.item.bookedItemCategoryId,
+              targetDeliveryTime: row.item.targetDeliveryTime,
+            }));
+
+    const count = group.memberCount || members.length;
+    const poleScheduleIds = members
+      .map((m) => m.scheduleId)
+      .filter((id): id is number => typeof id === "number" && id > 0);
+    const hasAnyManualOverride = members.some((m) => m.isManualOverride);
+
+    return {
+      poleLabel: group.poleLabel,
+      checkboxLabel: `Shift entire ${group.poleLabel} together (${count} ${count === 1 ? "belly" : "bellies"})`,
+      poleScheduleIds,
+      members,
+      hasAnyManualOverride,
+    };
+  }
+
+  return null;
+}
+
 export function InlineScheduleEditorModal({
   item,
   open,
   onOpenChange,
   editHead = false,
+  allRows = [],
+  onPushUndo,
 }: InlineScheduleEditorModalProps) {
   const { data: registeredRiders = [] } = useRidersQuery();
   const { data: menuCategories = [] } = useMenuCategories();
+  const shiftPoleCheckboxId = useId();
 
   const [tahiTime, setTahiTime] = useState("");
   const [salangTime, setSalangTime] = useState("");
@@ -114,26 +336,118 @@ export function InlineScheduleEditorModal({
   const [remarks, setRemarks] = useState("");
   const [customWeightDisplay, setCustomWeightDisplay] = useState("");
   const [fulfilledCategoryId, setFulfilledCategoryId] = useState<number | null>(null);
+  const [shiftEntirePole, setShiftEntirePole] = useState(true);
+  const [hasManuallyEditedTahi, setHasManuallyEditedTahi] = useState(false);
+  const [tahiLeadMinutes, setTahiLeadMinutes] = useState<number | null>(null);
 
-  const timeToMinutes = (hhmm: string): number | null => {
-    if (!hhmm || !hhmm.includes(":")) return null;
-    const [h, m] = hhmm.split(":").map(Number);
-    if (isNaN(h) || isNaN(m)) return null;
-    return h * 60 + m;
+  const overrideMutation = useOverrideScheduleMutation();
+  const resetAutoMutation = useResetSchedulesToAutoMutation();
+
+  const poleContext = useMemo(() => resolvePoleEditingContext(item, allRows), [item, allRows]);
+
+  useEffect(() => {
+    if (item && open) {
+      const initialTahi = formatToHHMM(
+        item.piggybackLink?.syncedTahiTime ?? item.bellyPoleGroup?.syncedTahiTime ?? item.tahiStartTime
+      );
+      const initialSalang = formatToHHMM(
+        item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime ?? item.salangStartTime
+      );
+      setTahiTime(initialTahi);
+      setSalangTime(initialSalang);
+      setDepartureTime(
+        formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime)
+      );
+      setRemarks(item.remarks || "");
+      setCustomWeightDisplay(item.customWeightDisplay || "");
+      setFulfilledCategoryId(item.fulfilledItemCategoryId ?? null);
+      setShiftEntirePole(true);
+      setHasManuallyEditedTahi(false);
+      const tahiMins = timeToMinutes(initialTahi);
+      const salangMins = timeToMinutes(initialSalang);
+      setTahiLeadMinutes(
+        tahiMins !== null && salangMins !== null && salangMins >= tahiMins
+          ? salangMins - tahiMins
+          : null
+      );
+    }
+  }, [item, open]);
+
+  if (!item) return null;
+
+  const targetId = item.orderItemId || item.id;
+  const riderName = editHead ? getHeadRider(item).name : namedRider(item.riderName);
+  const riderPhone = registeredRiders.find((rider) => sameRider(rider.fullName, riderName))?.phoneNumber;
+  const initialTahiHHMM = formatToHHMM(
+    item.piggybackLink?.syncedTahiTime ?? item.bellyPoleGroup?.syncedTahiTime ?? item.tahiStartTime
+  );
+  const initialSalangHHMM = formatToHHMM(
+    item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime ?? item.salangStartTime
+  );
+  const initialDepartureHHMM = formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime);
+
+  const isMemberClockShifted = (member: {
+    effectiveCategoryId?: number;
+    salangStartTime?: string;
+    tahiStartTime?: string;
+    riderDepartureTime?: string | null;
+    targetDeliveryTime?: string;
+  }): boolean => {
+    const cat = menuCategories.find((c) => c.id === member.effectiveCategoryId);
+    if (!cat) return false;
+    const depHHMM = formatToHHMM(member.riderDepartureTime ?? member.targetDeliveryTime);
+    const depMins = timeToMinutes(depHHMM);
+    const salangMins = timeToMinutes(formatToHHMM(member.salangStartTime));
+    const tahiMins = timeToMinutes(formatToHHMM(member.tahiStartTime));
+    if (depMins === null || salangMins === null || tahiMins === null) return false;
+    const expectedSalang = ((depMins - 30 - (cat.salangDurationMinutes ?? 180)) % 1440 + 1440) % 1440;
+    const expectedTahi = ((expectedSalang - (cat.tahiDurationMinutes ?? 60)) % 1440 + 1440) % 1440;
+    return salangMins !== expectedSalang || tahiMins !== expectedTahi;
   };
 
-  const minutesToTime = (totalMinutes: number): string => {
-    const normalized = ((totalMinutes % 1440) + 1440) % 1440;
-    const h = Math.floor(normalized / 60);
-    const m = normalized % 60;
-    return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+  const singleMemberBaseline = poleContext
+    ? poleContext.members.find(
+        (m) =>
+          m.scheduleId === item.id ||
+          (m.orderItemId === targetId && m.unitIndex === (item.unitIndex ?? 1))
+      )
+    : undefined;
+
+  const singleRowModOrShifted = Boolean(
+    singleMemberBaseline
+      ? singleMemberBaseline.isManualOverride || isMemberClockShifted(singleMemberBaseline)
+      : item.isManualOverride ||
+          isMemberClockShifted({
+            effectiveCategoryId: item.fulfilledItemCategoryId ?? item.bookedItemCategoryId,
+            salangStartTime: item.salangStartTime,
+            tahiStartTime: item.tahiStartTime,
+            riderDepartureTime: item.riderDepartureTime,
+            targetDeliveryTime: item.targetDeliveryTime,
+          })
+  );
+
+  const showResetToAutoButton = poleContext && shiftEntirePole
+    ? poleContext.hasAnyManualOverride || poleContext.members.some((m) => isMemberClockShifted(m))
+    : singleRowModOrShifted;
+
+  const handleSalangChange = (nextSalang: string) => {
+    setSalangTime(nextSalang);
+    if (hasManuallyEditedTahi || tahiLeadMinutes === null) return;
+    const nextSalangMins = timeToMinutes(nextSalang);
+    if (nextSalangMins === null) return;
+    setTahiTime(minutesToTime(nextSalangMins - tahiLeadMinutes));
+  };
+
+  const handleTahiChange = (nextTahi: string) => {
+    setTahiTime(nextTahi);
+    setHasManuallyEditedTahi(true);
   };
 
   const autoComputeProductionTimes = () => {
-    const effectiveCatId = fulfilledCategoryId ?? item?.bookedItemCategoryId;
+    const effectiveCatId = fulfilledCategoryId ?? item.bookedItemCategoryId;
     const targetCategory = menuCategories.find((category) => category.id === effectiveCatId);
     const anchorMinutes = timeToMinutes(
-      departureTime || formatToHHMM(item?.riderDepartureTime ?? item?.targetDeliveryTime)
+      departureTime || formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime)
     );
     if (anchorMinutes === null) return;
 
@@ -144,13 +458,15 @@ export function InlineScheduleEditorModal({
     const newSalangMinutes = packagingMinutes - salangDuration;
     setSalangTime(minutesToTime(newSalangMinutes));
     setTahiTime(minutesToTime(newSalangMinutes - tahiDuration));
+    setHasManuallyEditedTahi(false);
+    setTahiLeadMinutes(tahiDuration);
   };
 
   const handleSubstitutionChange = (newCatId: number | null, fallbackBookedCatId?: number) => {
     setFulfilledCategoryId(newCatId);
 
     // Dynamic Schedule Recalculation (Auto-Shift Tahi & Salang Earlier) on Size Upgrade / Substitution
-    const effectiveCatId = newCatId ?? (item?.bookedItemCategoryId || fallbackBookedCatId);
+    const effectiveCatId = newCatId ?? (item.bookedItemCategoryId || fallbackBookedCatId);
     const targetCategory = menuCategories.find((c) => c.id === effectiveCatId);
 
     if (targetCategory) {
@@ -158,7 +474,7 @@ export function InlineScheduleEditorModal({
       const tahiDuration = targetCategory.tahiDurationMinutes ?? 60;
       const packagingDuration = 30;
 
-      const anchorHHMM = departureTime || formatToHHMM(item?.riderDepartureTime ?? item?.targetDeliveryTime);
+      const anchorHHMM = departureTime || formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime);
       const anchorMinutes = timeToMinutes(anchorHHMM);
 
       if (anchorMinutes !== null) {
@@ -168,33 +484,62 @@ export function InlineScheduleEditorModal({
 
         setSalangTime(minutesToTime(newSalangMinutes));
         setTahiTime(minutesToTime(newTahiMinutes));
+        setHasManuallyEditedTahi(false);
+        setTahiLeadMinutes(tahiDuration);
       }
     }
   };
 
-  const overrideMutation = useOverrideScheduleMutation();
+  const buildUndoEntry = (
+    actionNoun: string,
+    applyToWholePole: boolean
+  ): ScheduleUndoEntry | null => {
+    const clickedRowSnapshot: ScheduleSnapshotRestorePayload = singleMemberBaseline
+      ? toSnapshotPayload(singleMemberBaseline)
+      : {
+          orderItemId: targetId,
+          unitIndex: item.unitIndex ?? 1,
+          scheduleId: item.id,
+          tahiStartTime: item.tahiStartTime,
+          salangStartTime: item.salangStartTime,
+          packagingStartTime: item.packagingStartTime,
+          riderDepartureTime: item.riderDepartureTime ?? null,
+          clearRiderDepartureTime: item.riderDepartureTime == null,
+          isManualOverride: Boolean(item.isManualOverride),
+        };
 
-  useEffect(() => {
-    if (item && open) {
-      setTahiTime(formatToHHMM(item.tahiStartTime));
-      setSalangTime(formatToHHMM(item.salangStartTime));
-      setDepartureTime(
-        formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime)
-      );
-      setRemarks(item.remarks || "");
-      setCustomWeightDisplay(item.customWeightDisplay || "");
-      setFulfilledCategoryId(item.fulfilledItemCategoryId ?? null);
-    }
-  }, [item, open]);
+    const snapshots =
+      applyToWholePole && poleContext && poleContext.members.length > 0
+        ? poleContext.members.map(toSnapshotPayload)
+        : [clickedRowSnapshot];
 
-  if (!item) return null;
+    const clickedRowPriority =
+      allRows.find((r) => r.item.id === item.id)?.priority ?? item.priority ?? null;
+    const priorities =
+      applyToWholePole && poleContext
+        ? poleContext.members.map((m) => m.priority)
+        : [clickedRowPriority];
+    const fallbackRef = `#${item.orderReference || item.orderId || item.id}`;
+    const prefix = formatUndoPriorityPrefix(priorities, fallbackRef);
 
-  const targetId = item.orderItemId || item.id;
-  const riderName = editHead ? getHeadRider(item).name : namedRider(item.riderName);
-  const riderPhone = registeredRiders.find((rider) => sameRider(rider.fullName, riderName))?.phoneNumber;
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      label: `${prefix} ${actionNoun}`,
+      primaryOrderItemId: targetId,
+      primaryUnitIndex: editHead ? item.unitIndex : undefined,
+      snapshots,
+    };
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const salangChanged = salangTime !== initialSalangHHMM;
+    const tahiChanged = tahiTime !== initialTahiHHMM;
+    const departureChanged = departureTime !== initialDepartureHHMM;
+    const willShiftPole = Boolean(poleContext && shiftEntirePole && (salangChanged || tahiChanged));
+    const actionNoun = salangChanged ? "Salang" : tahiChanged ? "Tahi" : departureChanged ? "Departure" : null;
+    const pendingUndo = actionNoun ? buildUndoEntry(actionNoun, willShiftPole) : null;
 
     try {
       const refDate = item.targetDeliveryTime || undefined;
@@ -210,10 +555,18 @@ export function InlineScheduleEditorModal({
         remarks: remarks.trim() || undefined,
         customWeightDisplay,
         fulfilledItemCategoryId: fulfilledCategoryId ?? 0,
+        shiftEntirePole: Boolean(poleContext && shiftEntirePole),
+        poleScheduleIds: poleContext && shiftEntirePole ? poleContext.poleScheduleIds : undefined,
       });
 
+      if (pendingUndo && onPushUndo) {
+        onPushUndo(pendingUndo);
+      }
+
       toast.success(
-        `Schedule overridden for ${item.customerName || `Order #${item.orderId || item.id}`}`
+        willShiftPole && poleContext
+          ? `Shifted ${poleContext.poleLabel} timings together`
+          : `Schedule overridden for ${item.customerName || `Order #${item.orderId || item.id}`}`
       );
       onOpenChange(false);
     } catch (err: unknown) {
@@ -227,13 +580,64 @@ export function InlineScheduleEditorModal({
     }
   };
 
+  const handleResetToAutoClock = async () => {
+    const applyWholePole = Boolean(poleContext && shiftEntirePole);
+    const pendingUndo = buildUndoEntry("Reset Auto", applyWholePole);
+
+    try {
+      const targets =
+        applyWholePole && poleContext
+          ? poleContext.members.map((m) => ({
+              orderItemId: m.orderItemId,
+              unitIndex: m.unitIndex,
+              scheduleId: m.scheduleId,
+            }))
+          : [
+              {
+                orderItemId: targetId,
+                unitIndex: item.unitIndex ?? 1,
+                scheduleId: item.id,
+              },
+            ];
+
+      await resetAutoMutation.mutateAsync({
+        orderItemId: targetId,
+        unitIndex: item.unitIndex ?? 1,
+        scheduleId: item.id,
+        resetEntirePole: applyWholePole,
+        targets,
+      });
+
+      if (pendingUndo && onPushUndo) {
+        onPushUndo(pendingUndo);
+      }
+
+      toast.success(
+        applyWholePole && poleContext
+          ? `Reset ${poleContext.poleLabel} to auto clock.`
+          : `Reset schedule to auto clock for ${item.customerName || `Order #${item.orderId || item.id}`}.`
+      );
+      onOpenChange(false);
+    } catch (err: unknown) {
+      if (axios.isAxiosError(err)) {
+        toast.error(
+          err.response?.data?.message || "Failed to reset schedule to auto clock."
+        );
+      } else {
+        toast.error("Failed to reset schedule to auto clock.");
+      }
+    }
+  };
+
+  const isBusy = overrideMutation.isPending || resetAutoMutation.isPending;
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <div className="flex items-center gap-2">
             <Clock className="w-5 h-5 text-amber-600" />
-            <DialogTitle>Production & Logistics Override</DialogTitle>
+            <DialogTitle>Production &amp; Logistics Override</DialogTitle>
           </div>
           <DialogDescription>
             Adjust production timings or remarks for Order #{item.orderReference || item.orderId || item.id}{editHead && (item.unitTotal ?? 1) > 1 ? ` · Head ${item.unitIndex}/${item.unitTotal}` : ""}.
@@ -251,7 +655,7 @@ export function InlineScheduleEditorModal({
             </div>
             <div className="space-y-0.5">
               <span className="text-muted-foreground flex items-center gap-1 font-medium">
-                <Package className="w-3.5 h-3.5" /> Size & Weight
+                <Package className="w-3.5 h-3.5" /> Size &amp; Weight
               </span>
               <p className="font-semibold text-slate-900 text-sm">
                 {item.size || "-"} {item.weight ? `(${item.weight.replace(/\s*kg\b/gi, "").replace(/\.00\b/g, "").replace(/\.0\b/g, "").trim()})` : ""}
@@ -279,6 +683,31 @@ export function InlineScheduleEditorModal({
 
         {/* Form Inputs */}
         <form onSubmit={handleSubmit} className="space-y-4 pt-1">
+          {poleContext && (
+            <div className="rounded-lg border border-teal-300 bg-teal-50/70 px-3 py-2.5">
+              <label
+                htmlFor={shiftPoleCheckboxId}
+                className="flex min-h-[28px] cursor-pointer items-start gap-2.5 text-xs font-bold text-teal-950"
+              >
+                <input
+                  id={shiftPoleCheckboxId}
+                  type="checkbox"
+                  checked={shiftEntirePole}
+                  onChange={(e) => setShiftEntirePole(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-teal-500 text-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
+                />
+                <span>
+                  {poleContext.checkboxLabel}
+                  <span className="mt-0.5 block text-[11px] font-normal text-teal-900">
+                    {shiftEntirePole
+                      ? "Shifts Tahi & Salang across all pole members together without breaking the pole. Remarks, Rider & Departure apply only to this row."
+                      : "Unchecked: updates only this row and may re-cluster or unlink it from the pole."}
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+
           <div className="flex justify-end">
             <Button
               type="button"
@@ -299,7 +728,7 @@ export function InlineScheduleEditorModal({
                 id="tahiTime"
                 type="time"
                 value={tahiTime}
-                onChange={(e) => setTahiTime(e.target.value)}
+                onChange={(e) => handleTahiChange(e.target.value)}
                 className="font-mono text-sm"
               />
             </div>
@@ -312,7 +741,7 @@ export function InlineScheduleEditorModal({
                 id="salangTime"
                 type="time"
                 value={salangTime}
-                onChange={(e) => setSalangTime(e.target.value)}
+                onChange={(e) => handleSalangChange(e.target.value)}
                 className="font-mono text-sm"
               />
             </div>
@@ -434,18 +863,29 @@ export function InlineScheduleEditorModal({
             />
           </div>
 
-          <DialogFooter className="pt-3">
+          <DialogFooter className="pt-3 sm:items-center">
+            {showResetToAutoButton && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleResetToAutoClock}
+                disabled={isBusy}
+                className="border-slate-300 bg-white text-xs font-bold text-slate-800 hover:bg-slate-100 sm:mr-auto"
+              >
+                {resetAutoMutation.isPending ? "Resetting..." : "↺ Reset to Auto Clock"}
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
               onClick={() => onOpenChange(false)}
-              disabled={overrideMutation.isPending}
+              disabled={isBusy}
             >
               Cancel
             </Button>
             <Button
               type="submit"
-              disabled={overrideMutation.isPending}
+              disabled={isBusy}
               className="bg-amber-600 hover:bg-amber-700 text-white"
             >
               {overrideMutation.isPending ? "Saving..." : "Save Overrides"}

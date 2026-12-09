@@ -31,6 +31,10 @@ import { toast } from "sonner";
 import { useCustomerLookup } from "@/hooks/useCustomers";
 import { useAssignRider } from "@/hooks/useLogistics";
 import { useRidersQuery } from "@/hooks/useRiders";
+import {
+  isStorePickupAddressPlaceholder,
+  sanitizeAddressForFulfillment,
+} from "@/utils/fulfillmentAddress";
 import { evaluateDuplicateOrders, formatCalendarDateLabel } from "@/utils/similarityHelper";
 import {
   getCurrentPhilippineYear,
@@ -408,7 +412,7 @@ export default function EditOrderForm({
         riderDepartureTime: formattedDeparture,
         contactNumber: hydratedPhones[0] || "",
         contactNumber2: hydratedPhones.slice(1).join(","),
-        deliveryAddress: order.deliveryAddress || "",
+        deliveryAddress: sanitizeAddressForFulfillment(order.deliveryAddress, resolvedFulfillment),
         remarks: order.remarks || "",
         price: order.price || 0,
         deliveryFee: order.deliveryFee ?? 0,
@@ -588,6 +592,14 @@ export default function EditOrderForm({
   const handleFulfillmentChange = (nextFulfillment: number) => {
     if (Number(form.getValues("fulfillment")) === nextFulfillment) return;
     form.setValue("fulfillment", nextFulfillment, { shouldDirty: true, shouldValidate: true });
+    if (nextFulfillment === 1 || nextFulfillment === 2) {
+      if (isStorePickupAddressPlaceholder(form.getValues("deliveryAddress"))) {
+        form.setValue("deliveryAddress", "", {
+          shouldDirty: true,
+          shouldValidate: true,
+        });
+      }
+    }
     if (nextFulfillment === 0 || nextFulfillment === 2) {
       form.setValue("deliveryFee", 0, {
         shouldValidate: true,
@@ -597,6 +609,7 @@ export default function EditOrderForm({
         shouldValidate: true,
         shouldDirty: true,
       });
+      setAssignedRiderName("");
     }
   };
 
@@ -927,7 +940,9 @@ export default function EditOrderForm({
       }
       if (
         (fulfillmentNum === 1 || fulfillmentNum === 2) &&
-        (!data.deliveryAddress || data.deliveryAddress.trim() === "")
+        (!data.deliveryAddress ||
+          data.deliveryAddress.trim() === "" ||
+          isStorePickupAddressPlaceholder(data.deliveryAddress))
       ) {
         toast.error("Delivery Address required", {
           description: "Delivery address is required for delivery/courier orders.",
@@ -1006,7 +1021,8 @@ export default function EditOrderForm({
       price: isNonLechonMode ? addOnsTotal : lechonSubtotal,
       fulfillment: fulfillmentNum,
       deliveryAddress:
-        data.deliveryAddress?.trim() || (fulfillmentNum === 0 ? "Store Pickup" : null),
+        sanitizeAddressForFulfillment(data.deliveryAddress, fulfillmentNum) ||
+        (fulfillmentNum === 0 ? "Store Pickup" : null),
       deliveryFee: Number(data.deliveryFee) || 0,
       addOns: combinedAddOns,
       downpaymentMethod:

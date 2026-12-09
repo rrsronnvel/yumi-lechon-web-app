@@ -12,6 +12,10 @@ import { useCustomerLookup } from "@/hooks/useCustomers";
 import { AssistedByAdminField } from "./AssistedByAdminField";
 import { useKitchenCapacityBooking } from "@/hooks/useKitchenCapacityBooking";
 import {
+  isStorePickupAddressPlaceholder,
+  sanitizeAddressForFulfillment,
+} from "@/utils/fulfillmentAddress";
+import {
   evaluateDuplicateOrders,
   formatCalendarDateLabel,
   isPlaceholderPhone,
@@ -333,6 +337,12 @@ export default function OrderForm({
     if (watchedFulfillment === 0 || watchedFulfillment === 2) {
       form.setValue("deliveryFee", 0, { shouldValidate: true });
       form.setValue("distanceKm", 0, { shouldValidate: true });
+    }
+    if (
+      (watchedFulfillment === 1 || watchedFulfillment === 2) &&
+      isStorePickupAddressPlaceholder(form.getValues("address"))
+    ) {
+      form.setValue("address", "", { shouldValidate: true, shouldDirty: true });
     }
   }, [watchedFulfillment, form]);
 
@@ -980,6 +990,10 @@ export default function OrderForm({
       ? `${primaryPhone},${secondaryPhone}`
       : primaryPhone;
 
+    const sanitizedPosAddress =
+      sanitizeAddressForFulfillment(data.address, fulfillmentNum) ||
+      (fulfillmentNum === 0 ? "Store Pickup" : null);
+
     const payload = {
       ...capacity.orderFields,
       isDraft: Boolean(data.isDraft || data.isTimeTbd),
@@ -994,10 +1008,8 @@ export default function OrderForm({
       targetDeliveryTime: data.targetDeliveryTime ? data.targetDeliveryTime : null,
       riderDepartureTime: effectiveRiderDeparture,
       fulfillment: fulfillmentNum,
-      address:
-        data.address?.trim() || (fulfillmentNum === 0 ? "Store Pickup" : null),
-      deliveryAddress:
-        data.address?.trim() || (fulfillmentNum === 0 ? "Store Pickup" : null),
+      address: sanitizedPosAddress,
+      deliveryAddress: sanitizedPosAddress,
       remarks: data.remarks || "",
       price:
         computedRoastSubtotal > 0

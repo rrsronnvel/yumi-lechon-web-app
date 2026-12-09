@@ -39,6 +39,9 @@ public class LechonDbContext : DbContext
     public DbSet<SalesAdmin> SalesAdmins => Set<SalesAdmin>();
     public DbSet<PiggybackPoleLink> PiggybackPoleLinks => Set<PiggybackPoleLink>();
     public DbSet<PiggybackStandaloneBelly> PiggybackStandaloneBellies => Set<PiggybackStandaloneBelly>();
+    public DbSet<BellyPoleGroup> BellyPoleGroups => Set<BellyPoleGroup>();
+    public DbSet<BellyPoleGroupMember> BellyPoleGroupMembers => Set<BellyPoleGroupMember>();
+    public DbSet<BellyAutoGroupOptOut> BellyAutoGroupOptOuts => Set<BellyAutoGroupOptOut>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -237,6 +240,25 @@ public class LechonDbContext : DbContext
         standaloneBelly.Property(entity => entity.ScheduleDate).HasColumnType("date");
         standaloneBelly.HasIndex(entity => new { entity.ScheduleDate, entity.BellyOrderId, entity.BellyUnitIndex })
             .HasDatabaseName("UQ_PiggybackStandaloneBellies_Date_Belly")
+            .IsUnique();
+
+        var bellyGroup = modelBuilder.Entity<BellyPoleGroup>();
+        bellyGroup.Property(entity => entity.ScheduleDate).HasColumnType("date");
+
+        var bellyMember = modelBuilder.Entity<BellyPoleGroupMember>();
+        bellyMember.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        bellyMember.HasOne(entity => entity.Group)
+            .WithMany(group => group.Members)
+            .HasForeignKey(entity => entity.GroupId)
+            .OnDelete(DeleteBehavior.Cascade);
+        bellyMember.HasIndex(entity => new { entity.ScheduleDate, entity.BellyOrderId, entity.BellyUnitIndex })
+            .HasDatabaseName("UQ_BellyPoleGroupMembers_Date_Belly")
+            .IsUnique();
+
+        var bellyOptOut = modelBuilder.Entity<BellyAutoGroupOptOut>();
+        bellyOptOut.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        bellyOptOut.HasIndex(entity => new { entity.ScheduleDate, entity.BellyOrderId, entity.BellyUnitIndex })
+            .HasDatabaseName("UQ_BellyAutoGroupOptOuts_Date_Belly")
             .IsUnique();
     }
 }
