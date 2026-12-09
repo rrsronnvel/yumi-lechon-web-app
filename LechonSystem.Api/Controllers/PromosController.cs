@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LechonSystem.Api.Common;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.Models;
 using Microsoft.AspNetCore.Authorization;
@@ -33,6 +34,9 @@ public class PromosController : ControllerBase
             .ThenBy(promo => promo.Name)
             .ToListAsync(cancellationToken);
 
+        foreach (var promo in promos)
+            PromoDateRules.UpdateDefaultDisplayLabels(promo);
+
         return Ok(promos);
     }
 
@@ -41,34 +45,15 @@ public class PromosController : ControllerBase
         [FromQuery] DateOnly date,
         CancellationToken cancellationToken)
     {
-        var query = _context.PromoPackages
+        var promos = await _context.PromoPackages
             .AsNoTracking()
-            .Where(promo => promo.IsActive);
-
-        if (date.Month == 12 && (date.Day == 24 || date.Day == 31))
-        {
-            query = query.Where(promo =>
-                promo.SeasonScope == "AllDates" ||
-                promo.SeasonScope == "DecemberPeak" ||
-                (promo.SeasonScope == "DecemberRegular" && promo.AllowOnPeakDates));
-        }
-        else if (date.Month == 12)
-        {
-            query = query.Where(promo =>
-                promo.SeasonScope == "AllDates" ||
-                promo.SeasonScope == "DecemberRegular");
-        }
-        else
-        {
-            query = query.Where(promo =>
-                promo.SeasonScope == "AllDates" ||
-                promo.SeasonScope == "Regular");
-        }
-
-        var promos = await query
+            .Where(PromoDateRules.AvailableOn(date))
             .OrderBy(promo => promo.SortOrder)
             .ThenBy(promo => promo.Name)
             .ToListAsync(cancellationToken);
+
+        foreach (var promo in promos)
+            PromoDateRules.UpdateDefaultDisplayLabels(promo);
 
         return Ok(promos);
     }

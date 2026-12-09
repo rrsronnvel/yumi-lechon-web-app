@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isStorePickupAddressPlaceholder } from "@/utils/fulfillmentAddress";
 
 // We define the exact shape of a valid order (The Bouncer)
 export const orderFormSchema = z
@@ -107,7 +108,10 @@ export const orderFormSchema = z
         });
       }
 
-      if ((data.fulfillment === 1 || data.fulfillment === 2) && (!data.address || data.address.trim() === "")) {
+      if (
+        (data.fulfillment === 1 || data.fulfillment === 2) &&
+        (!data.address || data.address.trim() === "" || isStorePickupAddressPlaceholder(data.address))
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message:

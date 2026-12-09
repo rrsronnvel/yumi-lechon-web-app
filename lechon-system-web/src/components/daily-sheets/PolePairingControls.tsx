@@ -5,8 +5,15 @@ import { toast } from "sonner";
 import axios from "axios";
 import {
   useCreatePiggybackLinkMutation,
+  useDeleteBellyPoleGroupMutation,
   useDeletePiggybackLinkMutation,
+  useRemoveBellyFromPoleGroupMutation,
+  useSetBellyAutoGroupOptOutMutation,
   useSetStandaloneBellyMutation,
+  useUpsertBellyPoleGroupMutation,
+  type BellyPoleCandidateDto,
+  type BellyPoleGroupDto,
+  type BellyUnitRefPayload,
   type PiggybackCandidate,
   type PiggybackPoleLink,
   type RoastingScheduleItem,
@@ -20,6 +27,119 @@ function extractErrorMessage(error: unknown, fallback: string) {
     return error.response?.data?.message || error.response?.data?.title || error.message || fallback;
   }
   return error instanceof Error ? error.message : fallback;
+}
+
+const getUnitIndex = (item: RoastingScheduleItem) => item.orderUnitIndex ?? item.unitIndex ?? 1;
+
+function HostPiggybackSection({
+  title,
+  candidates,
+  isBusy,
+  onPair,
+}: {
+  title: string;
+  candidates: PiggybackCandidate[];
+  isBusy: boolean;
+  onPair: (candidate: PiggybackCandidate) => Promise<void>;
+}) {
+  if (candidates.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[10.5px] font-black uppercase tracking-wide text-teal-900">{title}</p>
+      {candidates.map((candidate) => {
+        const isExact = candidate.matchType === "HostExact";
+        const shiftText = isExact
+          ? candidate.bellyShiftMinutes === 0
+            ? "Exact 0m match"
+            : `Belly ${candidate.bellyShiftMinutes}m early`
+          : `Host ${candidate.hostShiftMinutes}m early`;
+        return (
+          <button
+            key={`${candidate.hostOrderId}-${candidate.hostHeadIndex}-${candidate.hostScheduleId}`}
+            type="button"
+            disabled={isBusy}
+            onClick={() => onPair(candidate)}
+            className={cn(
+              "w-full rounded-md border p-2 text-left transition-colors disabled:opacity-50",
+              isExact
+                ? "border-teal-200 bg-teal-50/70 hover:bg-teal-100"
+                : "border-amber-200 bg-amber-50/70 hover:bg-amber-100",
+            )}
+          >
+            <p className="font-bold text-stone-900">
+              {isExact ? "🟢" : "🟡"} P{candidate.hostPriority} · {candidate.hostSize} (Salang{" "}
+              {formatCapacityTime(candidate.hostBaseSalangTime, true)}) —{" "}
+              {isExact ? "Host Exact" : `Host ${candidate.hostShiftMinutes}m Early`}
+            </p>
+            <p className="mt-0.5 text-[11px] font-medium text-stone-700">
+              Sync both to {formatCapacityTime(candidate.syncedSalangTime, true)} · {shiftText} · Pull Belly at{" "}
+              {formatCapacityTime(candidate.bellyPullOffTime, true)}
+            </p>
+            <p className="mt-0.5 text-[10px] text-stone-500">
+              #{candidate.hostOrderReference} · {candidate.hostCustomerName}
+            </p>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function BellyCandidatesList({
+  candidates,
+  isOwner,
+  isBusy,
+  onSelect,
+}: {
+  candidates: BellyPoleCandidateDto[];
+  isOwner: boolean;
+  isBusy: boolean;
+  onSelect: (candidate: BellyPoleCandidateDto) => Promise<void>;
+}) {
+  const visible = candidates.filter((c) => !c.requiresOwnerSqueeze || isOwner);
+  if (visible.length === 0) return null;
+
+  return (
+    <div className="space-y-1.5">
+      {visible.map((candidate, index) => {
+        const isSqueeze = candidate.requiresOwnerSqueeze;
+        const capLabel = isSqueeze
+          ? `${candidate.resultingMemberCount}/4 SQUEEZE`
+          : `${candidate.resultingMemberCount}/${candidate.resultingMemberCount > 3 ? 4 : 3}`;
+        const actionVerb =
+          candidate.kind === "JoinGroup"
+            ? candidate.currentMemberCount >= 2 && !candidate.targetPoleLabel
+              ? "Add Belly"
+              : `Join ${candidate.targetPoleLabel || "Belly Pole"}`
+            : "Combine Bellies";
+        const memberSummary = candidate.previewMembers
+          .map((m) => `#${m.orderReference} ${m.size}`)
+          .join(" + ");
+
+        return (
+          <button
+            key={`${candidate.kind}-${candidate.targetGroupId ?? "new"}-${index}`}
+            type="button"
+            disabled={isBusy}
+            onClick={() => onSelect(candidate)}
+            className={cn(
+              "w-full rounded-md border p-2 text-left transition-colors disabled:opacity-50",
+              isSqueeze
+                ? "border-amber-400 bg-amber-50/90 hover:bg-amber-100"
+                : "border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100",
+            )}
+          >
+            <p className="font-bold text-stone-900">
+              {isSqueeze ? "👑 " : "🥩 "}
+              {isSqueeze ? `Owner Squeeze (${capLabel})` : `${actionVerb} (${capLabel})`} · Synced{" "}
+              {formatCapacityTime(candidate.syncedSalangTime, true)} ({candidate.spreadMinutes}m spread)
+            </p>
+            <p className="mt-0.5 text-[10.5px] font-medium text-stone-700">{memberSummary}</p>
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 export function LockedPoleBadgeControl({
@@ -150,36 +270,358 @@ export function LockedPoleBadgeControl({
   );
 }
 
+export function BellyPoleBadgeControl({
+  item,
+  group,
+  scheduleDate,
+  isEdit,
+  isOwner = false,
+}: {
+  item: RoastingScheduleItem;
+  group: BellyPoleGroupDto;
+  scheduleDate: string;
+  isEdit: boolean;
+  isOwner?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const upsertGroup = useUpsertBellyPoleGroupMutation();
+  const deleteGroup = useDeleteBellyPoleGroupMutation();
+  const removeMember = useRemoveBellyFromPoleGroupMutation();
+  const setOptOut = useSetBellyAutoGroupOptOutMutation();
+  const createPiggybackLink = useCreatePiggybackLinkMutation();
+
+  const unitIndex = getUnitIndex(item);
+  const memberIdx = group.members.findIndex(
+    (m) => (m.scheduleId != null && m.scheduleId === item.id) || (m.orderId === item.orderId && m.unitIndex === unitIndex),
+  );
+  const isFirstMember = memberIdx <= 0;
+  const palette = getPoleColorPalette(group.poleLabel, { isSqueeze: group.isSqueeze });
+  const capacityRatio = group.isSqueeze
+    ? `${group.memberCount}/${group.maxSqueezeCapacity} SQUEEZE`
+    : `${group.memberCount}/${group.safeCapacity}`;
+
+  const badgeContent = isFirstMember ? (
+    <>
+      <span className="inline-flex flex-wrap items-center justify-center gap-1 leading-tight">
+        <span>🔗 {group.poleLabel}</span>
+        {!group.isLocked && isEdit && (
+          <span className="rounded bg-white/25 px-1 text-[8px] font-black uppercase tracking-wider">AUTO</span>
+        )}
+      </span>
+      <span className="block text-[9px] leading-tight opacity-95">BELLY POLE ({capacityRatio})</span>
+    </>
+  ) : (
+    <>
+      <span className="block leading-tight">↳ {group.poleLabel}</span>
+      <span className="block text-[9px] leading-tight">SAME POLE</span>
+    </>
+  );
+
+  const memberSummary = group.members
+    .map((m) => `${m.priority ? `P${m.priority} ` : ""}${m.size} (#${m.orderReference})`)
+    .join(" + ");
+  const hoverSummary = `${group.poleLabel} Belly-Only Pole (${capacityRatio}): ${memberSummary} · Synced Tahi ${formatCapacityTime(group.syncedTahiTime, true)} · Salang ${formatCapacityTime(group.syncedSalangTime, true)}`;
+
+  const pillStyle = isFirstMember
+    ? {
+        backgroundColor: palette.pillFillHex,
+        borderColor: palette.pillFillHex,
+        color: "#FFFFFF",
+      }
+    : {
+        backgroundColor: palette.bellyBadgeBgHex,
+        borderColor: palette.bellyBadgeBorderHex,
+        color: palette.bellyBadgeTextHex,
+      };
+
+  const pillClassName = cn(
+    "inline-flex max-w-full flex-col items-center justify-center rounded-md border px-1.5 py-1 text-center text-[9.5px] font-black tracking-tight leading-tight whitespace-normal break-words shadow-2xs",
+  );
+
+  if (!isEdit) {
+    return (
+      <div className="mt-1">
+        <span className={pillClassName} style={pillStyle} title={hoverSummary}>
+          {badgeContent}
+        </span>
+      </div>
+    );
+  }
+
+  const piggybackCandidates = item.piggybackCandidates ?? [];
+  const bellyCandidates = (item.bellyPoleCandidates ?? []).filter(
+    (c) => !c.requiresOwnerSqueeze || isOwner,
+  );
+  const isBusy =
+    upsertGroup.isPending ||
+    deleteGroup.isPending ||
+    removeMember.isPending ||
+    setOptOut.isPending ||
+    createPiggybackLink.isPending;
+
+  const toMemberRefs = (members: BellyPoleGroupDto["members"]): BellyUnitRefPayload[] =>
+    members.map((m) => ({
+      orderId: m.orderId,
+      unitIndex: m.unitIndex,
+      scheduleId: m.scheduleId ?? null,
+    }));
+
+  const handleLockAuto = async () => {
+    try {
+      const saved = await upsertGroup.mutateAsync({
+        scheduleDate,
+        groupId: null,
+        members: toMemberRefs(group.members),
+      });
+      toast.success(`Locked ${saved.poleLabel} (${saved.memberCount}/${saved.safeCapacity} Bellies · 1 Pit).`);
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not lock Belly-Only steel pole."));
+    }
+  };
+
+  const handleAddFromCandidate = async (candidate: BellyPoleCandidateDto) => {
+    try {
+      const saved = await upsertGroup.mutateAsync({
+        scheduleDate,
+        groupId: group.isLocked ? (group.groupId ?? null) : null,
+        members: toMemberRefs(candidate.previewMembers),
+      });
+      toast.success(
+        `Updated ${saved.poleLabel} (${saved.memberCount}/${saved.isSqueeze ? saved.maxSqueezeCapacity : saved.safeCapacity}${saved.isSqueeze ? " Squeeze" : ""}).`,
+      );
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not add belly to steel pole."));
+    }
+  };
+
+  const handleUnlinkThisBelly = async () => {
+    if (!item.orderId) return;
+    try {
+      if (group.isLocked && group.groupId) {
+        await removeMember.mutateAsync({
+          groupId: group.groupId,
+          bellyOrderId: item.orderId,
+          bellyUnitIndex: unitIndex,
+          optOutAutoGroup: true,
+        });
+      } else {
+        await setOptOut.mutateAsync({
+          scheduleDate,
+          bellyOrderId: item.orderId,
+          bellyUnitIndex: unitIndex,
+          bellyScheduleId: item.id,
+          isOptedOut: true,
+        });
+      }
+      toast.success(`Unlinked this belly from ${group.poleLabel} and restored baseline timings.`);
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not unlink belly."));
+    }
+  };
+
+  const handleUngroupAll = async () => {
+    try {
+      if (group.isLocked && group.groupId) {
+        await deleteGroup.mutateAsync({ groupId: group.groupId, optOutAutoGroup: true });
+      } else {
+        await setOptOut.mutateAsync({
+          scheduleDate,
+          bellyOrderId: group.members[0].orderId,
+          bellyUnitIndex: group.members[0].unitIndex,
+          bellyScheduleId: group.members[0].scheduleId ?? null,
+          isOptedOut: true,
+          units: toMemberRefs(group.members),
+        });
+      }
+      toast.success(`Ungrouped all bellies in ${group.poleLabel} and restored baseline timings.`);
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not ungroup Belly-Only steel pole."));
+    }
+  };
+
+  const handleSwitchToHost = async (candidate: PiggybackCandidate) => {
+    if (!item.orderId) return;
+    try {
+      const created = await createPiggybackLink.mutateAsync({
+        scheduleDate,
+        hostOrderId: candidate.hostOrderId,
+        hostHeadIndex: candidate.hostHeadIndex,
+        bellyOrderId: item.orderId,
+        bellyUnitIndex: unitIndex,
+        hostScheduleId: candidate.hostScheduleId,
+        bellyScheduleId: item.id,
+      });
+      toast.success(
+        `Switched belly onto ${created.poleLabel} with ${candidate.hostSize} (#${candidate.hostOrderReference}).`,
+      );
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not switch belly to ≤M Whole host."));
+    }
+  };
+
+  return (
+    <div className="mt-1">
+      <Popover.Root open={open} onOpenChange={setOpen}>
+        <Popover.Trigger
+          type="button"
+          style={pillStyle}
+          title={`${hoverSummary} — Click to manage Belly-Only pole`}
+          className={cn(
+            pillClassName,
+            "min-h-[24px] cursor-pointer transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900",
+          )}
+          aria-label={`${group.poleLabel} Belly-Only pole options`}
+        >
+          {badgeContent}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Positioner sideOffset={6} align="start" className="z-50">
+            <Popover.Popup className="max-h-[min(460px,var(--available-height))] w-[min(350px,calc(100vw-24px))] space-y-2.5 overflow-y-auto rounded-lg border border-stone-300 bg-white p-3 text-left text-xs shadow-lg">
+              <div className="flex items-start justify-between gap-2">
+                <Popover.Title className="text-xs font-black text-stone-900">
+                  {group.isLocked ? "🔒" : "🤖"} {group.poleLabel} · Belly-Only Pole ({capacityRatio})
+                </Popover.Title>
+                <Popover.Close
+                  aria-label="Close belly pole details"
+                  className="rounded p-0.5 text-stone-600 hover:bg-stone-100"
+                >
+                  <X className="size-3.5" />
+                </Popover.Close>
+              </div>
+              <div className="space-y-1 rounded-md border border-stone-200 bg-stone-50 p-2 text-[11px] text-stone-800">
+                <p className="font-semibold text-stone-900">
+                  Synced Tahi: {formatCapacityTime(group.syncedTahiTime, true)} · Synced Salang:{" "}
+                  {formatCapacityTime(group.syncedSalangTime, true)}
+                </p>
+                {group.members.map((m, idx) => (
+                  <p key={`${m.orderId}-${m.unitIndex}-${idx}`} className="text-[11px]">
+                    • {m.priority ? `P${m.priority} ` : ""}
+                    <span className="font-bold">{m.size}</span> (#{m.orderReference} {m.customerName})
+                    {m.shiftMinutes !== 0 ? ` · ${m.shiftMinutes}m` : ""}
+                  </p>
+                ))}
+              </div>
+
+              {bellyCandidates.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[10.5px] font-black uppercase tracking-wide text-indigo-900">
+                    Add Belly to {group.poleLabel}
+                  </p>
+                  <BellyCandidatesList
+                    candidates={bellyCandidates}
+                    isOwner={isOwner}
+                    isBusy={isBusy}
+                    onSelect={handleAddFromCandidate}
+                  />
+                </div>
+              )}
+
+              {piggybackCandidates.length > 0 && (
+                <div className="border-t border-stone-200 pt-2">
+                  <HostPiggybackSection
+                    title="Switch This Belly w/ ≤M Whole (0 Extra Pits)"
+                    candidates={piggybackCandidates}
+                    isBusy={isBusy}
+                    onPair={handleSwitchToHost}
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5 border-t border-stone-200 pt-2">
+                {!group.isLocked && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleLockAuto}
+                    className="w-full rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-center text-xs font-bold text-indigo-950 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    🔒 Lock Belly Pole ({group.memberCount}/{group.safeCapacity})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleUnlinkThisBelly}
+                  className="w-full rounded-md border border-rose-300 bg-rose-50 px-2.5 py-1.5 text-center text-xs font-bold text-rose-900 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  🔓 Unlink This Belly
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleUngroupAll}
+                  className="w-full rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-center text-xs font-bold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
+                >
+                  Ungroup All ({group.memberCount} Bellies)
+                </button>
+              </div>
+            </Popover.Popup>
+          </Popover.Positioner>
+        </Popover.Portal>
+      </Popover.Root>
+    </div>
+  );
+}
+
 export function BellyPolePickerControl({
   item,
   scheduleDate,
   candidates,
+  bellyCandidates = [],
+  isOwner = false,
 }: {
   item: RoastingScheduleItem;
   scheduleDate: string;
   candidates: PiggybackCandidate[];
+  bellyCandidates?: BellyPoleCandidateDto[];
+  isOwner?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const createLink = useCreatePiggybackLinkMutation();
   const setStandalone = useSetStandaloneBellyMutation();
+  const upsertBellyGroup = useUpsertBellyPoleGroupMutation();
+  const setBellyOptOut = useSetBellyAutoGroupOptOutMutation();
 
-  if (candidates.length === 0 || !item.orderId || !scheduleDate) return null;
+  const visibleBellyCandidates = bellyCandidates.filter((c) => !c.requiresOwnerSqueeze || isOwner);
+  const isOptedOutAuto = Boolean(item.isBellyAutoGroupOptedOut);
+  const hasAnyOptions = candidates.length > 0 || visibleBellyCandidates.length > 0 || isOptedOutAuto;
+
+  if (!hasAnyOptions || !item.orderId || !scheduleDate) return null;
 
   const best = candidates[0];
+  const bestBelly = visibleBellyCandidates[0];
   const isStandalone = Boolean(item.isStandaloneBelly);
-  const isBusy = createLink.isPending || setStandalone.isPending;
+  const unitIndex = getUnitIndex(item);
+  const isBusy =
+    createLink.isPending ||
+    setStandalone.isPending ||
+    upsertBellyGroup.isPending ||
+    setBellyOptOut.isPending;
 
   const triggerLabel = isStandalone
     ? "⬜ Standalone"
-    : best.matchType === "HostExact"
-    ? `💡 Pair Pole (P${best.hostPriority} · Host Exact)`
-    : `💡 Pair Pole (P${best.hostPriority} · Host ${best.hostShiftMinutes}m)`;
+    : isOptedOutAuto && !best
+    ? "♻️ Auto Off"
+    : best
+    ? best.matchType === "HostExact"
+      ? `💡 Pair Pole (P${best.hostPriority} · Host Exact)`
+      : `💡 Pair Pole (P${best.hostPriority} · Host ${best.hostShiftMinutes}m)`
+    : bestBelly
+    ? `🥩 Group Belly (${bestBelly.resultingMemberCount}/${bestBelly.requiresOwnerSqueeze ? 4 : 3})`
+    : "💡 Pair Pole";
 
-  const triggerClass = isStandalone
+  const triggerClass = isStandalone || (isOptedOutAuto && !best)
     ? "border border-stone-300 bg-stone-100 text-stone-700 hover:bg-stone-200"
-    : best.matchType === "HostExact"
-    ? "border border-dashed border-teal-500 bg-teal-50/75 text-teal-950 hover:bg-teal-100"
-    : "border border-dashed border-amber-500 bg-amber-50/85 text-amber-950 hover:bg-amber-100";
+    : best
+    ? best.matchType === "HostExact"
+      ? "border border-dashed border-teal-500 bg-teal-50/75 text-teal-950 hover:bg-teal-100"
+      : "border border-dashed border-amber-500 bg-amber-50/85 text-amber-950 hover:bg-amber-100"
+    : "border border-dashed border-indigo-400 bg-indigo-50/80 text-indigo-950 hover:bg-indigo-100";
 
   const handlePair = async (candidate: PiggybackCandidate) => {
     try {
@@ -188,7 +630,7 @@ export function BellyPolePickerControl({
         hostOrderId: candidate.hostOrderId,
         hostHeadIndex: candidate.hostHeadIndex,
         bellyOrderId: item.orderId!,
-        bellyUnitIndex: item.orderUnitIndex ?? item.unitIndex ?? 1,
+        bellyUnitIndex: unitIndex,
         hostScheduleId: candidate.hostScheduleId,
         bellyScheduleId: item.id,
       });
@@ -201,12 +643,48 @@ export function BellyPolePickerControl({
     }
   };
 
+  const handleGroupBellies = async (candidate: BellyPoleCandidateDto) => {
+    try {
+      const saved = await upsertBellyGroup.mutateAsync({
+        scheduleDate,
+        groupId: candidate.targetGroupId ?? null,
+        members: candidate.previewMembers.map((m) => ({
+          orderId: m.orderId,
+          unitIndex: m.unitIndex,
+          scheduleId: m.scheduleId ?? null,
+        })),
+      });
+      toast.success(
+        `Locked ${saved.poleLabel} (${saved.memberCount}/${saved.isSqueeze ? saved.maxSqueezeCapacity : saved.safeCapacity} Bellies · 1 Pit).`,
+      );
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not group bellies on steel pole."));
+    }
+  };
+
+  const handleReenableAuto = async () => {
+    try {
+      await setBellyOptOut.mutateAsync({
+        scheduleDate,
+        bellyOrderId: item.orderId!,
+        bellyUnitIndex: unitIndex,
+        bellyScheduleId: item.id,
+        isOptedOut: false,
+      });
+      toast.success("Re-enabled automatic Belly-Only steel-pole grouping.");
+      setOpen(false);
+    } catch (error) {
+      toast.error(extractErrorMessage(error, "Could not re-enable auto belly grouping."));
+    }
+  };
+
   const handleStandaloneToggle = async (nextStandalone: boolean) => {
     try {
       await setStandalone.mutateAsync({
         scheduleDate,
         bellyOrderId: item.orderId!,
-        bellyUnitIndex: item.orderUnitIndex ?? item.unitIndex ?? 1,
+        bellyUnitIndex: unitIndex,
         isStandalone: nextStandalone,
         bellyScheduleId: item.id,
       });
@@ -235,7 +713,7 @@ export function BellyPolePickerControl({
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Positioner sideOffset={6} align="start" className="z-50">
-            <Popover.Popup className="max-h-[min(420px,var(--available-height))] w-[min(350px,calc(100vw-24px))] space-y-2 overflow-y-auto rounded-lg border border-stone-300 bg-white p-3 text-left text-xs shadow-lg">
+            <Popover.Popup className="max-h-[min(460px,var(--available-height))] w-[min(355px,calc(100vw-24px))] space-y-2.5 overflow-y-auto rounded-lg border border-stone-300 bg-white p-3 text-left text-xs shadow-lg">
               <div className="flex items-start justify-between gap-2">
                 <Popover.Title className="text-xs font-black text-stone-900">
                   Pair Steel Pole (Strict ±30m)
@@ -247,62 +725,56 @@ export function BellyPolePickerControl({
                   <X className="size-3.5" />
                 </Popover.Close>
               </div>
-              <div className="space-y-1.5">
-                {candidates.map((candidate) => {
-                  const isExact = candidate.matchType === "HostExact";
-                  const shiftText = isExact
-                    ? candidate.bellyShiftMinutes === 0
-                      ? "Exact 0m match"
-                      : `Belly ${candidate.bellyShiftMinutes}m early`
-                    : `Host ${candidate.hostShiftMinutes}m early`;
-                  return (
+              <HostPiggybackSection
+                title="Pair w/ ≤M Whole Lechon (0 Extra Pits)"
+                candidates={candidates}
+                isBusy={isBusy}
+                onPair={handlePair}
+              />
+              {visibleBellyCandidates.length > 0 && (
+                <div className={cn("space-y-1.5", candidates.length > 0 && "border-t border-stone-200 pt-2")}>
+                  <p className="text-[10.5px] font-black uppercase tracking-wide text-indigo-900">
+                    Belly-Only Pole (2–4 Bellies · 1 Pit)
+                  </p>
+                  <BellyCandidatesList
+                    candidates={visibleBellyCandidates}
+                    isOwner={isOwner}
+                    isBusy={isBusy}
+                    onSelect={handleGroupBellies}
+                  />
+                </div>
+              )}
+              <div className="space-y-1.5 border-t border-stone-200 pt-2">
+                {isOptedOutAuto && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={handleReenableAuto}
+                    className="w-full rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-center text-xs font-bold text-indigo-950 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    ♻️ Re-enable Auto Belly Grouping
+                  </button>
+                )}
+                {candidates.length > 0 && (
+                  !isStandalone ? (
                     <button
-                      key={`${candidate.hostOrderId}-${candidate.hostHeadIndex}-${candidate.hostScheduleId}`}
                       type="button"
                       disabled={isBusy}
-                      onClick={() => handlePair(candidate)}
-                      className={cn(
-                        "w-full rounded-md border p-2 text-left transition-colors disabled:opacity-50",
-                        isExact
-                          ? "border-teal-200 bg-teal-50/70 hover:bg-teal-100"
-                          : "border-amber-200 bg-amber-50/70 hover:bg-amber-100",
-                      )}
+                      onClick={() => handleStandaloneToggle(true)}
+                      className="w-full rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-center text-xs font-bold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
                     >
-                      <p className="font-bold text-stone-900">
-                        {isExact ? "🟢" : "🟡"} P{candidate.hostPriority} · {candidate.hostSize} (Salang{" "}
-                        {formatCapacityTime(candidate.hostBaseSalangTime, true)}) —{" "}
-                        {isExact ? "Host Exact" : `Host ${candidate.hostShiftMinutes}m Early`}
-                      </p>
-                      <p className="mt-0.5 text-[11px] font-medium text-stone-700">
-                        Sync both to {formatCapacityTime(candidate.syncedSalangTime, true)} · {shiftText} · Pull Belly at{" "}
-                        {formatCapacityTime(candidate.bellyPullOffTime, true)}
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-stone-500">
-                        #{candidate.hostOrderReference} · {candidate.hostCustomerName}
-                      </p>
+                      ⬜ Keep Standalone Belly Pole
                     </button>
-                  );
-                })}
-              </div>
-              <div className="border-t border-stone-200 pt-2">
-                {!isStandalone ? (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleStandaloneToggle(true)}
-                    className="w-full rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-center text-xs font-bold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
-                  >
-                    ⬜ Keep Standalone Belly Pole
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleStandaloneToggle(false)}
-                    className="w-full rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-center text-xs font-bold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
-                  >
-                    ↩️ Clear Standalone Flag
-                  </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleStandaloneToggle(false)}
+                      className="w-full rounded-md border border-stone-300 bg-stone-50 px-2.5 py-1.5 text-center text-xs font-bold text-stone-800 hover:bg-stone-100 disabled:opacity-50"
+                    >
+                      ↩️ Clear Standalone Flag
+                    </button>
+                  )
                 )}
               </div>
             </Popover.Popup>

@@ -332,9 +332,14 @@ namespace LechonSystem.Api.Services
                         : "Unassigned",
 
                     status = s.CurrentStatus.ToString(),
-                    isManualOverride = s.IsManualOverride
+                    isManualOverride = s.IsManualOverride,
+                    capacityOverrideApproved = s.OrderItem.Order.CapacityOverrideApproved
                 })
                 .ToListAsync();
+
+            var earlyApprovalByScheduleId = roastItems.ToDictionary(
+                s => s.id,
+                s => s.capacityOverrideApproved || s.isManualOverride);
 
             var result = roastItems.Select(s =>
             {
@@ -381,7 +386,7 @@ namespace LechonSystem.Api.Services
                     TahiStartTime = s.tahiStartTime,
                     SalangStartTime = s.salangStartTime,
                     PackagingStartTime = s.packagingStartTime,
-                    Location = s.location,
+                    Location = OrderAttention.SanitizeAddressForFulfillment(s.location, (FulfillmentType)s.fulfillment) ?? string.Empty,
                     Remarks = s.remarks,
                     FreebiesSummary = s.freebiesSummary,
                     FreebiesConfigJson = s.freebiesConfigJson,
@@ -426,6 +431,17 @@ namespace LechonSystem.Api.Services
                 .AsNoTracking()
                 .Where(row => row.ScheduleDate == scheduleDate)
                 .ToListAsync();
+            var activeBellyGroups = await _context.BellyPoleGroups
+                .AsNoTracking()
+                .Include(group => group.Members)
+                .Where(group => group.ScheduleDate == scheduleDate)
+                .OrderBy(group => group.SyncedSalangTime)
+                .ThenBy(group => group.Id)
+                .ToListAsync();
+            var bellyOptOuts = await _context.BellyAutoGroupOptOuts
+                .AsNoTracking()
+                .Where(row => row.ScheduleDate == scheduleDate)
+                .ToListAsync();
             var branchesByCode = await _context.KitchenBranches
                 .AsNoTracking()
                 .ToDictionaryAsync(branch => branch.Code, StringComparer.OrdinalIgnoreCase);
@@ -454,7 +470,19 @@ namespace LechonSystem.Api.Services
                 var branchId = branch?.Id ?? 1;
                 var branchLinks = activeLinks.Where(link => link.BranchId == branchId).ToList();
                 var branchStandalones = standaloneRows.Where(row => row.BranchId == branchId).ToList();
+                var branchBellyGroups = activeBellyGroups.Where(group => group.BranchId == branchId).ToList();
+                var branchOptOuts = bellyOptOuts.Where(row => row.BranchId == branchId).ToList();
+                var allowPiggyback = branch?.AllowBellyPiggybackOnSmallMedium ?? true;
+                var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch?.EarliestSalangTime);
+                var safeBellyCap = Math.Clamp(branch?.SafeBelliesPerPit ?? 3, 2, 4);
+                var squeezeBellyCap = Math.Max(safeBellyCap, Math.Clamp(branch?.MaxSqueezeBelliesPerPit ?? 4, 2, 4));
 
+                // Save true baseline Tahi/Salang and MOD state before auto-grouping display shifts
+                var baseTahiById = sheetRows.ToDictionary(r => r.Id, r => r.TahiStartTime);
+                var baseSalangById = sheetRows.ToDictionary(r => r.Id, r => r.SalangStartTime);
+                var baseModById = sheetRows.ToDictionary(r => r.Id, r => r.IsManualOverride);
+
+                // Priority 1: Locked <=M Whole + 1 Belly
                 var resolvedLinks = new List<(DailySheetItemDto Host, DailySheetItemDto Belly, PiggybackPoleLink Link)>();
                 var usedHostIds = new HashSet<int>();
                 var usedBellyIds = new HashSet<int>();
@@ -473,16 +501,123 @@ namespace LechonSystem.Api.Services
 
                     usedHostIds.Add(hostRow.Id);
                     usedBellyIds.Add(bellyRow.Id);
+                    hostRow.TahiStartTime = link.SyncedTahiTime;
+                    hostRow.SalangStartTime = link.SyncedSalangTime;
+                    bellyRow.TahiStartTime = link.SyncedTahiTime;
+                    bellyRow.SalangStartTime = link.SyncedSalangTime;
                     resolvedLinks.Add((hostRow, bellyRow, link));
                 }
 
-                var lockedPairs = resolvedLinks
-                    .Select(pair => (pair.Host.Id, pair.Belly.Id))
+                // Priority 2: Locked Belly-Only Poles (2-4 Bellies)
+                var resolvedLockedBellyGroups = new List<(
+                    BellyPoleGroup Group,
+                    List<(DailySheetItemDto Row, BellyPoleGroupMember Member)> Members)>();
+                foreach (var group in branchBellyGroups)
+                {
+                    var matchedMembers = new List<(DailySheetItemDto Row, BellyPoleGroupMember Member)>();
+                    foreach (var member in group.Members.OrderBy(m => m.OriginalBellySalangTime ?? group.SyncedSalangTime).ThenBy(m => m.BellyOrderId).ThenBy(m => m.BellyUnitIndex))
+                    {
+                        var bellyRow = sheetRows.FirstOrDefault(r =>
+                            r.IsBelly && !usedBellyIds.Contains(r.Id) &&
+                            ((member.BellyScheduleId.HasValue && r.Id == member.BellyScheduleId.Value) ||
+                             (r.OrderId == member.BellyOrderId && r.OrderUnitIndex == member.BellyUnitIndex)));
+                        if (bellyRow != null)
+                        {
+                            matchedMembers.Add((bellyRow, member));
+                        }
+                    }
+
+                    if (matchedMembers.Count < 2)
+                        continue;
+
+                    foreach (var (row, member) in matchedMembers)
+                    {
+                        usedBellyIds.Add(row.Id);
+                        baseTahiById[row.Id] = member.OriginalBellyTahiTime ?? row.TahiStartTime;
+                        baseSalangById[row.Id] = member.OriginalBellySalangTime ?? row.SalangStartTime;
+                        baseModById[row.Id] = member.OriginalBellyIsManualOverride;
+                        row.TahiStartTime = group.SyncedTahiTime;
+                        row.SalangStartTime = group.SyncedSalangTime;
+                    }
+                    resolvedLockedBellyGroups.Add((group, matchedMembers));
+                }
+
+                // Mark standalone / opted-out bellies before Priority 3
+                foreach (var row in sheetRows)
+                {
+                    if (!row.IsBelly || usedBellyIds.Contains(row.Id))
+                        continue;
+
+                    row.IsStandaloneBelly = branchStandalones.Any(standalone =>
+                        (standalone.BellyScheduleId.HasValue && standalone.BellyScheduleId.Value == row.Id) ||
+                        (standalone.BellyOrderId == row.OrderId && standalone.BellyUnitIndex == row.OrderUnitIndex));
+                    row.IsBellyAutoGroupOptedOut = row.IsStandaloneBelly || branchOptOuts.Any(optOut =>
+                        (optOut.BellyScheduleId.HasValue && optOut.BellyScheduleId.Value == row.Id) ||
+                        (optOut.BellyOrderId == row.OrderId && optOut.BellyUnitIndex == row.OrderUnitIndex));
+                }
+
+                // Priority 3: Automatic Belly-Only Poles (2-3 Bellies, non-destructive display sync)
+                var autoBellyRows = sheetRows
+                    .Where(r => r.IsBelly
+                                && !usedBellyIds.Contains(r.Id)
+                                && !r.IsBellyAutoGroupOptedOut
+                                && r.SalangStartTime.HasValue
+                                && r.TahiStartTime.HasValue)
+                    .OrderBy(r => r.SalangStartTime)
+                    .ThenBy(r => r.TahiStartTime)
+                    .ThenBy(r => r.OrderItemId)
+                    .ThenBy(r => r.UnitIndex)
                     .ToList();
 
-                var orderedBranch = KitchenPiggybackMatcher.OrderWithLockedPoles(
+                var resolvedAutoBellyGroups = new List<(
+                    string GroupKey,
+                    string PoleLabel,
+                    KitchenPiggybackMatcher.BellyPoleGroupSyncResult Sync,
+                    List<DailySheetItemDto> Members)>();
+
+                if (autoBellyRows.Count >= 2)
+                {
+                    var autoWindows = autoBellyRows
+                        .Select((r, idx) => new KitchenPiggybackMatcher.BellyPoleWindow(
+                            r.TahiStartTime!.Value,
+                            r.SalangStartTime!.Value,
+                            r.RiderDepartureTime ?? r.TargetDeliveryTime ?? r.SalangStartTime.Value,
+                            idx,
+                            earlyApprovalByScheduleId.GetValueOrDefault(r.Id)))
+                        .ToList();
+                    var clusters = KitchenPiggybackMatcher.AutoClusterBellies(autoWindows, earliestTime, safeBellyCap);
+                    var lockedPoleCount = resolvedLinks.Count + resolvedLockedBellyGroups.Count;
+
+                    for (var c = 0; c < clusters.Count; c++)
+                    {
+                        var cluster = clusters[c];
+                        var poleLabel = KitchenPiggybackMatcher.FormatPoleLabel(lockedPoleCount + c);
+                        var groupKey = $"auto-{branchId}-{scheduleDate:yyyyMMdd}-{c + 1}";
+                        var members = new List<DailySheetItemDto>(cluster.MemberIndices.Count);
+                        for (var m = 0; m < cluster.MemberIndices.Count; m++)
+                        {
+                            var row = autoBellyRows[cluster.MemberIndices[m]];
+                            row.TahiStartTime = cluster.Sync.SyncedTahiTime;
+                            row.SalangStartTime = cluster.Sync.SyncedSalangTime;
+                            usedBellyIds.Add(row.Id);
+                            members.Add(row);
+                        }
+                        resolvedAutoBellyGroups.Add((groupKey, poleLabel, cluster.Sync, members));
+                    }
+                }
+
+                // Order all poles adjacently (Priority 1 + Priority 2 + Priority 3)
+                var poleOrderGroups = new List<IReadOnlyList<int>>();
+                foreach (var pair in resolvedLinks)
+                    poleOrderGroups.Add([pair.Host.Id, pair.Belly.Id]);
+                foreach (var lockedGroup in resolvedLockedBellyGroups)
+                    poleOrderGroups.Add(lockedGroup.Members.Select(m => m.Row.Id).ToList());
+                foreach (var autoGroup in resolvedAutoBellyGroups)
+                    poleOrderGroups.Add(autoGroup.Members.Select(m => m.Id).ToList());
+
+                var orderedBranch = KitchenPiggybackMatcher.OrderWithPoles(
                     sheetRows,
-                    lockedPairs,
+                    poleOrderGroups,
                     row => row.Id,
                     row => (
                         row.SalangStartTime ?? row.TahiStartTime ?? DateTime.MaxValue,
@@ -525,13 +660,93 @@ namespace LechonSystem.Api.Services
                         link.OriginalHostTahiTime,
                         link.OriginalHostSalangTime,
                         link.OriginalBellyTahiTime,
-                        link.OriginalBellySalangTime);
+                        link.OriginalBellySalangTime,
+                        link.OriginalHostIsManualOverride,
+                        link.OriginalBellyIsManualOverride);
                     hostRow.PiggybackLink = linkDto;
                     bellyRow.PiggybackLink = linkDto;
                 }
 
-                var allowPiggyback = branch?.AllowBellyPiggybackOnSmallMedium ?? true;
-                var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch?.EarliestSalangTime);
+                // Build BellyPoleGroupDto for Locked and Auto Belly-Only Poles
+                var allBellyPoleDtos = new List<BellyPoleGroupDto>();
+                foreach (var (group, members) in resolvedLockedBellyGroups)
+                {
+                    var memberDtos = members.Select(entry => new BellyPoleMemberDto(
+                        entry.Row.OrderId,
+                        entry.Row.OrderUnitIndex,
+                        entry.Row.Id,
+                        entry.Row.OrderReference,
+                        entry.Row.CustomerName,
+                        entry.Row.Size,
+                        entry.Row.Priority,
+                        entry.Member.OriginalBellyTahiTime ?? entry.Row.TahiStartTime ?? group.SyncedTahiTime,
+                        entry.Member.OriginalBellySalangTime ?? entry.Row.SalangStartTime ?? group.SyncedSalangTime,
+                        entry.Row.RiderDepartureTime ?? entry.Row.TargetDeliveryTime ?? group.SyncedSalangTime,
+                        entry.Member.BellyShiftMinutes,
+                        entry.Member.OriginalBellyIsManualOverride)).ToList();
+
+                    var dto = new BellyPoleGroupDto(
+                        GroupKey: $"locked-{group.Id}",
+                        GroupId: group.Id,
+                        ScheduleDate: group.ScheduleDate,
+                        BranchId: group.BranchId,
+                        PoleLabel: group.PoleLabel,
+                        IsLocked: true,
+                        IsSqueeze: group.IsSqueeze || memberDtos.Count > safeBellyCap,
+                        MemberCount: memberDtos.Count,
+                        SafeCapacity: safeBellyCap,
+                        MaxSqueezeCapacity: squeezeBellyCap,
+                        SyncedTahiTime: group.SyncedTahiTime,
+                        SyncedSalangTime: group.SyncedSalangTime,
+                        Members: memberDtos);
+
+                    allBellyPoleDtos.Add(dto);
+                    foreach (var (row, _) in members)
+                        row.BellyPoleGroup = dto;
+                }
+
+                foreach (var autoGroup in resolvedAutoBellyGroups)
+                {
+                    var memberDtos = autoGroup.Members.Select((row, idx) =>
+                    {
+                        var baseTahi = baseTahiById[row.Id] ?? row.TahiStartTime ?? autoGroup.Sync.SyncedTahiTime;
+                        var baseSalang = baseSalangById[row.Id] ?? row.SalangStartTime ?? autoGroup.Sync.SyncedSalangTime;
+                        var shiftMin = autoGroup.Sync.Members[idx].ShiftMinutes;
+                        return new BellyPoleMemberDto(
+                            row.OrderId,
+                            row.OrderUnitIndex,
+                            row.Id,
+                            row.OrderReference,
+                            row.CustomerName,
+                            row.Size,
+                            row.Priority,
+                            baseTahi,
+                            baseSalang,
+                            row.RiderDepartureTime ?? row.TargetDeliveryTime ?? autoGroup.Sync.SyncedSalangTime,
+                            shiftMin,
+                            baseModById.GetValueOrDefault(row.Id));
+                    }).ToList();
+
+                    var dto = new BellyPoleGroupDto(
+                        GroupKey: autoGroup.GroupKey,
+                        GroupId: null,
+                        ScheduleDate: scheduleDate,
+                        BranchId: branchId,
+                        PoleLabel: autoGroup.PoleLabel,
+                        IsLocked: false,
+                        IsSqueeze: memberDtos.Count > safeBellyCap,
+                        MemberCount: memberDtos.Count,
+                        SafeCapacity: safeBellyCap,
+                        MaxSqueezeCapacity: squeezeBellyCap,
+                        SyncedTahiTime: autoGroup.Sync.SyncedTahiTime,
+                        SyncedSalangTime: autoGroup.Sync.SyncedSalangTime,
+                        Members: memberDtos);
+
+                    allBellyPoleDtos.Add(dto);
+                    foreach (var row in autoGroup.Members)
+                        row.BellyPoleGroup = dto;
+                }
+
                 var unusedHosts = allowPiggyback
                     ? orderedBranch
                         .Where(r => !r.IsBelly && r.PiggybackLink == null && r.SalangStartTime.HasValue && r.TahiStartTime.HasValue
@@ -539,59 +754,196 @@ namespace LechonSystem.Api.Services
                         .ToList()
                     : new List<DailySheetItemDto>();
 
+                var singleUngroupedBellies = orderedBranch
+                    .Where(r => r.IsBelly && r.PiggybackLink == null && r.BellyPoleGroup == null
+                                && baseSalangById.GetValueOrDefault(r.Id).HasValue
+                                && baseTahiById.GetValueOrDefault(r.Id).HasValue)
+                    .ToList();
+
+                BellyPoleMemberDto ToBaselineMemberDto(DailySheetItemDto r) => new(
+                    r.OrderId,
+                    r.OrderUnitIndex,
+                    r.Id,
+                    r.OrderReference,
+                    r.CustomerName,
+                    r.Size,
+                    r.Priority,
+                    baseTahiById[r.Id]!.Value,
+                    baseSalangById[r.Id]!.Value,
+                    r.RiderDepartureTime ?? r.TargetDeliveryTime ?? baseSalangById[r.Id]!.Value,
+                    0);
+
+                KitchenPiggybackMatcher.BellyPoleWindow ToBellyWindow(BellyPoleMemberDto m, int idx) => new(
+                    m.BaseTahiTime,
+                    m.BaseSalangTime,
+                    m.RiderDepartureTime,
+                    idx,
+                    m.ScheduleId.HasValue && earlyApprovalByScheduleId.GetValueOrDefault(m.ScheduleId.Value));
+
                 foreach (var row in orderedBranch)
                 {
                     if (!row.IsBelly || row.PiggybackLink != null)
                         continue;
 
-                    row.IsStandaloneBelly = branchStandalones.Any(standalone =>
-                        (standalone.BellyScheduleId.HasValue && standalone.BellyScheduleId.Value == row.Id) ||
-                        (standalone.BellyOrderId == row.OrderId && standalone.BellyUnitIndex == row.OrderUnitIndex));
+                    var rowBaseSalang = baseSalangById.GetValueOrDefault(row.Id);
+                    var rowBaseTahi = baseTahiById.GetValueOrDefault(row.Id);
 
-                    if (!allowPiggyback || !row.SalangStartTime.HasValue || unusedHosts.Count == 0)
+                    // 1. <=M Whole Host candidates (works even from inside an Auto or Locked Belly Pole!)
+                    if (allowPiggyback && rowBaseSalang.HasValue && unusedHosts.Count > 0)
+                    {
+                        var effectiveBellyCatId = row.FulfilledItemCategoryId ?? row.BookedItemCategoryId;
+                        var bellyCookMinutes = profilesByCatId.TryGetValue(effectiveBellyCatId, out var bellyProfile)
+                            ? bellyProfile.SalangDurationMinutes
+                            : (row.MinimumWeightKg >= 5m ? 135 : 120);
+
+                        var candidates = unusedHosts
+                            .Select(host => new
+                            {
+                                Host = host,
+                                Sync = KitchenPiggybackMatcher.EvaluateSteelPoleSync(
+                                    host.TahiStartTime!.Value,
+                                    host.SalangStartTime!.Value,
+                                    rowBaseSalang.Value,
+                                    bellyCookMinutes,
+                                    earliestTime)
+                            })
+                            .Where(entry => entry.Sync.IsValid)
+                            .OrderBy(entry => entry.Sync.MatchType == PiggybackMatchType.HostExact ? 0 : 1)
+                            .ThenBy(entry => Math.Abs(entry.Sync.DiffMinutes))
+                            .ThenBy(entry => entry.Host.Priority ?? int.MaxValue)
+                            .Select(entry => new PiggybackCandidateDto(
+                                entry.Host.OrderId,
+                                entry.Host.OrderUnitIndex,
+                                entry.Host.Id,
+                                entry.Host.OrderReference,
+                                entry.Host.CustomerName,
+                                entry.Host.Size,
+                                entry.Host.Priority ?? 0,
+                                entry.Host.TahiStartTime!.Value,
+                                entry.Host.SalangStartTime!.Value,
+                                entry.Sync.MatchType == PiggybackMatchType.HostExact ? "HostExact" : "HostEarly",
+                                entry.Sync.DiffMinutes,
+                                entry.Sync.HostShiftMinutes,
+                                entry.Sync.BellyShiftMinutes,
+                                entry.Sync.SyncedTahiTime,
+                                entry.Sync.SyncedSalangTime,
+                                entry.Sync.BellyPullOffTime))
+                            .ToList();
+
+                        if (candidates.Count > 0)
+                            row.PiggybackCandidates = candidates;
+                    }
+
+                    // 2. Belly-Only Pole candidates
+                    if (!rowBaseSalang.HasValue || !rowBaseTahi.HasValue)
                         continue;
 
-                    var effectiveBellyCatId = row.FulfilledItemCategoryId ?? row.BookedItemCategoryId;
-                    var bellyCookMinutes = profilesByCatId.TryGetValue(effectiveBellyCatId, out var bellyProfile)
-                        ? bellyProfile.SalangDurationMinutes
-                        : (row.MinimumWeightKg >= 5m ? 135 : 120);
-
-                    var candidates = unusedHosts
-                        .Select(host => new
+                    var bellyCandidates = new List<BellyPoleCandidateDto>();
+                    if (row.BellyPoleGroup != null)
+                    {
+                        // Inside an existing Belly-Only Pole: suggest nearby ungrouped bellies to add (up to 4/4 squeeze)
+                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap)
                         {
-                            Host = host,
-                            Sync = KitchenPiggybackMatcher.EvaluateSteelPoleSync(
-                                host.TahiStartTime!.Value,
-                                host.SalangStartTime!.Value,
-                                row.SalangStartTime!.Value,
-                                bellyCookMinutes,
-                                earliestTime)
-                        })
-                        .Where(entry => entry.Sync.IsValid)
-                        .OrderBy(entry => entry.Sync.MatchType == PiggybackMatchType.HostExact ? 0 : 1)
-                        .ThenBy(entry => Math.Abs(entry.Sync.DiffMinutes))
-                        .ThenBy(entry => entry.Host.Priority ?? int.MaxValue)
-                        .Select(entry => new PiggybackCandidateDto(
-                            entry.Host.OrderId,
-                            entry.Host.OrderUnitIndex,
-                            entry.Host.Id,
-                            entry.Host.OrderReference,
-                            entry.Host.CustomerName,
-                            entry.Host.Size,
-                            entry.Host.Priority ?? 0,
-                            entry.Host.TahiStartTime!.Value,
-                            entry.Host.SalangStartTime!.Value,
-                            entry.Sync.MatchType == PiggybackMatchType.HostExact ? "HostExact" : "HostEarly",
-                            entry.Sync.DiffMinutes,
-                            entry.Sync.HostShiftMinutes,
-                            entry.Sync.BellyShiftMinutes,
-                            entry.Sync.SyncedTahiTime,
-                            entry.Sync.SyncedSalangTime,
-                            entry.Sync.BellyPullOffTime))
-                        .ToList();
+                            foreach (var other in singleUngroupedBellies)
+                            {
+                                var combinedMembers = row.BellyPoleGroup.Members
+                                    .Concat([ToBaselineMemberDto(other)])
+                                    .OrderBy(m => m.BaseSalangTime)
+                                    .ThenBy(m => m.Priority ?? int.MaxValue)
+                                    .ToList();
+                                var sync = KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(
+                                    combinedMembers.Select(ToBellyWindow).ToList(),
+                                    earliestTime,
+                                    squeezeBellyCap);
+                                if (!sync.IsValid) continue;
 
-                    if (candidates.Count > 0)
-                        row.PiggybackCandidates = candidates;
+                                var previewMembers = combinedMembers.Select((m, idx) => m with
+                                {
+                                    ShiftMinutes = sync.Members[idx].ShiftMinutes
+                                }).ToList();
+                                bellyCandidates.Add(new BellyPoleCandidateDto(
+                                    Kind: "JoinGroup",
+                                    TargetGroupId: row.BellyPoleGroup.GroupId,
+                                    TargetPoleLabel: row.BellyPoleGroup.PoleLabel,
+                                    TargetIsAuto: !row.BellyPoleGroup.IsLocked,
+                                    CurrentMemberCount: row.BellyPoleGroup.MemberCount,
+                                    ResultingMemberCount: previewMembers.Count,
+                                    RequiresOwnerSqueeze: previewMembers.Count > safeBellyCap,
+                                    SyncedTahiTime: sync.SyncedTahiTime,
+                                    SyncedSalangTime: sync.SyncedSalangTime,
+                                    SpreadMinutes: sync.SpreadMinutes,
+                                    PreviewMembers: previewMembers));
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Ungrouped / opted-out belly: suggest nearby Belly-Only Poles with room OR combining with another single belly
+                        var selfMember = ToBaselineMemberDto(row);
+                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap))
+                        {
+                            var combinedMembers = pole.Members
+                                .Concat([selfMember])
+                                .OrderBy(m => m.BaseSalangTime)
+                                .ThenBy(m => m.Priority ?? int.MaxValue)
+                                .ToList();
+                            var sync = KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(
+                                combinedMembers.Select(ToBellyWindow).ToList(),
+                                earliestTime,
+                                squeezeBellyCap);
+                            if (!sync.IsValid) continue;
+
+                            var previewMembers = combinedMembers.Select((m, idx) => m with
+                            {
+                                ShiftMinutes = sync.Members[idx].ShiftMinutes
+                            }).ToList();
+                            bellyCandidates.Add(new BellyPoleCandidateDto(
+                                Kind: "JoinGroup",
+                                TargetGroupId: pole.GroupId,
+                                TargetPoleLabel: pole.PoleLabel,
+                                TargetIsAuto: !pole.IsLocked,
+                                CurrentMemberCount: pole.MemberCount,
+                                ResultingMemberCount: previewMembers.Count,
+                                RequiresOwnerSqueeze: previewMembers.Count > safeBellyCap,
+                                SyncedTahiTime: sync.SyncedTahiTime,
+                                SyncedSalangTime: sync.SyncedSalangTime,
+                                SpreadMinutes: sync.SpreadMinutes,
+                                PreviewMembers: previewMembers));
+                        }
+
+                        foreach (var other in singleUngroupedBellies.Where(o => o.Id != row.Id))
+                        {
+                            var combinedMembers = new[] { selfMember, ToBaselineMemberDto(other) }
+                                .OrderBy(m => m.BaseSalangTime)
+                                .ThenBy(m => m.Priority ?? int.MaxValue)
+                                .ToList();
+                            var sync = KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(
+                                combinedMembers.Select(ToBellyWindow).ToList(),
+                                earliestTime,
+                                squeezeBellyCap);
+                            if (!sync.IsValid) continue;
+
+                            var previewMembers = combinedMembers.Select((m, idx) => m with
+                            {
+                                ShiftMinutes = sync.Members[idx].ShiftMinutes
+                            }).ToList();
+                            bellyCandidates.Add(new BellyPoleCandidateDto(
+                                Kind: "CombineWithBelly",
+                                TargetGroupId: null,
+                                TargetPoleLabel: null,
+                                TargetIsAuto: false,
+                                CurrentMemberCount: 1,
+                                ResultingMemberCount: 2,
+                                RequiresOwnerSqueeze: false,
+                                SyncedTahiTime: sync.SyncedTahiTime,
+                                SyncedSalangTime: sync.SyncedSalangTime,
+                                SpreadMinutes: sync.SpreadMinutes,
+                                PreviewMembers: previewMembers));
+                        }
+                    }
+
+                    if (bellyCandidates.Count > 0)
+                        row.BellyPoleCandidates = bellyCandidates;
                 }
 
                 orderedRoasts.AddRange(orderedBranch);
@@ -639,7 +991,7 @@ namespace LechonSystem.Api.Services
                     StandardWeightRange = "-",
                     TargetDeliveryTime = order.TargetDeliveryTime,
                     RiderDepartureTime = order.RiderDepartureTime ?? order.TargetDeliveryTime,
-                    Location = order.DeliveryAddress ?? string.Empty,
+                    Location = OrderAttention.SanitizeAddressForFulfillment(order.DeliveryAddress, order.Fulfillment) ?? string.Empty,
                     Remarks = order.Remarks ?? string.Empty,
                     FreebiesSummary = order.FreebiesSummary,
                     FreebiesConfigJson = order.FreebiesConfigJson,
@@ -778,7 +1130,7 @@ namespace LechonSystem.Api.Services
                 ItemsSummary = items.Count > 0 ? FormatItems(items) : order.AddOns ?? string.Empty,
                 HasJumboOrSJumbo = heavyweightItems.Count > 0,
                 HeavyweightSizeLabel = heavyweightItems.Count > 0 ? FormatItems(heavyweightItems) : null,
-                DeliveryAddress = order.DeliveryAddress,
+                DeliveryAddress = OrderAttention.SanitizeAddressForFulfillment(order.DeliveryAddress, order.Fulfillment),
                 EstimatedTotal = order.GrandTotal,
                 Downpayment = order.Downpayment,
                 IsTentativeDraft = order.IsDraft,
@@ -818,6 +1170,15 @@ namespace LechonSystem.Api.Services
         {
             await using var transaction = await _context.Database.BeginTransactionAsync();
             await KitchenCapacitySchema.LockAsync(_context);
+
+            if (request.RestoreSnapshots is { Count: > 0 })
+            {
+                var restoredPrimary = await RestoreScheduleSnapshotsAsync(orderItemId, request.UnitIndex, request.RestoreSnapshots);
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return restoredPrimary;
+            }
+
             var unitIndex = request.UnitIndex ?? 1;
             var riderOrderId = await _context.OrderItemSchedules
                 .Where(candidate => (candidate.OrderItemId == orderItemId && candidate.UnitIndex == unitIndex)
@@ -876,6 +1237,7 @@ namespace LechonSystem.Api.Services
             var oldDeparture = scheduleOrder.RiderDepartureTime;
             var oldEffectiveCatId = schedule.OrderItem?.FulfilledItemCategoryId ?? schedule.OrderItem?.ItemCategoryId ?? 0;
             var existingLink = await FindLinkForScheduleAsync(schedule, scheduleOrder);
+            var existingBellyGroup = await FindBellyPoleGroupForScheduleAsync(schedule, scheduleOrder);
             var targetDeliveryTime = NormalizeToLocalStoreTime(
                 scheduleOrder.TargetDeliveryTime ?? schedule.TargetDeliveryTime);
             var requestedDeparture = request.DepartureTime ?? request.RiderDepartureTime;
@@ -1038,49 +1400,9 @@ namespace LechonSystem.Api.Services
                 }
             }
 
-            if (request.TahiStartTime.HasValue)
-                schedule.TahiStartTime = AnchorClockToTargetDate(
-                    request.TahiStartTime.Value,
-                    targetDeliveryTime,
-                    effectiveDepartureForAnchoring);
-
-            if (request.SalangStartTime.HasValue)
-                schedule.SalangStartTime = AnchorClockToTargetDate(
-                    request.SalangStartTime.Value,
-                    targetDeliveryTime,
-                    effectiveDepartureForAnchoring);
-
-            if (request.PackagingStartTime.HasValue)
-                schedule.PackagingStartTime = AnchorClockToTargetDate(
-                    request.PackagingStartTime.Value,
-                    targetDeliveryTime,
-                    effectiveDepartureForAnchoring);
-
             if (normalizedRequestedDeparture.HasValue)
             {
                 scheduleOrder.RiderDepartureTime = normalizedRequestedDeparture.Value;
-            }
-
-            var newEffectiveCatId = schedule.OrderItem?.FulfilledItemCategoryId ?? schedule.OrderItem?.ItemCategoryId ?? 0;
-            var timesOrCategoryChanged =
-                schedule.TahiStartTime != oldTahi ||
-                schedule.SalangStartTime != oldSalang ||
-                schedule.PackagingStartTime != oldPackaging ||
-                scheduleOrder.RiderDepartureTime != oldDeparture ||
-                newEffectiveCatId != oldEffectiveCatId;
-
-            if (existingLink == null)
-            {
-                if (request.TahiStartTime.HasValue || request.SalangStartTime.HasValue || request.PackagingStartTime.HasValue ||
-                    request.FulfilledItemCategoryId.HasValue)
-                {
-                    schedule.IsManualOverride = true;
-                }
-            }
-            else if (timesOrCategoryChanged)
-            {
-                schedule.IsManualOverride = true;
-                await ReconcileSingleScheduleLinkAsync(existingLink, schedule, scheduleOrder);
             }
 
             if (!string.IsNullOrWhiteSpace(request.Remarks) && schedule.OrderItem?.Order != null)
@@ -1098,9 +1420,251 @@ namespace LechonSystem.Api.Services
                 _splitRiders.SetLead(scheduleOrder, rider, CurrentUser);
             }
 
+            var requestedTahi = request.TahiStartTime.HasValue
+                ? AnchorClockToTargetDate(request.TahiStartTime.Value, targetDeliveryTime, effectiveDepartureForAnchoring)
+                : (DateTime?)null;
+            var requestedSalang = request.SalangStartTime.HasValue
+                ? AnchorClockToTargetDate(request.SalangStartTime.Value, targetDeliveryTime, effectiveDepartureForAnchoring)
+                : (DateTime?)null;
+
+            if (request.PackagingStartTime.HasValue)
+                schedule.PackagingStartTime = AnchorClockToTargetDate(
+                    request.PackagingStartTime.Value,
+                    targetDeliveryTime,
+                    effectiveDepartureForAnchoring);
+
+            var shiftedWholePole = false;
+            if (request.ShiftEntirePole && (requestedTahi.HasValue || requestedSalang.HasValue))
+            {
+                shiftedWholePole = await TryApplyWholePoleShiftAsync(
+                    schedule,
+                    scheduleOrder,
+                    oldTahi,
+                    oldSalang,
+                    requestedTahi,
+                    requestedSalang,
+                    existingLink,
+                    existingBellyGroup,
+                    request.PoleScheduleIds);
+            }
+
+            if (!shiftedWholePole)
+            {
+                if (requestedTahi.HasValue)
+                    schedule.TahiStartTime = requestedTahi.Value;
+
+                if (requestedSalang.HasValue)
+                    schedule.SalangStartTime = requestedSalang.Value;
+
+                var newEffectiveCatId = schedule.OrderItem?.FulfilledItemCategoryId ?? schedule.OrderItem?.ItemCategoryId ?? 0;
+                var timesOrCategoryChanged =
+                    schedule.TahiStartTime != oldTahi ||
+                    schedule.SalangStartTime != oldSalang ||
+                    schedule.PackagingStartTime != oldPackaging ||
+                    scheduleOrder.RiderDepartureTime != oldDeparture ||
+                    newEffectiveCatId != oldEffectiveCatId;
+
+                if (existingLink == null && existingBellyGroup == null)
+                {
+                    if (request.TahiStartTime.HasValue || request.SalangStartTime.HasValue || request.PackagingStartTime.HasValue ||
+                        request.FulfilledItemCategoryId.HasValue)
+                    {
+                        schedule.IsManualOverride = request.IsManualOverride ?? true;
+                    }
+                    else if (request.IsManualOverride.HasValue)
+                    {
+                        schedule.IsManualOverride = request.IsManualOverride.Value;
+                    }
+                }
+                else if (timesOrCategoryChanged)
+                {
+                    schedule.IsManualOverride = request.IsManualOverride ?? true;
+                    if (existingLink != null)
+                        await ReconcileSingleScheduleLinkAsync(existingLink, schedule, scheduleOrder);
+                    if (existingBellyGroup != null)
+                        await ReconcileSingleBellyPoleGroupAsync(existingBellyGroup, schedule, scheduleOrder);
+                }
+            }
+
             await _context.SaveChangesAsync();
             await transaction.CommitAsync();
             return schedule;
+        }
+
+        public async Task<ResetScheduleAutoResponse> ResetSchedulesToAutoAsync(ResetScheduleAutoRequest request)
+        {
+            if (request == null)
+                throw new ArgumentException("A valid reset request is required.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+
+            var requestedTargets = request.Targets is { Count: > 0 }
+                ? request.Targets
+                : request.ScheduleId.HasValue || request.OrderItemId.HasValue
+                    ? [new ResetScheduleTargetDto(request.OrderItemId ?? 0, request.UnitIndex, request.ScheduleId)]
+                    : [];
+            if (requestedTargets.Count == 0)
+                throw new ArgumentException("At least one schedule item must be specified to reset.");
+
+            var initialSchedules = new List<OrderItemSchedule>();
+            foreach (var target in requestedTargets)
+            {
+                var found = await FindScheduleByTargetAsync(target.OrderItemId, target.UnitIndex, target.ScheduleId);
+                if (found == null)
+                    throw new KeyNotFoundException($"Schedule for OrderItem #{target.OrderItemId} not found.");
+                if (initialSchedules.All(s => s.Id != found.Id))
+                    initialSchedules.Add(found);
+            }
+
+            var targetScheduleIds = initialSchedules.Select(s => s.Id).ToHashSet();
+            var primary = initialSchedules[0];
+            var primaryOrder = primary.OrderItem?.Order
+                ?? throw new InvalidOperationException("Schedule is not linked to an order.");
+
+            if (request.ResetEntirePole && targetScheduleIds.Count == 1 && primaryOrder.TargetDeliveryTime.HasValue)
+            {
+                var scheduleDate = DateOnly.FromDateTime(primaryOrder.TargetDeliveryTime.Value);
+                var link = await _context.PiggybackPoleLinks
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(l => l.ScheduleDate == scheduleDate &&
+                        (l.HostScheduleId == primary.Id || l.BellyScheduleId == primary.Id));
+                if (link != null)
+                {
+                    if (link.HostScheduleId.HasValue) targetScheduleIds.Add(link.HostScheduleId.Value);
+                    if (link.BellyScheduleId.HasValue) targetScheduleIds.Add(link.BellyScheduleId.Value);
+                }
+                else
+                {
+                    var group = await _context.BellyPoleGroups
+                        .AsNoTracking()
+                        .Include(g => g.Members)
+                        .FirstOrDefaultAsync(g => g.ScheduleDate == scheduleDate &&
+                            g.Members.Any(m => m.BellyScheduleId == primary.Id));
+                    if (group != null)
+                    {
+                        foreach (var member in group.Members)
+                        {
+                            if (member.BellyScheduleId.HasValue)
+                                targetScheduleIds.Add(member.BellyScheduleId.Value);
+                        }
+                    }
+                    else if (IsBellyCategory((primary.OrderItem?.FulfilledItemCategory ?? primary.OrderItem?.ItemCategory)?.Name ?? ""))
+                    {
+                        var autoIds = await ResolveAutoBellyClusterScheduleIdsAsync(primary, primaryOrder, primary.TahiStartTime, primary.SalangStartTime);
+                        foreach (var id in autoIds)
+                            targetScheduleIds.Add(id);
+                    }
+                }
+            }
+
+            var scheduleDateSet = initialSchedules
+                .Select(s => s.OrderItem?.Order?.TargetDeliveryTime)
+                .Where(d => d.HasValue)
+                .Select(d => DateOnly.FromDateTime(d!.Value))
+                .Distinct()
+                .ToList();
+
+            var affectedLinks = await _context.PiggybackPoleLinks
+                .Where(l => scheduleDateSet.Contains(l.ScheduleDate) &&
+                    ((l.HostScheduleId.HasValue && targetScheduleIds.Contains(l.HostScheduleId.Value)) ||
+                     (l.BellyScheduleId.HasValue && targetScheduleIds.Contains(l.BellyScheduleId.Value))))
+                .ToListAsync();
+            var affectedGroups = await _context.BellyPoleGroups
+                .Include(g => g.Members)
+                .Where(g => scheduleDateSet.Contains(g.ScheduleDate) &&
+                    g.Members.Any(m => m.BellyScheduleId.HasValue && targetScheduleIds.Contains(m.BellyScheduleId.Value)))
+                .ToListAsync();
+
+            var lockOrderIds = (await _context.OrderItemSchedules
+                .Where(s => targetScheduleIds.Contains(s.Id))
+                .Select(s => s.OrderItem!.OrderId)
+                .ToListAsync())
+                .Concat(affectedLinks.SelectMany(l => new[] { l.HostOrderId, l.BellyOrderId }))
+                .Concat(affectedGroups.SelectMany(g => g.Members.Select(m => m.BellyOrderId)))
+                .Distinct()
+                .OrderBy(id => id)
+                .ToList();
+            foreach (var orderId in lockOrderIds)
+                await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var targetSchedules = await _context.OrderItemSchedules
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.ItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.FulfilledItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.Order)
+                .Where(s => targetScheduleIds.Contains(s.Id))
+                .OrderBy(s => s.Id)
+                .ToListAsync();
+
+            var results = new List<ResetScheduleItemResultDto>(targetSchedules.Count);
+            var touchedOrders = new HashSet<int>();
+            foreach (var sched in targetSchedules)
+            {
+                var order = sched.OrderItem?.Order
+                    ?? throw new InvalidOperationException($"Schedule #{sched.Id} is not linked to an order.");
+                var cat = sched.OrderItem?.FulfilledItemCategory ?? sched.OrderItem?.ItemCategory
+                    ?? throw new InvalidOperationException($"Schedule #{sched.Id} has no item category.");
+                if (!order.TargetDeliveryTime.HasValue)
+                    throw new InvalidOperationException($"Order #{order.OrderReference} has no confirmed delivery time.");
+
+                var auto = await CalculateScheduleAsync(
+                    sched.OrderItemId,
+                    order.TargetDeliveryTime.Value,
+                    cat.Id,
+                    order.RiderDepartureTime);
+
+                sched.TargetDeliveryTime = auto.TargetDeliveryTime;
+                sched.PackagingStartTime = auto.PackagingStartTime;
+                sched.SalangStartTime = auto.SalangStartTime;
+                sched.TahiStartTime = auto.TahiStartTime;
+                sched.IsManualOverride = false;
+                touchedOrders.Add(order.Id);
+            }
+
+            var resetById = targetSchedules.ToDictionary(s => s.Id);
+            var touchedBuckets = new HashSet<(DateOnly ScheduleDate, int BranchId)>();
+
+            foreach (var link in affectedLinks)
+            {
+                await ReconcilePiggybackLinkAfterBatchUpdateAsync(link, resetById);
+                touchedBuckets.Add((link.ScheduleDate, link.BranchId));
+            }
+
+            foreach (var group in affectedGroups)
+            {
+                await ReconcileBellyGroupAfterBatchUpdateAsync(group, resetById);
+                touchedBuckets.Add((group.ScheduleDate, group.BranchId));
+            }
+
+            foreach (var orderId in touchedOrders.OrderBy(id => id))
+            {
+                var orderSchedules = targetSchedules.Where(s => s.OrderItem?.OrderId == orderId).ToList();
+                var summary = string.Join(", ", orderSchedules.Select(s =>
+                {
+                    var catName = (s.OrderItem?.FulfilledItemCategory ?? s.OrderItem?.ItemCategory)?.Name ?? "Lechon";
+                    return $"{catName} (#{s.UnitIndex}): Tahi {s.TahiStartTime:h:mm tt}, Salang {s.SalangStartTime:h:mm tt}";
+                }));
+                AddPoleAuditLog(orderId, "Schedule Reset to Auto", $"Reset schedule back to auto clock ({summary}).", CurrentUser);
+            }
+
+            foreach (var sched in targetSchedules)
+            {
+                results.Add(new ResetScheduleItemResultDto(
+                    sched.Id,
+                    sched.OrderItemId,
+                    sched.UnitIndex,
+                    sched.TahiStartTime,
+                    sched.SalangStartTime,
+                    sched.PackagingStartTime,
+                    sched.IsManualOverride));
+            }
+
+            await _context.SaveChangesAsync();
+            foreach (var bucket in touchedBuckets)
+                await ResequencePoleLabelsAsync(bucket.ScheduleDate, bucket.BranchId);
+
+            await transaction.CommitAsync();
+            return new ResetScheduleAutoResponse(results.Count, results);
         }
 
         public Task<FreebiesPrepResponseDto> GetFreebiesPrepAsync(DateTime? date = null)
@@ -2063,7 +2627,18 @@ namespace LechonSystem.Api.Services
 
             await using var transaction = await _context.Database.BeginTransactionAsync();
             await KitchenCapacitySchema.LockAsync(_context);
-            foreach (var orderId in new[] { request.HostOrderId, request.BellyOrderId }.Distinct().OrderBy(id => id))
+            var preGroup = await _context.BellyPoleGroups
+                .Include(group => group.Members)
+                .FirstOrDefaultAsync(group =>
+                    group.ScheduleDate == request.ScheduleDate &&
+                    group.Members.Any(member =>
+                        (request.BellyScheduleId.HasValue && member.BellyScheduleId == request.BellyScheduleId.Value) ||
+                        (member.BellyOrderId == request.BellyOrderId && member.BellyUnitIndex == request.BellyUnitIndex)));
+            var lockOrderIds = new[] { request.HostOrderId, request.BellyOrderId }
+                .Concat(preGroup?.Members.Select(m => m.BellyOrderId) ?? Array.Empty<int>())
+                .Distinct()
+                .OrderBy(id => id);
+            foreach (var orderId in lockOrderIds)
             {
                 await SplitRiderSchema.LockOrderAsync(_context, orderId);
             }
@@ -2114,6 +2689,38 @@ namespace LechonSystem.Api.Services
             if (existingBellyLink)
                 throw new InvalidOperationException($"Belly Unit {bellyUnit.OrderUnitIndex} on #{bellyOrder.OrderReference} is already locked onto a steel pole.");
 
+            var existingBellyGroup = preGroup ?? await _context.BellyPoleGroups
+                .Include(group => group.Members)
+                .FirstOrDefaultAsync(group =>
+                    group.ScheduleDate == request.ScheduleDate &&
+                    group.Members.Any(member =>
+                        (member.BellyScheduleId.HasValue && member.BellyScheduleId.Value == bellyUnit.Schedule.Id) ||
+                        (member.BellyOrderId == bellyOrder.Id && member.BellyUnitIndex == bellyUnit.OrderUnitIndex)));
+            if (existingBellyGroup != null)
+            {
+                foreach (var partnerOrderId in existingBellyGroup.Members
+                    .Select(m => m.BellyOrderId)
+                    .Where(id => id != hostOrder.Id && id != bellyOrder.Id && !(preGroup?.Members.Any(pm => pm.BellyOrderId == id) ?? false))
+                    .Distinct()
+                    .OrderBy(id => id))
+                {
+                    await SplitRiderSchema.LockOrderAsync(_context, partnerOrderId);
+                }
+
+                await DetachBellyFromGroupAsync(
+                    existingBellyGroup,
+                    bellyOrder.Id,
+                    bellyUnit.OrderUnitIndex,
+                    bellyUnit.Schedule.Id,
+                    $"Switched Belly Unit {bellyUnit.OrderUnitIndex} (#{bellyOrder.OrderReference}) onto ≤M host {hostUnit.Category.Name} (#{hostOrder.OrderReference})",
+                    optOutAutoGroup: false,
+                    loadedOrders: new Dictionary<int, Order>
+                    {
+                        [hostOrder.Id] = hostOrder,
+                        [bellyOrder.Id] = bellyOrder
+                    });
+            }
+
             var bellyProfile = await _context.ProductCookingProfiles
                 .AsNoTracking()
                 .FirstOrDefaultAsync(profile => profile.ItemCategoryId == bellyUnit.Category.Id);
@@ -2136,6 +2743,14 @@ namespace LechonSystem.Api.Services
                 .ToListAsync();
             if (staleStandalones.Count > 0)
                 _context.PiggybackStandaloneBellies.RemoveRange(staleStandalones);
+
+            var staleOptOuts = await _context.BellyAutoGroupOptOuts
+                .Where(row => row.ScheduleDate == request.ScheduleDate &&
+                    ((row.BellyScheduleId.HasValue && row.BellyScheduleId.Value == bellyUnit.Schedule.Id) ||
+                     (row.BellyOrderId == bellyOrder.Id && row.BellyUnitIndex == bellyUnit.OrderUnitIndex)))
+                .ToListAsync();
+            if (staleOptOuts.Count > 0)
+                _context.BellyAutoGroupOptOuts.RemoveRange(staleOptOuts);
 
             var matchTypeName = sync.MatchType == PiggybackMatchType.HostExact ? "HostExact" : "HostEarly";
             var link = new PiggybackPoleLink
@@ -2216,7 +2831,397 @@ namespace LechonSystem.Api.Services
                 link.OriginalHostTahiTime,
                 link.OriginalHostSalangTime,
                 link.OriginalBellyTahiTime,
-                link.OriginalBellySalangTime);
+                link.OriginalBellySalangTime,
+                link.OriginalHostIsManualOverride,
+                link.OriginalBellyIsManualOverride);
+        }
+
+        public async Task<BellyPoleGroupDto> UpsertBellyPoleGroupAsync(UpsertBellyPoleGroupRequest request, bool isOwner)
+        {
+            if (request.ScheduleDate == default)
+                throw new ArgumentException("A valid schedule date is required.");
+            if (request.Members == null || request.Members.Count < 2)
+                throw new ArgumentException("A Belly-Only Steel Pole group requires at least 2 bellies.");
+            if (request.Members.Count > 4)
+                throw new ArgumentException("At most 4 bellies can share a Belly-Only Steel Pole.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+
+            BellyPoleGroup? existingGroup = null;
+            if (request.GroupId.HasValue)
+            {
+                existingGroup = await _context.BellyPoleGroups
+                    .Include(group => group.Members)
+                    .FirstOrDefaultAsync(group => group.Id == request.GroupId.Value)
+                    ?? throw new KeyNotFoundException($"Belly steel pole group #{request.GroupId.Value} was not found.");
+                if (existingGroup.ScheduleDate != request.ScheduleDate)
+                    throw new ArgumentException("Existing belly pole group does not belong to the requested schedule date.");
+            }
+
+            var lockOrderIds = request.Members.Select(m => m.OrderId)
+                .Concat(existingGroup?.Members.Select(m => m.BellyOrderId) ?? Array.Empty<int>())
+                .Distinct()
+                .OrderBy(id => id);
+            foreach (var orderId in lockOrderIds)
+                await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var ordersById = new Dictionary<int, Order>();
+            foreach (var orderId in lockOrderIds)
+            {
+                var loaded = await LoadOrderWithRoastsAsync(orderId)
+                    ?? throw new KeyNotFoundException($"Order #{orderId} was not found.");
+                ordersById[orderId] = loaded;
+            }
+
+            var resolvedUnits = new List<(Order Order, OrderedRoastUnit Unit)>(request.Members.Count);
+            var seenScheduleIds = new HashSet<int>();
+            string? branchCode = null;
+            foreach (var memberReq in request.Members)
+            {
+                var order = ordersById[memberReq.OrderId];
+                ValidateOrderForScheduleDate(order, request.ScheduleDate, "Belly");
+                branchCode ??= order.KitchenBranch;
+                if (!string.Equals(branchCode, order.KitchenBranch, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("All bellies on a steel pole must belong to the same roasting branch.");
+
+                var bellyUnits = ExtractOrderedRoastUnits(order, isBelly: true);
+                var bellyUnit = ResolveUnit(bellyUnits, memberReq.UnitIndex, memberReq.ScheduleId, "Belly unit");
+                if (!IsBellyCategory(bellyUnit.Category.Name))
+                    throw new ArgumentException($"Selected item '{bellyUnit.Category.Name}' is not a Lechon Belly.");
+                if (!seenScheduleIds.Add(bellyUnit.Schedule.Id))
+                    throw new ArgumentException("Duplicate belly units cannot be placed on the same steel pole.");
+                resolvedUnits.Add((order, bellyUnit));
+            }
+
+            var branch = await _context.KitchenBranches
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.Code == branchCode)
+                ?? await _context.KitchenBranches.AsNoTracking().OrderByDescending(b => b.IsDefault).FirstOrDefaultAsync()
+                ?? throw new ArgumentException("Kitchen branch configuration was not found.");
+
+            var safeLimit = Math.Clamp(branch.SafeBelliesPerPit, 2, 4);
+            var maxSqueeze = Math.Max(safeLimit, Math.Clamp(branch.MaxSqueezeBelliesPerPit, 2, 4));
+            if (resolvedUnits.Count > maxSqueeze)
+                throw new ArgumentException($"At most {maxSqueeze} bellies can share a Belly-Only Steel Pole.");
+            if (resolvedUnits.Count > safeLimit && !isOwner)
+                throw new UnauthorizedAccessException($"Adding a 4th belly onto a steel pole ({resolvedUnits.Count}/{maxSqueeze} squeeze) is strictly Owner-only.");
+
+            var unitScheduleIds = resolvedUnits.Select(x => x.Unit.Schedule.Id).ToHashSet();
+            var unitKeySet = resolvedUnits.Select(x => (x.Order.Id, x.Unit.OrderUnitIndex)).ToHashSet();
+            var dayLinks = await _context.PiggybackPoleLinks
+                .AsNoTracking()
+                .Where(link => link.ScheduleDate == request.ScheduleDate)
+                .ToListAsync();
+            var conflictingPiggyback = dayLinks.FirstOrDefault(link =>
+                (link.BellyScheduleId.HasValue && unitScheduleIds.Contains(link.BellyScheduleId.Value)) ||
+                unitKeySet.Contains((link.BellyOrderId, link.BellyUnitIndex)));
+            if (conflictingPiggyback != null)
+                throw new InvalidOperationException($"A selected belly is already locked onto ≤M host {conflictingPiggyback.PoleLabel}. Unlink it first.");
+
+            var existingGroupId = existingGroup?.Id;
+            var dayGroupMembers = await _context.BellyPoleGroupMembers
+                .AsNoTracking()
+                .Include(m => m.Group)
+                .Where(m => m.Group != null && m.Group.ScheduleDate == request.ScheduleDate)
+                .ToListAsync();
+            var otherGroupConflict = dayGroupMembers.FirstOrDefault(m =>
+                (!existingGroupId.HasValue || m.GroupId != existingGroupId.Value) &&
+                ((m.BellyScheduleId.HasValue && unitScheduleIds.Contains(m.BellyScheduleId.Value)) ||
+                 unitKeySet.Contains((m.BellyOrderId, m.BellyUnitIndex))));
+            if (otherGroupConflict != null)
+                throw new InvalidOperationException($"A selected belly is already locked onto {otherGroupConflict.Group!.PoleLabel}. Unlink it first.");
+
+            if (existingGroup != null)
+            {
+                if (existingGroup.BranchId != branch.Id)
+                    throw new ArgumentException("Cannot mix bellies across different roasting branches.");
+
+                foreach (var oldMember in existingGroup.Members.ToList())
+                {
+                    var oldOrder = ordersById.GetValueOrDefault(oldMember.BellyOrderId);
+                    var oldSchedule = oldOrder != null
+                        ? FindOrderSchedule(oldOrder, isBelly: true, oldMember.BellyScheduleId, oldMember.BellyUnitIndex)
+                        : null;
+                    if (oldSchedule != null)
+                        RestoreBellyMemberSchedule(oldSchedule, oldMember);
+                }
+            }
+
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
+            var windows = resolvedUnits
+                .Select((entry, index) => new KitchenPiggybackMatcher.BellyPoleWindow(
+                    entry.Unit.Schedule.TahiStartTime,
+                    entry.Unit.Schedule.SalangStartTime,
+                    entry.Order.RiderDepartureTime ?? entry.Order.TargetDeliveryTime ?? entry.Unit.Schedule.SalangStartTime,
+                    index,
+                    entry.Order.CapacityOverrideApproved || entry.Unit.Schedule.IsManualOverride))
+                .ToList();
+            var sync = KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(windows, earliestTime, maxSqueeze);
+            if (!sync.IsValid)
+                throw new ArgumentException(sync.ErrorMessage ?? "Selected bellies cannot share a steel pole.");
+
+            var staleStandalones = await _context.PiggybackStandaloneBellies
+                .Where(row => row.ScheduleDate == request.ScheduleDate &&
+                    (row.BellyScheduleId.HasValue && unitScheduleIds.Contains(row.BellyScheduleId.Value)))
+                .ToListAsync();
+            if (staleStandalones.Count > 0)
+                _context.PiggybackStandaloneBellies.RemoveRange(staleStandalones);
+
+            var staleOptOuts = await _context.BellyAutoGroupOptOuts
+                .Where(row => row.ScheduleDate == request.ScheduleDate &&
+                    (row.BellyScheduleId.HasValue && unitScheduleIds.Contains(row.BellyScheduleId.Value)))
+                .ToListAsync();
+            if (staleOptOuts.Count > 0)
+                _context.BellyAutoGroupOptOuts.RemoveRange(staleOptOuts);
+
+            var group = existingGroup ?? new BellyPoleGroup
+            {
+                BranchId = branch.Id,
+                ScheduleDate = request.ScheduleDate,
+                PoleLabel = "POLE A",
+                CreatedBy = CurrentUser,
+                CreatedAt = DateTime.UtcNow
+            };
+            group.SyncedTahiTime = sync.SyncedTahiTime;
+            group.SyncedSalangTime = sync.SyncedSalangTime;
+            group.IsSqueeze = resolvedUnits.Count > safeLimit;
+
+            if (existingGroup == null)
+            {
+                _context.BellyPoleGroups.Add(group);
+            }
+            else
+            {
+                _context.BellyPoleGroupMembers.RemoveRange(existingGroup.Members);
+                existingGroup.Members.Clear();
+            }
+
+            var actor = CurrentUser;
+            for (var i = 0; i < resolvedUnits.Count; i++)
+            {
+                var (order, unit) = resolvedUnits[i];
+                var memberSync = sync.Members[i];
+                var entity = new BellyPoleGroupMember
+                {
+                    ScheduleDate = request.ScheduleDate,
+                    BellyOrderId = order.Id,
+                    BellyUnitIndex = unit.OrderUnitIndex,
+                    BellyOrderItemId = unit.Item.Id,
+                    BellyScheduleId = unit.Schedule.Id,
+                    OriginalBellyTahiTime = unit.Schedule.TahiStartTime,
+                    OriginalBellySalangTime = unit.Schedule.SalangStartTime,
+                    OriginalBellyIsManualOverride = unit.Schedule.IsManualOverride,
+                    BellyShiftMinutes = memberSync.ShiftMinutes
+                };
+                group.Members.Add(entity);
+
+                unit.Schedule.TahiStartTime = memberSync.SyncedTahiTime;
+                unit.Schedule.SalangStartTime = memberSync.SyncedSalangTime;
+            }
+
+            await _context.SaveChangesAsync();
+            await ResequencePoleLabelsAsync(request.ScheduleDate, branch.Id);
+
+            var memberSummary = string.Join(" + ", resolvedUnits.Select(u =>
+                $"#{u.Order.OrderReference} Belly {u.Unit.OrderUnitIndex} ({u.Unit.Category.Name})"));
+            var actionLabel = existingGroup == null ? "Belly Pole Grouped" : "Belly Pole Updated";
+            var squeezeTag = group.IsSqueeze ? $" [{resolvedUnits.Count}/{maxSqueeze} OWNER SQUEEZE]" : $" [{resolvedUnits.Count}/{safeLimit}]";
+            var auditMsg = $"Locked {group.PoleLabel} Belly-Only Pole{squeezeTag}: {memberSummary}. Synced Tahi {group.SyncedTahiTime:h:mm tt}, Synced Salang {group.SyncedSalangTime:h:mm tt}.";
+            foreach (var order in resolvedUnits.Select(x => x.Order).DistinctBy(o => o.Id))
+                AddPoleAuditLog(order.Id, actionLabel, auditMsg, actor);
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+
+            return BuildBellyPoleGroupDto(group, resolvedUnits, maxAllowed: maxSqueeze, safeLimit: safeLimit);
+        }
+
+        public async Task<bool> DeleteBellyPoleGroupAsync(int groupId, bool optOutAutoGroup = true)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+
+            var group = await _context.BellyPoleGroups
+                .Include(g => g.Members)
+                .FirstOrDefaultAsync(g => g.Id == groupId);
+            if (group == null)
+                return false;
+
+            var orderIds = group.Members.Select(m => m.BellyOrderId).Distinct().OrderBy(id => id).ToList();
+            foreach (var orderId in orderIds)
+                await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var ordersById = new Dictionary<int, Order>();
+            foreach (var orderId in orderIds)
+            {
+                var loaded = await LoadOrderWithRoastsAsync(orderId);
+                if (loaded != null)
+                    ordersById[orderId] = loaded;
+            }
+
+            var removedPoleLabel = group.PoleLabel;
+            var scheduleDate = group.ScheduleDate;
+            var branchId = group.BranchId;
+            var actor = CurrentUser;
+
+            foreach (var member in group.Members)
+            {
+                if (ordersById.TryGetValue(member.BellyOrderId, out var order))
+                {
+                    var schedule = FindOrderSchedule(order, isBelly: true, member.BellyScheduleId, member.BellyUnitIndex);
+                    if (schedule != null)
+                        RestoreBellyMemberSchedule(schedule, member);
+                }
+
+                if (optOutAutoGroup)
+                    await UpsertBellyAutoGroupOptOutRowAsync(branchId, scheduleDate, member.BellyOrderId, member.BellyUnitIndex, member.BellyOrderItemId, member.BellyScheduleId, actor);
+            }
+
+            _context.BellyPoleGroups.Remove(group);
+            await _context.SaveChangesAsync();
+            await ResequencePoleLabelsAsync(scheduleDate, branchId);
+
+            var memberRefs = string.Join(", ", group.Members.Select(m =>
+                $"#{(ordersById.TryGetValue(m.BellyOrderId, out var ord) ? ord.OrderReference : m.BellyOrderId.ToString())} Belly {m.BellyUnitIndex}"));
+            var msg = $"Ungrouped {removedPoleLabel} Belly-Only Pole ({memberRefs}) and restored original Tahi/Salang times.";
+            foreach (var order in ordersById.Values)
+                AddPoleAuditLog(order.Id, "Belly Pole Ungrouped", msg, actor);
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return true;
+        }
+
+        public async Task<bool> RemoveBellyFromPoleGroupAsync(int groupId, int bellyOrderId, int bellyUnitIndex, bool optOutAutoGroup = true)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+
+            var group = await _context.BellyPoleGroups
+                .Include(g => g.Members)
+                .FirstOrDefaultAsync(g => g.Id == groupId);
+            if (group == null)
+                return false;
+
+            var targetMember = group.Members.FirstOrDefault(m => m.BellyOrderId == bellyOrderId && m.BellyUnitIndex == bellyUnitIndex);
+            if (targetMember == null)
+                return false;
+
+            var orderIds = group.Members.Select(m => m.BellyOrderId).Distinct().OrderBy(id => id).ToList();
+            foreach (var orderId in orderIds)
+                await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var ordersById = new Dictionary<int, Order>();
+            foreach (var orderId in orderIds)
+            {
+                var loaded = await LoadOrderWithRoastsAsync(orderId);
+                if (loaded != null)
+                    ordersById[orderId] = loaded;
+            }
+
+            await DetachBellyFromGroupAsync(
+                group,
+                bellyOrderId,
+                bellyUnitIndex,
+                targetMember.BellyScheduleId,
+                reason: $"Unlinked Belly Unit {bellyUnitIndex} from {group.PoleLabel}",
+                optOutAutoGroup: optOutAutoGroup,
+                loadedOrders: ordersById);
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return true;
+        }
+
+        public async Task<bool> SetBellyAutoGroupOptOutAsync(SetBellyAutoGroupOptOutRequest request)
+        {
+            if (request.ScheduleDate == default)
+                throw new ArgumentException("A valid schedule date is required.");
+
+            var requestedUnits = (request.Units is { Count: > 0 }
+                ? request.Units
+                : [new BellyUnitRef(request.BellyOrderId, request.BellyUnitIndex, request.BellyScheduleId)])
+                .ToList();
+            if (requestedUnits.Count == 0)
+                throw new ArgumentException("At least one belly unit must be specified.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+            foreach (var orderId in requestedUnits.Select(u => u.OrderId).Distinct().OrderBy(id => id))
+                await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var ordersById = new Dictionary<int, Order>();
+            foreach (var orderId in requestedUnits.Select(u => u.OrderId).Distinct())
+            {
+                var loaded = await LoadOrderWithRoastsAsync(orderId)
+                    ?? throw new KeyNotFoundException($"Belly order #{orderId} was not found.");
+                ValidateOrderForScheduleDate(loaded, request.ScheduleDate, "Belly");
+                ordersById[orderId] = loaded;
+            }
+
+            var branchesByCode = await _context.KitchenBranches
+                .AsNoTracking()
+                .ToDictionaryAsync(b => b.Code, StringComparer.OrdinalIgnoreCase);
+            var defaultBranch = await _context.KitchenBranches
+                .AsNoTracking()
+                .OrderByDescending(b => b.IsDefault)
+                .FirstOrDefaultAsync()
+                ?? throw new ArgumentException("Kitchen branch configuration was not found.");
+
+            var actor = CurrentUser;
+            foreach (var reqUnit in requestedUnits)
+            {
+                var bellyOrder = ordersById[reqUnit.OrderId];
+                var branch = branchesByCode.GetValueOrDefault(bellyOrder.KitchenBranch) ?? defaultBranch;
+                var bellyUnits = ExtractOrderedRoastUnits(bellyOrder, isBelly: true);
+                var bellyUnit = ResolveUnit(bellyUnits, reqUnit.UnitIndex, reqUnit.ScheduleId, "Belly unit");
+
+                var lockedLink = await _context.PiggybackPoleLinks.AnyAsync(link =>
+                    link.ScheduleDate == request.ScheduleDate &&
+                    ((link.BellyScheduleId.HasValue && link.BellyScheduleId.Value == bellyUnit.Schedule.Id) ||
+                     (link.BellyOrderId == bellyOrder.Id && link.BellyUnitIndex == bellyUnit.OrderUnitIndex)));
+                if (lockedLink)
+                    throw new InvalidOperationException("This belly is currently locked onto a ≤M steel pole. Unlink it first.");
+
+                var lockedBellyGroup = await _context.BellyPoleGroupMembers
+                    .Include(m => m.Group)
+                    .AnyAsync(m =>
+                        m.Group != null &&
+                        m.Group.ScheduleDate == request.ScheduleDate &&
+                        ((m.BellyScheduleId.HasValue && m.BellyScheduleId.Value == bellyUnit.Schedule.Id) ||
+                         (m.BellyOrderId == bellyOrder.Id && m.BellyUnitIndex == bellyUnit.OrderUnitIndex)));
+                if (lockedBellyGroup)
+                    throw new InvalidOperationException("This belly is currently locked onto a Belly-Only steel pole. Unlink it first.");
+
+                if (request.IsOptedOut)
+                {
+                    await UpsertBellyAutoGroupOptOutRowAsync(
+                        branch.Id, request.ScheduleDate, bellyOrder.Id, bellyUnit.OrderUnitIndex, bellyUnit.Item.Id, bellyUnit.Schedule.Id, actor);
+                    AddPoleAuditLog(bellyOrder.Id, "Belly Auto-Grouping Opt-Out",
+                        $"Marked Belly Unit {bellyUnit.OrderUnitIndex} (#{bellyOrder.OrderReference} {bellyUnit.Category.Name}) ungrouped (opted out of auto belly pole).",
+                        actor);
+                }
+                else
+                {
+                    var existing = await _context.BellyAutoGroupOptOuts
+                        .Where(row => row.ScheduleDate == request.ScheduleDate &&
+                            ((row.BellyScheduleId.HasValue && row.BellyScheduleId.Value == bellyUnit.Schedule.Id) ||
+                             (row.BellyOrderId == bellyOrder.Id && row.BellyUnitIndex == bellyUnit.OrderUnitIndex)))
+                        .ToListAsync();
+                    if (existing.Count > 0)
+                    {
+                        _context.BellyAutoGroupOptOuts.RemoveRange(existing);
+                        AddPoleAuditLog(bellyOrder.Id, "Belly Auto-Grouping Re-enabled",
+                            $"Re-enabled automatic Belly-Only steel-pole grouping for Belly Unit {bellyUnit.OrderUnitIndex} (#{bellyOrder.OrderReference} {bellyUnit.Category.Name}).",
+                            actor);
+                    }
+                }
+            }
+
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return request.IsOptedOut;
         }
 
         public async Task<bool> DeletePiggybackPoleLinkAsync(int linkId)
@@ -2355,9 +3360,6 @@ namespace LechonSystem.Api.Services
             var links = await _context.PiggybackPoleLinks
                 .Where(link => link.HostOrderId == order.Id || link.BellyOrderId == order.Id)
                 .ToListAsync();
-            if (links.Count == 0)
-                return;
-
             foreach (var link in links)
             {
                 if (link.HostOrderId == order.Id)
@@ -2374,6 +3376,16 @@ namespace LechonSystem.Api.Services
                         RestoreBellySchedule(bellySchedule, link);
                 }
             }
+
+            var bellyMembers = await _context.BellyPoleGroupMembers
+                .Where(m => m.BellyOrderId == order.Id)
+                .ToListAsync();
+            foreach (var member in bellyMembers)
+            {
+                var bellySchedule = FindOrderSchedule(order, isBelly: true, member.BellyScheduleId, member.BellyUnitIndex);
+                if (bellySchedule != null)
+                    RestoreBellyMemberSchedule(bellySchedule, member);
+            }
         }
 
         public async Task ReconcileOrderPiggybackLinksAsync(int orderId, bool forceUnlink = false)
@@ -2384,12 +3396,20 @@ namespace LechonSystem.Api.Services
             var standalones = await _context.PiggybackStandaloneBellies
                 .Where(row => row.BellyOrderId == orderId)
                 .ToListAsync();
+            var bellyGroups = await _context.BellyPoleGroups
+                .Include(g => g.Members)
+                .Where(g => g.Members.Any(m => m.BellyOrderId == orderId))
+                .ToListAsync();
+            var bellyOptOuts = await _context.BellyAutoGroupOptOuts
+                .Where(row => row.BellyOrderId == orderId)
+                .ToListAsync();
 
-            if (links.Count == 0 && standalones.Count == 0)
+            if (links.Count == 0 && standalones.Count == 0 && bellyGroups.Count == 0 && bellyOptOuts.Count == 0)
                 return;
 
             var partnerIds = links
                 .SelectMany(link => new[] { link.HostOrderId, link.BellyOrderId })
+                .Concat(bellyGroups.SelectMany(g => g.Members.Select(m => m.BellyOrderId)))
                 .Where(id => id != orderId)
                 .Distinct()
                 .OrderBy(id => id)
@@ -2405,12 +3425,26 @@ namespace LechonSystem.Api.Services
             {
                 if (standalones.Count > 0)
                     _context.PiggybackStandaloneBellies.RemoveRange(standalones);
+                if (bellyOptOuts.Count > 0)
+                    _context.BellyAutoGroupOptOuts.RemoveRange(bellyOptOuts);
 
                 foreach (var link in links)
                 {
                     await UnlinkAndRestorePartnerAsync(link, editedOrderId: orderId,
                         forceUnlink ? "Order cancelled" : "Order moved to draft, Time TBD, or cancelled");
                     touchedBuckets.Add((link.ScheduleDate, link.BranchId));
+                }
+
+                foreach (var group in bellyGroups)
+                {
+                    await RebalanceOrDissolveBellyPoleGroupAsync(
+                        group,
+                        editedOrder: null,
+                        editedOrderId: orderId,
+                        currentScheduleDate: null,
+                        currentBranch: null,
+                        reason: forceUnlink ? "Order cancelled" : "Order moved to draft, Time TBD, or cancelled");
+                    touchedBuckets.Add((group.ScheduleDate, group.BranchId));
                 }
 
                 await _context.SaveChangesAsync();
@@ -2445,6 +3479,23 @@ namespace LechonSystem.Api.Services
                     standalone.BellyUnitIndex = matchedBelly.OrderUnitIndex;
                     standalone.BellyOrderItemId = matchedBelly.Item.Id;
                     standalone.BellyScheduleId = matchedBelly.Schedule.Id;
+                }
+            }
+
+            foreach (var optOut in bellyOptOuts)
+            {
+                var matchedBelly = bellyUnits.FirstOrDefault(u =>
+                    (optOut.BellyScheduleId.HasValue && u.Schedule.Id == optOut.BellyScheduleId.Value) ||
+                    u.OrderUnitIndex == optOut.BellyUnitIndex);
+                if (optOut.ScheduleDate != currentScheduleDate || optOut.BranchId != currentBranchId || matchedBelly == null)
+                {
+                    _context.BellyAutoGroupOptOuts.Remove(optOut);
+                }
+                else
+                {
+                    optOut.BellyUnitIndex = matchedBelly.OrderUnitIndex;
+                    optOut.BellyOrderItemId = matchedBelly.Item.Id;
+                    optOut.BellyScheduleId = matchedBelly.Schedule.Id;
                 }
             }
 
@@ -2546,6 +3597,18 @@ namespace LechonSystem.Api.Services
                 bellyUnit.Schedule.IsManualOverride = bellyBaseMod;
 
                 touchedBuckets.Add((link.ScheduleDate, link.BranchId));
+            }
+
+            foreach (var group in bellyGroups)
+            {
+                await RebalanceOrDissolveBellyPoleGroupAsync(
+                    group,
+                    editedOrder: order,
+                    editedOrderId: orderId,
+                    currentScheduleDate: currentScheduleDate,
+                    currentBranch: branch,
+                    reason: "Order edited or rescheduled");
+                touchedBuckets.Add((group.ScheduleDate, group.BranchId));
             }
 
             await _context.SaveChangesAsync();
@@ -2691,25 +3754,446 @@ namespace LechonSystem.Api.Services
 
         private async Task ResequencePoleLabelsAsync(DateOnly scheduleDate, int branchId)
         {
-            var remaining = await _context.PiggybackPoleLinks
+            var remainingLinks = await _context.PiggybackPoleLinks
                 .Where(link => link.ScheduleDate == scheduleDate && link.BranchId == branchId)
-                .OrderBy(link => link.SyncedSalangTime)
-                .ThenBy(link => link.HostOrderId)
-                .ThenBy(link => link.HostHeadIndex)
-                .ThenBy(link => link.Id)
                 .ToListAsync();
+            var remainingGroups = await _context.BellyPoleGroups
+                .Include(group => group.Members)
+                .Where(group => group.ScheduleDate == scheduleDate && group.BranchId == branchId)
+                .ToListAsync();
+
+            var orderedEntries = remainingLinks
+                .Select(link => (
+                    Salang: link.SyncedSalangTime,
+                    KindRank: 0,
+                    OrderId: link.HostOrderId,
+                    UnitIndex: link.HostHeadIndex,
+                    Id: link.Id,
+                    Link: (PiggybackPoleLink?)link,
+                    Group: (BellyPoleGroup?)null))
+                .Concat(remainingGroups.Select(group =>
+                {
+                    var firstMember = group.Members
+                        .OrderBy(m => m.OriginalBellySalangTime ?? group.SyncedSalangTime)
+                        .ThenBy(m => m.BellyOrderId)
+                        .ThenBy(m => m.BellyUnitIndex)
+                        .FirstOrDefault();
+                    return (
+                        Salang: group.SyncedSalangTime,
+                        KindRank: 1,
+                        OrderId: firstMember?.BellyOrderId ?? 0,
+                        UnitIndex: firstMember?.BellyUnitIndex ?? 0,
+                        Id: group.Id,
+                        Link: (PiggybackPoleLink?)null,
+                        Group: (BellyPoleGroup?)group);
+                }))
+                .OrderBy(entry => entry.Salang)
+                .ThenBy(entry => entry.KindRank)
+                .ThenBy(entry => entry.OrderId)
+                .ThenBy(entry => entry.UnitIndex)
+                .ThenBy(entry => entry.Id)
+                .ToList();
+
             var changed = false;
-            for (var index = 0; index < remaining.Count; index++)
+            for (var index = 0; index < orderedEntries.Count; index++)
             {
                 var expected = KitchenPiggybackMatcher.FormatPoleLabel(index);
-                if (!string.Equals(remaining[index].PoleLabel, expected, StringComparison.Ordinal))
+                var entry = orderedEntries[index];
+                if (entry.Link != null && !string.Equals(entry.Link.PoleLabel, expected, StringComparison.Ordinal))
                 {
-                    remaining[index].PoleLabel = expected;
+                    entry.Link.PoleLabel = expected;
+                    changed = true;
+                }
+                else if (entry.Group != null && !string.Equals(entry.Group.PoleLabel, expected, StringComparison.Ordinal))
+                {
+                    entry.Group.PoleLabel = expected;
                     changed = true;
                 }
             }
             if (changed)
                 await _context.SaveChangesAsync();
+        }
+
+        private async Task<BellyPoleGroup?> FindBellyPoleGroupForScheduleAsync(OrderItemSchedule schedule, Order order)
+        {
+            if (!order.TargetDeliveryTime.HasValue)
+                return null;
+            var scheduleDate = DateOnly.FromDateTime(order.TargetDeliveryTime.Value);
+            return await _context.BellyPoleGroups
+                .Include(group => group.Members)
+                .FirstOrDefaultAsync(group =>
+                    group.ScheduleDate == scheduleDate &&
+                    group.Members.Any(member => member.BellyScheduleId == schedule.Id));
+        }
+
+        private async Task ReconcileSingleBellyPoleGroupAsync(BellyPoleGroup group, OrderItemSchedule editedSchedule, Order editedOrder)
+        {
+            var partnerIds = group.Members
+                .Select(m => m.BellyOrderId)
+                .Where(id => id != editedOrder.Id)
+                .Distinct()
+                .OrderBy(id => id);
+            foreach (var partnerId in partnerIds)
+                await SplitRiderSchema.LockOrderAsync(_context, partnerId);
+
+            var currentScheduleDate = editedOrder.TargetDeliveryTime.HasValue
+                ? DateOnly.FromDateTime(editedOrder.TargetDeliveryTime.Value)
+                : (DateOnly?)null;
+            var branch = await _context.KitchenBranches
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.Code == editedOrder.KitchenBranch)
+                ?? await _context.KitchenBranches.AsNoTracking().OrderByDescending(b => b.IsDefault).FirstOrDefaultAsync();
+
+            var editedCat = editedSchedule.OrderItem?.FulfilledItemCategory ?? editedSchedule.OrderItem?.ItemCategory;
+            if (editedCat == null || !IsBellyCategory(editedCat.Name))
+            {
+                await RebalanceOrDissolveBellyPoleGroupAsync(
+                    group, editedOrder: null, editedOrderId: editedOrder.Id,
+                    currentScheduleDate: currentScheduleDate, currentBranch: branch,
+                    reason: "Belly item changed to non-belly category");
+            }
+            else
+            {
+                await RebalanceOrDissolveBellyPoleGroupAsync(
+                    group, editedOrder: editedOrder, editedOrderId: editedOrder.Id,
+                    currentScheduleDate: currentScheduleDate, currentBranch: branch,
+                    reason: "Schedule override updated Belly-Only pole");
+            }
+
+            await _context.SaveChangesAsync();
+            await ResequencePoleLabelsAsync(group.ScheduleDate, group.BranchId);
+        }
+
+        private async Task DetachBellyFromGroupAsync(
+            BellyPoleGroup group,
+            int bellyOrderId,
+            int bellyUnitIndex,
+            int? bellyScheduleId,
+            string reason,
+            bool optOutAutoGroup,
+            Dictionary<int, Order>? loadedOrders = null)
+        {
+            var ordersById = loadedOrders != null
+                ? new Dictionary<int, Order>(loadedOrders)
+                : new Dictionary<int, Order>();
+            foreach (var id in group.Members.Select(m => m.BellyOrderId).Distinct())
+            {
+                if (!ordersById.ContainsKey(id))
+                {
+                    var loaded = await LoadOrderWithRoastsAsync(id);
+                    if (loaded != null)
+                        ordersById[id] = loaded;
+                }
+            }
+
+            var removedMember = group.Members.FirstOrDefault(m =>
+                (bellyScheduleId.HasValue && m.BellyScheduleId == bellyScheduleId.Value) ||
+                (m.BellyOrderId == bellyOrderId && m.BellyUnitIndex == bellyUnitIndex));
+            if (removedMember == null)
+                return;
+
+            if (ordersById.TryGetValue(removedMember.BellyOrderId, out var removedOrder))
+            {
+                var schedule = FindOrderSchedule(removedOrder, isBelly: true, removedMember.BellyScheduleId, removedMember.BellyUnitIndex);
+                if (schedule != null)
+                    RestoreBellyMemberSchedule(schedule, removedMember);
+            }
+
+            if (optOutAutoGroup)
+            {
+                await UpsertBellyAutoGroupOptOutRowAsync(
+                    group.BranchId,
+                    group.ScheduleDate,
+                    removedMember.BellyOrderId,
+                    removedMember.BellyUnitIndex,
+                    removedMember.BellyOrderItemId,
+                    removedMember.BellyScheduleId,
+                    CurrentUser);
+            }
+
+            var remainingMembers = group.Members.Where(m => m != removedMember).ToList();
+            if (remainingMembers.Count < 2)
+            {
+                foreach (var remaining in remainingMembers)
+                {
+                    if (ordersById.TryGetValue(remaining.BellyOrderId, out var remainingOrder))
+                    {
+                        var schedule = FindOrderSchedule(remainingOrder, isBelly: true, remaining.BellyScheduleId, remaining.BellyUnitIndex);
+                        if (schedule != null)
+                            RestoreBellyMemberSchedule(schedule, remaining);
+                    }
+                    if (optOutAutoGroup && remainingMembers.Count == 1)
+                    {
+                        AddPoleAuditLog(remaining.BellyOrderId, "Belly Pole Dissolved",
+                            $"{group.PoleLabel} Belly-Only Pole dissolved ({reason}) and remaining belly restored to baseline times.",
+                            CurrentUser);
+                    }
+                }
+
+                AddPoleAuditLog(removedMember.BellyOrderId, "Belly Pole Unlinked", reason, CurrentUser);
+                _context.BellyPoleGroups.Remove(group);
+                await _context.SaveChangesAsync();
+                await ResequencePoleLabelsAsync(group.ScheduleDate, group.BranchId);
+                return;
+            }
+
+            // Re-sync remaining >= 2 members to their baseline times
+            var branch = await _context.KitchenBranches.AsNoTracking().FirstOrDefaultAsync(b => b.Id == group.BranchId);
+            var safeLimit = Math.Clamp(branch?.SafeBelliesPerPit ?? 3, 2, 4);
+            var maxSqueeze = Math.Max(safeLimit, Math.Clamp(branch?.MaxSqueezeBelliesPerPit ?? 4, 2, 4));
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch?.EarliestSalangTime);
+
+            var windows = new List<KitchenPiggybackMatcher.BellyPoleWindow>(remainingMembers.Count);
+            var resolvedSchedules = new List<(BellyPoleGroupMember Member, OrderItemSchedule Schedule)>(remainingMembers.Count);
+            foreach (var m in remainingMembers)
+            {
+                if (!ordersById.TryGetValue(m.BellyOrderId, out var mOrder))
+                    continue;
+                var sched = FindOrderSchedule(mOrder, isBelly: true, m.BellyScheduleId, m.BellyUnitIndex);
+                if (sched == null)
+                    continue;
+                var baseTahi = m.OriginalBellyTahiTime ?? sched.TahiStartTime;
+                var baseSalang = m.OriginalBellySalangTime ?? sched.SalangStartTime;
+                windows.Add(new KitchenPiggybackMatcher.BellyPoleWindow(
+                    baseTahi,
+                    baseSalang,
+                    mOrder.RiderDepartureTime ?? mOrder.TargetDeliveryTime ?? baseSalang,
+                    windows.Count,
+                    mOrder.CapacityOverrideApproved || m.OriginalBellyIsManualOverride));
+                resolvedSchedules.Add((m, sched));
+            }
+
+            var sync = resolvedSchedules.Count >= 2
+                ? KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(windows, earliestTime, maxSqueeze)
+                : default;
+
+            if (resolvedSchedules.Count < 2 || !sync.IsValid)
+            {
+                foreach (var (m, sched) in resolvedSchedules)
+                    RestoreBellyMemberSchedule(sched, m);
+                foreach (var oId in ordersById.Keys)
+                    AddPoleAuditLog(oId, "Belly Pole Dissolved", $"{group.PoleLabel} dissolved after {reason}.", CurrentUser);
+                _context.BellyPoleGroups.Remove(group);
+            }
+            else
+            {
+                group.Members.Remove(removedMember);
+                _context.BellyPoleGroupMembers.Remove(removedMember);
+                group.SyncedTahiTime = sync.SyncedTahiTime;
+                group.SyncedSalangTime = sync.SyncedSalangTime;
+                group.IsSqueeze = resolvedSchedules.Count > safeLimit;
+                for (var i = 0; i < resolvedSchedules.Count; i++)
+                {
+                    var (m, sched) = resolvedSchedules[i];
+                    var mSync = sync.Members[i];
+                    m.BellyShiftMinutes = mSync.ShiftMinutes;
+                    sched.TahiStartTime = mSync.SyncedTahiTime;
+                    sched.SalangStartTime = mSync.SyncedSalangTime;
+                }
+                AddPoleAuditLog(removedMember.BellyOrderId, "Belly Pole Unlinked", reason, CurrentUser);
+            }
+
+            await _context.SaveChangesAsync();
+            await ResequencePoleLabelsAsync(group.ScheduleDate, group.BranchId);
+        }
+
+        private async Task RebalanceOrDissolveBellyPoleGroupAsync(
+            BellyPoleGroup group,
+            Order? editedOrder,
+            int editedOrderId,
+            DateOnly? currentScheduleDate,
+            KitchenBranch? currentBranch,
+            string reason)
+        {
+            var ordersById = new Dictionary<int, Order>();
+            if (editedOrder != null)
+                ordersById[editedOrderId] = editedOrder;
+            foreach (var id in group.Members.Select(m => m.BellyOrderId).Distinct())
+            {
+                if (!ordersById.ContainsKey(id) && (id != editedOrderId || editedOrder != null))
+                {
+                    var loaded = await LoadOrderWithRoastsAsync(id);
+                    if (loaded != null)
+                        ordersById[id] = loaded;
+                }
+            }
+
+            var safeLimit = Math.Clamp(currentBranch?.SafeBelliesPerPit ?? 3, 2, 4);
+            var maxSqueeze = Math.Max(safeLimit, Math.Clamp(currentBranch?.MaxSqueezeBelliesPerPit ?? 4, 2, 4));
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(currentBranch?.EarliestSalangTime);
+
+            var surviving = new List<(BellyPoleGroupMember Member, Order Order, OrderedRoastUnit Unit, DateTime BaseTahi, DateTime BaseSalang, bool BaseMod)>();
+            var dropped = new List<BellyPoleGroupMember>();
+
+            foreach (var member in group.Members.ToList())
+            {
+                if (member.BellyOrderId == editedOrderId &&
+                    (editedOrder == null || editedOrder.IsCancelled || editedOrder.IsDraft || editedOrder.IsTimeTbd ||
+                     currentScheduleDate != group.ScheduleDate || (currentBranch?.Id ?? group.BranchId) != group.BranchId))
+                {
+                    dropped.Add(member);
+                    continue;
+                }
+
+                if (!ordersById.TryGetValue(member.BellyOrderId, out var memberOrder) || memberOrder.IsCancelled || memberOrder.IsDraft || memberOrder.IsTimeTbd)
+                {
+                    dropped.Add(member);
+                    continue;
+                }
+
+                var bellyUnits = ExtractOrderedRoastUnits(memberOrder, isBelly: true);
+                var unit = FindMatchingRoastUnit(bellyUnits, member.BellyScheduleId, member.BellyUnitIndex);
+                if (unit == null || !IsBellyCategory(unit.Category.Name))
+                {
+                    dropped.Add(member);
+                    continue;
+                }
+
+                var isEditedMember = member.BellyOrderId == editedOrderId;
+                var baseTahi = isEditedMember ? unit.Schedule.TahiStartTime : (member.OriginalBellyTahiTime ?? unit.Schedule.TahiStartTime);
+                var baseSalang = isEditedMember ? unit.Schedule.SalangStartTime : (member.OriginalBellySalangTime ?? unit.Schedule.SalangStartTime);
+                var baseMod = isEditedMember ? unit.Schedule.IsManualOverride : member.OriginalBellyIsManualOverride;
+                surviving.Add((member, memberOrder, unit, baseTahi, baseSalang, baseMod));
+            }
+
+            if (surviving.Count >= 2 && surviving.Count <= maxSqueeze)
+            {
+                var windows = surviving
+                    .Select((entry, idx) => new KitchenPiggybackMatcher.BellyPoleWindow(
+                        entry.BaseTahi,
+                        entry.BaseSalang,
+                        entry.Order.RiderDepartureTime ?? entry.Order.TargetDeliveryTime ?? entry.BaseSalang,
+                        idx,
+                        entry.Order.CapacityOverrideApproved || entry.BaseMod))
+                    .ToList();
+                var sync = KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(windows, earliestTime, maxSqueeze);
+                if (sync.IsValid)
+                {
+                    foreach (var d in dropped)
+                    {
+                        group.Members.Remove(d);
+                        _context.BellyPoleGroupMembers.Remove(d);
+                    }
+
+                    group.SyncedTahiTime = sync.SyncedTahiTime;
+                    group.SyncedSalangTime = sync.SyncedSalangTime;
+                    group.IsSqueeze = surviving.Count > safeLimit;
+
+                    for (var i = 0; i < surviving.Count; i++)
+                    {
+                        var (member, _, unit, baseTahi, baseSalang, baseMod) = surviving[i];
+                        var mSync = sync.Members[i];
+                        member.BellyUnitIndex = unit.OrderUnitIndex;
+                        member.BellyOrderItemId = unit.Item.Id;
+                        member.BellyScheduleId = unit.Schedule.Id;
+                        member.OriginalBellyTahiTime = baseTahi;
+                        member.OriginalBellySalangTime = baseSalang;
+                        member.OriginalBellyIsManualOverride = baseMod;
+                        member.BellyShiftMinutes = mSync.ShiftMinutes;
+
+                        unit.Schedule.TahiStartTime = mSync.SyncedTahiTime;
+                        unit.Schedule.SalangStartTime = mSync.SyncedSalangTime;
+                        unit.Schedule.IsManualOverride = baseMod;
+                    }
+                    return;
+                }
+            }
+
+            // Otherwise dissolve and restore non-edited partner schedules
+            foreach (var entry in surviving)
+            {
+                if (entry.Member.BellyOrderId != editedOrderId)
+                    RestoreBellyMemberSchedule(entry.Unit.Schedule, entry.Member);
+            }
+
+            var message = $"Automatically unlinked {group.PoleLabel} Belly-Only Pole ({reason}). Original partner Tahi/Salang times restored.";
+            foreach (var orderIdToLog in group.Members.Select(m => m.BellyOrderId).Distinct())
+                AddPoleAuditLog(orderIdToLog, "Belly Pole Unlinked", message, CurrentUser);
+
+            _context.BellyPoleGroups.Remove(group);
+        }
+
+        private async Task UpsertBellyAutoGroupOptOutRowAsync(
+            int branchId,
+            DateOnly scheduleDate,
+            int bellyOrderId,
+            int bellyUnitIndex,
+            int? bellyOrderItemId,
+            int? bellyScheduleId,
+            string actor)
+        {
+            var existing = await _context.BellyAutoGroupOptOuts.FirstOrDefaultAsync(row =>
+                row.ScheduleDate == scheduleDate &&
+                ((bellyScheduleId.HasValue && row.BellyScheduleId == bellyScheduleId.Value) ||
+                 (row.BellyOrderId == bellyOrderId && row.BellyUnitIndex == bellyUnitIndex)));
+            if (existing == null)
+            {
+                _context.BellyAutoGroupOptOuts.Add(new BellyAutoGroupOptOut
+                {
+                    BranchId = branchId,
+                    ScheduleDate = scheduleDate,
+                    BellyOrderId = bellyOrderId,
+                    BellyUnitIndex = bellyUnitIndex,
+                    BellyOrderItemId = bellyOrderItemId,
+                    BellyScheduleId = bellyScheduleId,
+                    CreatedBy = actor,
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+            else
+            {
+                existing.BranchId = branchId;
+                existing.BellyOrderItemId = bellyOrderItemId;
+                existing.BellyScheduleId = bellyScheduleId;
+            }
+        }
+
+        private static void RestoreBellyMemberSchedule(OrderItemSchedule bellySchedule, BellyPoleGroupMember member)
+        {
+            if (member.OriginalBellyTahiTime.HasValue)
+                bellySchedule.TahiStartTime = member.OriginalBellyTahiTime.Value;
+            if (member.OriginalBellySalangTime.HasValue)
+                bellySchedule.SalangStartTime = member.OriginalBellySalangTime.Value;
+            bellySchedule.IsManualOverride = member.OriginalBellyIsManualOverride;
+        }
+
+        private static BellyPoleGroupDto BuildBellyPoleGroupDto(
+            BellyPoleGroup group,
+            IReadOnlyList<(Order Order, OrderedRoastUnit Unit)> resolvedUnits,
+            int maxAllowed,
+            int safeLimit)
+        {
+            var members = group.Members.ToList();
+            var memberDtos = resolvedUnits
+                .Select((entry, i) => new BellyPoleMemberDto(
+                    entry.Order.Id,
+                    entry.Unit.OrderUnitIndex,
+                    entry.Unit.Schedule.Id,
+                    entry.Order.OrderReference,
+                    entry.Order.CustomerName,
+                    entry.Unit.Category.Name,
+                    null,
+                    i < members.Count ? (members[i].OriginalBellyTahiTime ?? entry.Unit.Schedule.TahiStartTime) : entry.Unit.Schedule.TahiStartTime,
+                    i < members.Count ? (members[i].OriginalBellySalangTime ?? entry.Unit.Schedule.SalangStartTime) : entry.Unit.Schedule.SalangStartTime,
+                    entry.Order.RiderDepartureTime ?? entry.Order.TargetDeliveryTime ?? entry.Unit.Schedule.SalangStartTime,
+                    i < members.Count ? members[i].BellyShiftMinutes : 0,
+                    i < members.Count && members[i].OriginalBellyIsManualOverride))
+                .ToList();
+
+            return new BellyPoleGroupDto(
+                GroupKey: $"locked-{group.Id}",
+                GroupId: group.Id,
+                ScheduleDate: group.ScheduleDate,
+                BranchId: group.BranchId,
+                PoleLabel: group.PoleLabel,
+                IsLocked: true,
+                IsSqueeze: group.IsSqueeze,
+                MemberCount: memberDtos.Count,
+                SafeCapacity: safeLimit,
+                MaxSqueezeCapacity: maxAllowed,
+                SyncedTahiTime: group.SyncedTahiTime,
+                SyncedSalangTime: group.SyncedSalangTime,
+                Members: memberDtos);
         }
 
         private Task<Order?> LoadOrderWithRoastsAsync(int orderId) =>
@@ -2807,6 +4291,721 @@ namespace LechonSystem.Api.Services
             if (link.OriginalBellySalangTime.HasValue)
                 bellySchedule.SalangStartTime = link.OriginalBellySalangTime.Value;
             bellySchedule.IsManualOverride = link.OriginalBellyIsManualOverride;
+        }
+
+        private async Task<OrderItemSchedule?> FindScheduleByTargetAsync(int orderItemId, int? unitIndex, int? scheduleId)
+        {
+            var query = _context.OrderItemSchedules
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.ItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.FulfilledItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.Order).ThenInclude(o => o!.DeliveryTrip);
+
+            if (scheduleId.HasValue && scheduleId.Value > 0)
+            {
+                var byId = await query.FirstOrDefaultAsync(s => s.Id == scheduleId.Value);
+                if (byId != null)
+                    return byId;
+            }
+
+            if (orderItemId > 0)
+            {
+                var targetUnitIndex = unitIndex ?? 1;
+                var byOrderItem = await query.FirstOrDefaultAsync(s => s.OrderItemId == orderItemId && s.UnitIndex == targetUnitIndex);
+                if (byOrderItem != null)
+                    return byOrderItem;
+
+                if (!unitIndex.HasValue)
+                {
+                    return await query.FirstOrDefaultAsync(s => s.Id == orderItemId);
+                }
+            }
+
+            return null;
+        }
+
+        private async Task<KitchenBranch?> LoadBranchForOrderAsync(string? branchCode) =>
+            await _context.KitchenBranches
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.Code == branchCode)
+            ?? await _context.KitchenBranches
+                .AsNoTracking()
+                .OrderByDescending(b => b.IsDefault)
+                .FirstOrDefaultAsync();
+
+        private static void ValidateWholePoleShiftMember(
+            DateTime newSalang,
+            DateTime newTahi,
+            DateTime prevSalang,
+            DateTime? departure,
+            TimeSpan earliestTime,
+            bool hasEarlyApproval,
+            string label)
+        {
+            if (newTahi > newSalang)
+            {
+                throw new ArgumentException(
+                    $"Whole-pole shift rejected: Tahi time ({newTahi:h:mm tt}) cannot be later than Salang time ({newSalang:h:mm tt}).");
+            }
+
+            var newBoundary = newSalang.Date.Add(earliestTime);
+            var prevBoundary = prevSalang.Date.Add(earliestTime);
+            if (newSalang < newBoundary && !(prevSalang < prevBoundary && hasEarlyApproval))
+            {
+                throw new ArgumentException(
+                    $"Whole-pole shift rejected: Salang ({newSalang:h:mm tt}) cannot be earlier than {newBoundary:h:mm tt} kitchen open.");
+            }
+
+            if (departure.HasValue)
+            {
+                var normalizedDeparture = NormalizeToLocalStoreTime(departure.Value);
+                if (newSalang >= normalizedDeparture)
+                {
+                    throw new ArgumentException(
+                        $"Whole-pole shift rejected: Shifted Salang ({newSalang:h:mm tt}) must be earlier than {label}'s departure/pickup time ({normalizedDeparture:h:mm tt}).");
+                }
+            }
+        }
+
+        private async Task<List<int>> ResolveAutoBellyClusterScheduleIdsAsync(
+            OrderItemSchedule anchorSchedule,
+            Order anchorOrder,
+            DateTime anchorPrevTahi,
+            DateTime anchorPrevSalang)
+        {
+            if (!anchorOrder.TargetDeliveryTime.HasValue)
+                return [];
+
+            var scheduleDate = DateOnly.FromDateTime(anchorOrder.TargetDeliveryTime.Value);
+            var branch = await LoadBranchForOrderAsync(anchorOrder.KitchenBranch);
+            var branchCode = branch?.Code ?? anchorOrder.KitchenBranch ?? "CARMONA";
+            var branchId = branch?.Id ?? 1;
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch?.EarliestSalangTime);
+            var safeBellyCap = Math.Clamp(branch?.SafeBelliesPerPit ?? 3, 2, 4);
+
+            var linkedScheduleIds = (await _context.PiggybackPoleLinks
+                    .AsNoTracking()
+                    .Where(l => l.ScheduleDate == scheduleDate && l.BranchId == branchId && l.BellyScheduleId.HasValue)
+                    .Select(l => l.BellyScheduleId!.Value)
+                    .ToListAsync())
+                .Concat(await _context.BellyPoleGroupMembers
+                    .AsNoTracking()
+                    .Where(m => m.ScheduleDate == scheduleDate && m.BellyScheduleId.HasValue)
+                    .Select(m => m.BellyScheduleId!.Value)
+                    .ToListAsync())
+                .Concat(await _context.PiggybackStandaloneBellies
+                    .AsNoTracking()
+                    .Where(s => s.ScheduleDate == scheduleDate && s.BranchId == branchId && s.BellyScheduleId.HasValue)
+                    .Select(s => s.BellyScheduleId!.Value)
+                    .ToListAsync())
+                .Concat(await _context.BellyAutoGroupOptOuts
+                    .AsNoTracking()
+                    .Where(o => o.ScheduleDate == scheduleDate && o.BranchId == branchId && o.BellyScheduleId.HasValue)
+                    .Select(o => o.BellyScheduleId!.Value)
+                    .ToListAsync())
+                .ToHashSet();
+
+            if (linkedScheduleIds.Contains(anchorSchedule.Id))
+                return [];
+
+            var dayBellies = await _context.OrderItemSchedules
+                .AsNoTracking()
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.ItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.FulfilledItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.Order)
+                .Where(s => s.OrderItem != null
+                         && s.OrderItem.Order != null
+                         && !s.OrderItem.Order.IsDraft
+                         && !s.OrderItem.Order.IsTimeTbd
+                         && !s.OrderItem.Order.IsCancelled
+                         && s.OrderItem.Order.TargetDeliveryTime.HasValue
+                         && s.OrderItem.Order.TargetDeliveryTime.Value.Date == scheduleDate.ToDateTime(TimeOnly.MinValue)
+                         && s.OrderItem.Order.KitchenBranch == branchCode)
+                .ToListAsync();
+
+            var candidateRows = dayBellies
+                .Where(s =>
+                {
+                    var cat = s.OrderItem?.FulfilledItemCategory ?? s.OrderItem?.ItemCategory;
+                    return cat != null && cat.MinimumWeightKg > 0 && IsBellyCategory(cat.Name) && !linkedScheduleIds.Contains(s.Id);
+                })
+                .Select(s => (
+                    Schedule: s,
+                    Tahi: s.Id == anchorSchedule.Id ? anchorPrevTahi : s.TahiStartTime,
+                    Salang: s.Id == anchorSchedule.Id ? anchorPrevSalang : s.SalangStartTime,
+                    Departure: s.OrderItem!.Order!.RiderDepartureTime ?? s.OrderItem.Order.TargetDeliveryTime ?? s.SalangStartTime,
+                    EarlyApproved: s.OrderItem.Order.CapacityOverrideApproved || s.IsManualOverride))
+                .OrderBy(entry => entry.Salang)
+                .ThenBy(entry => entry.Tahi)
+                .ThenBy(entry => entry.Schedule.OrderItemId)
+                .ThenBy(entry => entry.Schedule.UnitIndex)
+                .ToList();
+
+            if (candidateRows.Count < 2)
+                return [];
+
+            var windows = candidateRows
+                .Select((entry, idx) => new KitchenPiggybackMatcher.BellyPoleWindow(
+                    entry.Tahi,
+                    entry.Salang,
+                    entry.Departure,
+                    idx,
+                    entry.EarlyApproved))
+                .ToList();
+
+            var clusters = KitchenPiggybackMatcher.AutoClusterBellies(windows, earliestTime, safeBellyCap);
+            foreach (var cluster in clusters)
+            {
+                var ids = cluster.MemberIndices.Select(idx => candidateRows[idx].Schedule.Id).ToList();
+                if (ids.Contains(anchorSchedule.Id))
+                    return ids;
+            }
+
+            return [];
+        }
+
+        private async Task<bool> TryApplyWholePoleShiftAsync(
+            OrderItemSchedule schedule,
+            Order scheduleOrder,
+            DateTime oldTahi,
+            DateTime oldSalang,
+            DateTime? requestedTahi,
+            DateTime? requestedSalang,
+            PiggybackPoleLink? existingLink,
+            BellyPoleGroup? existingBellyGroup,
+            List<int>? requestedPoleScheduleIds)
+        {
+            var branch = await LoadBranchForOrderAsync(scheduleOrder.KitchenBranch);
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch?.EarliestSalangTime);
+
+            if (existingLink != null)
+            {
+                var isHost = existingLink.HostScheduleId == schedule.Id ||
+                    (existingLink.HostOrderId == scheduleOrder.Id &&
+                     !IsBellyCategory((schedule.OrderItem?.FulfilledItemCategory ?? schedule.OrderItem?.ItemCategory)?.Name ?? ""));
+                var partnerOrderId = isHost ? existingLink.BellyOrderId : existingLink.HostOrderId;
+                if (partnerOrderId != scheduleOrder.Id)
+                    await SplitRiderSchema.LockOrderAsync(_context, partnerOrderId);
+
+                var partnerOrder = partnerOrderId == scheduleOrder.Id
+                    ? scheduleOrder
+                    : await LoadOrderWithRoastsAsync(partnerOrderId);
+                if (partnerOrder == null)
+                    return false;
+
+                var partnerSchedule = FindOrderSchedule(
+                    partnerOrder,
+                    isBelly: isHost,
+                    isHost ? existingLink.BellyScheduleId : existingLink.HostScheduleId,
+                    isHost ? existingLink.BellyUnitIndex : existingLink.HostHeadIndex);
+                if (partnerSchedule == null)
+                    return false;
+
+                var hostOrder = isHost ? scheduleOrder : partnerOrder;
+                var bellyOrder = isHost ? partnerOrder : scheduleOrder;
+                var hostSchedule = isHost ? schedule : partnerSchedule;
+                var bellySchedule = isHost ? partnerSchedule : schedule;
+                var hostCat = hostSchedule.OrderItem?.FulfilledItemCategory ?? hostSchedule.OrderItem?.ItemCategory;
+                var bellyCat = bellySchedule.OrderItem?.FulfilledItemCategory ?? bellySchedule.OrderItem?.ItemCategory;
+                if (hostCat == null || bellyCat == null || !KitchenPiggybackMatcher.IsEligibleHostSize(hostCat.Name))
+                    return false;
+
+                var prevSyncedSalang = existingLink.SyncedSalangTime;
+                var prevSyncedTahi = existingLink.SyncedTahiTime;
+                var newSyncedSalang = requestedSalang ?? prevSyncedSalang;
+                var newSyncedTahi = requestedTahi ?? prevSyncedTahi;
+                var salangDelta = newSyncedSalang - prevSyncedSalang;
+                var tahiDelta = newSyncedTahi - prevSyncedTahi;
+                if (salangDelta == TimeSpan.Zero && tahiDelta == TimeSpan.Zero)
+                    return true;
+
+                var hostApproval = hostOrder.CapacityOverrideApproved || hostSchedule.IsManualOverride;
+                var bellyApproval = bellyOrder.CapacityOverrideApproved || bellySchedule.IsManualOverride;
+                var hostDeparture = hostOrder.RiderDepartureTime ?? hostOrder.TargetDeliveryTime;
+                var bellyDeparture = bellyOrder.RiderDepartureTime ?? bellyOrder.TargetDeliveryTime;
+
+                ValidateWholePoleShiftMember(newSyncedSalang, newSyncedTahi, prevSyncedSalang, hostDeparture, earliestTime, hostApproval, $"Host #{hostOrder.OrderReference}");
+                ValidateWholePoleShiftMember(newSyncedSalang, newSyncedTahi, prevSyncedSalang, bellyDeparture, earliestTime, bellyApproval, $"Belly #{bellyOrder.OrderReference}");
+
+                var bellyProfile = await _context.ProductCookingProfiles
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.ItemCategoryId == bellyCat.Id);
+                var bellyCookMinutes = bellyProfile?.SalangDurationMinutes ?? (bellyCat.MinimumWeightKg >= 5m ? 135 : 120);
+
+                existingLink.SyncedTahiTime = newSyncedTahi;
+                existingLink.SyncedSalangTime = newSyncedSalang;
+                existingLink.BellyPullOffTime = newSyncedSalang.AddMinutes(bellyCookMinutes);
+                existingLink.OriginalHostTahiTime = (existingLink.OriginalHostTahiTime ?? prevSyncedTahi) + tahiDelta;
+                existingLink.OriginalHostSalangTime = (existingLink.OriginalHostSalangTime ?? prevSyncedSalang) + salangDelta;
+                existingLink.OriginalHostIsManualOverride = true;
+                existingLink.OriginalBellyTahiTime = (existingLink.OriginalBellyTahiTime ?? prevSyncedTahi) + tahiDelta;
+                existingLink.OriginalBellySalangTime = (existingLink.OriginalBellySalangTime ?? prevSyncedSalang) + salangDelta;
+                existingLink.OriginalBellyIsManualOverride = true;
+
+                hostSchedule.TahiStartTime = newSyncedTahi;
+                hostSchedule.SalangStartTime = newSyncedSalang;
+                hostSchedule.IsManualOverride = true;
+
+                bellySchedule.TahiStartTime = newSyncedTahi;
+                bellySchedule.SalangStartTime = newSyncedSalang;
+                bellySchedule.IsManualOverride = true;
+
+                var shiftMessage = $"Shifted entire {existingLink.PoleLabel} together: Tahi {newSyncedTahi:h:mm tt}, Salang {newSyncedSalang:h:mm tt}.";
+                AddPoleAuditLog(hostOrder.Id, "Steel Pole Shifted", shiftMessage, CurrentUser);
+                if (bellyOrder.Id != hostOrder.Id)
+                    AddPoleAuditLog(bellyOrder.Id, "Steel Pole Shifted", shiftMessage, CurrentUser);
+
+                await _context.SaveChangesAsync();
+                await ResequencePoleLabelsAsync(existingLink.ScheduleDate, existingLink.BranchId);
+                return true;
+            }
+
+            if (existingBellyGroup != null)
+            {
+                var partnerIds = existingBellyGroup.Members
+                    .Select(m => m.BellyOrderId)
+                    .Where(id => id != scheduleOrder.Id)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+                foreach (var partnerId in partnerIds)
+                    await SplitRiderSchema.LockOrderAsync(_context, partnerId);
+
+                var ordersById = new Dictionary<int, Order> { [scheduleOrder.Id] = scheduleOrder };
+                foreach (var partnerId in partnerIds)
+                {
+                    var loaded = await LoadOrderWithRoastsAsync(partnerId);
+                    if (loaded != null)
+                        ordersById[partnerId] = loaded;
+                }
+
+                var memberSchedules = new List<(BellyPoleGroupMember Member, Order Order, OrderItemSchedule Schedule)>(existingBellyGroup.Members.Count);
+                foreach (var member in existingBellyGroup.Members)
+                {
+                    if (!ordersById.TryGetValue(member.BellyOrderId, out var memberOrder))
+                        return false;
+                    var memberSched = member.BellyScheduleId == schedule.Id
+                        ? schedule
+                        : FindOrderSchedule(memberOrder, isBelly: true, member.BellyScheduleId, member.BellyUnitIndex);
+                    if (memberSched == null)
+                        return false;
+                    memberSchedules.Add((member, memberOrder, memberSched));
+                }
+
+                var prevSyncedSalang = existingBellyGroup.SyncedSalangTime;
+                var prevSyncedTahi = existingBellyGroup.SyncedTahiTime;
+                var newSyncedSalang = requestedSalang ?? prevSyncedSalang;
+                var newSyncedTahi = requestedTahi ?? prevSyncedTahi;
+                var salangDelta = newSyncedSalang - prevSyncedSalang;
+                var tahiDelta = newSyncedTahi - prevSyncedTahi;
+                if (salangDelta == TimeSpan.Zero && tahiDelta == TimeSpan.Zero)
+                    return true;
+
+                foreach (var (member, memberOrder, memberSched) in memberSchedules)
+                {
+                    var prevBaseSalang = member.OriginalBellySalangTime ?? prevSyncedSalang;
+                    var prevBaseTahi = member.OriginalBellyTahiTime ?? prevSyncedTahi;
+                    var candidateBaseSalang = prevBaseSalang + salangDelta;
+                    var candidateBaseTahi = prevBaseTahi + tahiDelta;
+                    var earlyApproval = memberOrder.CapacityOverrideApproved || memberSched.IsManualOverride || member.OriginalBellyIsManualOverride;
+                    var departure = memberOrder.RiderDepartureTime ?? memberOrder.TargetDeliveryTime;
+
+                    ValidateWholePoleShiftMember(newSyncedSalang, newSyncedTahi, prevSyncedSalang, departure, earliestTime, earlyApproval, $"#{memberOrder.OrderReference}");
+                    ValidateWholePoleShiftMember(candidateBaseSalang, candidateBaseTahi, prevBaseSalang, departure, earliestTime, earlyApproval, $"#{memberOrder.OrderReference}");
+                }
+
+                existingBellyGroup.SyncedTahiTime = newSyncedTahi;
+                existingBellyGroup.SyncedSalangTime = newSyncedSalang;
+
+                foreach (var (member, _, memberSched) in memberSchedules)
+                {
+                    var nextBaseTahi = (member.OriginalBellyTahiTime ?? prevSyncedTahi) + tahiDelta;
+                    var nextBaseSalang = (member.OriginalBellySalangTime ?? prevSyncedSalang) + salangDelta;
+                    member.OriginalBellyTahiTime = nextBaseTahi;
+                    member.OriginalBellySalangTime = nextBaseSalang;
+                    member.OriginalBellyIsManualOverride = true;
+                    member.BellyShiftMinutes = (int)Math.Round((newSyncedSalang - nextBaseSalang).TotalMinutes);
+
+                    memberSched.TahiStartTime = newSyncedTahi;
+                    memberSched.SalangStartTime = newSyncedSalang;
+                    memberSched.IsManualOverride = true;
+                }
+
+                var msg = $"Shifted entire {existingBellyGroup.PoleLabel} Belly-Only Pole together: Tahi {newSyncedTahi:h:mm tt}, Salang {newSyncedSalang:h:mm tt}.";
+                foreach (var orderIdToLog in memberSchedules.Select(entry => entry.Order.Id).Distinct())
+                    AddPoleAuditLog(orderIdToLog, "Belly Pole Shifted", msg, CurrentUser);
+
+                await _context.SaveChangesAsync();
+                await ResequencePoleLabelsAsync(existingBellyGroup.ScheduleDate, existingBellyGroup.BranchId);
+                return true;
+            }
+
+            // Auto Belly-Only Pole
+            var scheduleCat = schedule.OrderItem?.FulfilledItemCategory ?? schedule.OrderItem?.ItemCategory;
+            if (scheduleCat == null || !IsBellyCategory(scheduleCat.Name) || !scheduleOrder.TargetDeliveryTime.HasValue)
+                return false;
+
+            var targetDate = DateOnly.FromDateTime(scheduleOrder.TargetDeliveryTime.Value);
+            var candidateIds = requestedPoleScheduleIds is { Count: >= 2 }
+                ? requestedPoleScheduleIds.Distinct().ToList()
+                : await ResolveAutoBellyClusterScheduleIdsAsync(schedule, scheduleOrder, oldTahi, oldSalang);
+
+            if (candidateIds.Count < 2 || !candidateIds.Contains(schedule.Id))
+                return false;
+
+            var partnerAutoOrderIds = await _context.OrderItemSchedules
+                .Where(s => candidateIds.Contains(s.Id) && s.OrderItem != null && s.OrderItem.OrderId != scheduleOrder.Id)
+                .Select(s => s.OrderItem!.OrderId)
+                .Distinct()
+                .OrderBy(id => id)
+                .ToListAsync();
+            foreach (var partnerId in partnerAutoOrderIds)
+                await SplitRiderSchema.LockOrderAsync(_context, partnerId);
+
+            var autoMembers = await _context.OrderItemSchedules
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.ItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.FulfilledItemCategory)
+                .Include(s => s.OrderItem).ThenInclude(oi => oi!.Order)
+                .Where(s => candidateIds.Contains(s.Id))
+                .ToListAsync();
+
+            var lockedInPole = await _context.PiggybackPoleLinks
+                .AnyAsync(l => l.ScheduleDate == targetDate && l.BellyScheduleId.HasValue && candidateIds.Contains(l.BellyScheduleId.Value))
+                || await _context.BellyPoleGroupMembers
+                .AnyAsync(m => m.ScheduleDate == targetDate && m.BellyScheduleId.HasValue && candidateIds.Contains(m.BellyScheduleId.Value));
+            if (lockedInPole || autoMembers.Count < 2)
+                return false;
+
+            var allSameDayAndBranchBelly = autoMembers.All(m =>
+            {
+                var mOrder = m.OrderItem?.Order;
+                var mCat = m.OrderItem?.FulfilledItemCategory ?? m.OrderItem?.ItemCategory;
+                return mOrder != null
+                    && !mOrder.IsCancelled
+                    && !mOrder.IsDraft
+                    && !mOrder.IsTimeTbd
+                    && mOrder.TargetDeliveryTime.HasValue
+                    && DateOnly.FromDateTime(mOrder.TargetDeliveryTime.Value) == targetDate
+                    && string.Equals(mOrder.KitchenBranch, scheduleOrder.KitchenBranch, StringComparison.OrdinalIgnoreCase)
+                    && mCat != null
+                    && IsBellyCategory(mCat.Name);
+            });
+            if (!allSameDayAndBranchBelly)
+                return false;
+
+            var preStates = autoMembers
+                .Select((m, idx) =>
+                {
+                    var mOrder = m.OrderItem!.Order!;
+                    var prevTahi = m.Id == schedule.Id ? oldTahi : m.TahiStartTime;
+                    var prevSalang = m.Id == schedule.Id ? oldSalang : m.SalangStartTime;
+                    var dep = mOrder.RiderDepartureTime ?? mOrder.TargetDeliveryTime ?? prevSalang;
+                    var early = mOrder.CapacityOverrideApproved || m.IsManualOverride;
+                    return (Schedule: m, Order: mOrder, PrevTahi: prevTahi, PrevSalang: prevSalang, Departure: dep, Early: early, SortIdx: idx);
+                })
+                .ToList();
+
+            var prevSync = KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(
+                preStates.Select(p => new KitchenPiggybackMatcher.BellyPoleWindow(p.PrevTahi, p.PrevSalang, p.Departure, p.SortIdx, p.Early)).ToList(),
+                earliestTime,
+                Math.Max(2, autoMembers.Count));
+            if (!prevSync.IsValid)
+                return false;
+
+            var nextSyncedSalang = requestedSalang ?? prevSync.SyncedSalangTime;
+            var nextSyncedTahi = requestedTahi ?? prevSync.SyncedTahiTime;
+            var autoSalangDelta = nextSyncedSalang - prevSync.SyncedSalangTime;
+            var autoTahiDelta = nextSyncedTahi - prevSync.SyncedTahiTime;
+            if (autoSalangDelta == TimeSpan.Zero && autoTahiDelta == TimeSpan.Zero)
+                return true;
+
+            foreach (var entry in preStates)
+            {
+                var candidateSalang = entry.PrevSalang + autoSalangDelta;
+                var candidateTahi = entry.PrevTahi + autoTahiDelta;
+                ValidateWholePoleShiftMember(nextSyncedSalang, nextSyncedTahi, prevSync.SyncedSalangTime, entry.Departure, earliestTime, entry.Early, $"#{entry.Order.OrderReference}");
+                ValidateWholePoleShiftMember(candidateSalang, candidateTahi, entry.PrevSalang, entry.Departure, earliestTime, entry.Early, $"#{entry.Order.OrderReference}");
+            }
+
+            foreach (var entry in preStates)
+            {
+                entry.Schedule.TahiStartTime = entry.PrevTahi + autoTahiDelta;
+                entry.Schedule.SalangStartTime = entry.PrevSalang + autoSalangDelta;
+                entry.Schedule.IsManualOverride = true;
+            }
+
+            var deltaMinutes = (int)Math.Round(autoSalangDelta.TotalMinutes);
+            var autoMsg = $"Shifted entire Auto Belly-Only Pole ({preStates.Count} bellies) together: Tahi {nextSyncedTahi:h:mm tt}, Salang {nextSyncedSalang:h:mm tt} ({(deltaMinutes >= 0 ? "+" : "")}{deltaMinutes}m).";
+            foreach (var orderIdToLog in preStates.Select(entry => entry.Order.Id).Distinct())
+                AddPoleAuditLog(orderIdToLog, "Belly Pole Shifted", autoMsg, CurrentUser);
+
+            return true;
+        }
+
+        private async Task<OrderItemSchedule> RestoreScheduleSnapshotsAsync(
+            int primaryOrderItemId,
+            int? primaryUnitIndex,
+            IReadOnlyList<ScheduleSnapshotRestoreDto> snapshots)
+        {
+            var resolvedTargets = new List<(ScheduleSnapshotRestoreDto Snap, OrderItemSchedule Schedule)>(snapshots.Count);
+            foreach (var snap in snapshots)
+            {
+                var found = await FindScheduleByTargetAsync(snap.OrderItemId, snap.UnitIndex, snap.ScheduleId);
+                if (found == null)
+                    throw new KeyNotFoundException($"Schedule snapshot for OrderItem #{snap.OrderItemId} was not found.");
+                if (resolvedTargets.All(x => x.Schedule.Id != found.Id))
+                    resolvedTargets.Add((snap, found));
+            }
+
+            if (resolvedTargets.Count == 0)
+                throw new ArgumentException("At least one valid schedule snapshot is required for undo restoration.");
+
+            var targetScheduleIds = resolvedTargets.Select(x => x.Schedule.Id).ToHashSet();
+            var scheduleDates = resolvedTargets
+                .Select(x => x.Schedule.OrderItem?.Order?.TargetDeliveryTime)
+                .Where(d => d.HasValue)
+                .Select(d => DateOnly.FromDateTime(d!.Value))
+                .Distinct()
+                .ToList();
+
+            var affectedLinks = await _context.PiggybackPoleLinks
+                .Where(l => scheduleDates.Contains(l.ScheduleDate) &&
+                    ((l.HostScheduleId.HasValue && targetScheduleIds.Contains(l.HostScheduleId.Value)) ||
+                     (l.BellyScheduleId.HasValue && targetScheduleIds.Contains(l.BellyScheduleId.Value))))
+                .ToListAsync();
+            var affectedGroups = await _context.BellyPoleGroups
+                .Include(g => g.Members)
+                .Where(g => scheduleDates.Contains(g.ScheduleDate) &&
+                    g.Members.Any(m => m.BellyScheduleId.HasValue && targetScheduleIds.Contains(m.BellyScheduleId.Value)))
+                .ToListAsync();
+
+            var lockOrderIds = resolvedTargets
+                .Select(x => x.Schedule.OrderItem!.OrderId)
+                .Concat(affectedLinks.SelectMany(l => new[] { l.HostOrderId, l.BellyOrderId }))
+                .Concat(affectedGroups.SelectMany(g => g.Members.Select(m => m.BellyOrderId)))
+                .Distinct()
+                .OrderBy(id => id)
+                .ToList();
+            foreach (var orderId in lockOrderIds)
+                await SplitRiderSchema.LockOrderAsync(_context, orderId);
+
+            var updatedOrders = new HashSet<int>();
+            var updatedById = new Dictionary<int, OrderItemSchedule>(resolvedTargets.Count);
+            foreach (var (snap, sched) in resolvedTargets)
+            {
+                var order = sched.OrderItem?.Order
+                    ?? throw new InvalidOperationException($"Schedule #{sched.Id} is not linked to an order.");
+
+                sched.TahiStartTime = NormalizeToLocalStoreTime(snap.TahiStartTime);
+                sched.SalangStartTime = NormalizeToLocalStoreTime(snap.SalangStartTime);
+                if (snap.PackagingStartTime.HasValue)
+                    sched.PackagingStartTime = NormalizeToLocalStoreTime(snap.PackagingStartTime.Value);
+                sched.IsManualOverride = snap.IsManualOverride;
+
+                if (snap.ClearRiderDepartureTime)
+                {
+                    order.RiderDepartureTime = null;
+                }
+                else if (snap.RiderDepartureTime.HasValue)
+                {
+                    order.RiderDepartureTime = NormalizeToLocalStoreTime(snap.RiderDepartureTime.Value);
+                }
+
+                updatedById[sched.Id] = sched;
+                updatedOrders.Add(order.Id);
+            }
+
+            var touchedBuckets = new HashSet<(DateOnly ScheduleDate, int BranchId)>();
+            foreach (var link in affectedLinks)
+            {
+                await ReconcilePiggybackLinkAfterBatchUpdateAsync(link, updatedById);
+                touchedBuckets.Add((link.ScheduleDate, link.BranchId));
+            }
+            foreach (var group in affectedGroups)
+            {
+                await ReconcileBellyGroupAfterBatchUpdateAsync(group, updatedById);
+                touchedBuckets.Add((group.ScheduleDate, group.BranchId));
+            }
+
+            foreach (var orderId in updatedOrders.OrderBy(id => id))
+            {
+                AddPoleAuditLog(orderId, "Schedule Restored (Undo)", "Restored schedule timings from Dispatch Planner Undo.", CurrentUser);
+            }
+
+            await _context.SaveChangesAsync();
+            foreach (var bucket in touchedBuckets)
+                await ResequencePoleLabelsAsync(bucket.ScheduleDate, bucket.BranchId);
+
+            var targetUnitIdx = primaryUnitIndex ?? 1;
+            return resolvedTargets
+                .FirstOrDefault(x => x.Schedule.OrderItemId == primaryOrderItemId && x.Schedule.UnitIndex == targetUnitIdx).Schedule
+                ?? resolvedTargets[0].Schedule;
+        }
+
+        private async Task ReconcilePiggybackLinkAfterBatchUpdateAsync(
+            PiggybackPoleLink link,
+            IReadOnlyDictionary<int, OrderItemSchedule> updatedById)
+        {
+            var hostOrder = await LoadOrderWithRoastsAsync(link.HostOrderId);
+            var bellyOrder = link.BellyOrderId == link.HostOrderId
+                ? hostOrder
+                : await LoadOrderWithRoastsAsync(link.BellyOrderId);
+
+            var hostSchedule = hostOrder != null
+                ? FindOrderSchedule(hostOrder, isBelly: false, link.HostScheduleId, link.HostHeadIndex)
+                : null;
+            var bellySchedule = bellyOrder != null
+                ? FindOrderSchedule(bellyOrder, isBelly: true, link.BellyScheduleId, link.BellyUnitIndex)
+                : null;
+
+            var branch = await LoadBranchForOrderAsync(hostOrder?.KitchenBranch ?? bellyOrder?.KitchenBranch);
+            var hostCat = hostSchedule?.OrderItem?.FulfilledItemCategory ?? hostSchedule?.OrderItem?.ItemCategory;
+            var bellyCat = bellySchedule?.OrderItem?.FulfilledItemCategory ?? bellySchedule?.OrderItem?.ItemCategory;
+
+            if (hostOrder == null || bellyOrder == null || hostSchedule == null || bellySchedule == null ||
+                hostCat == null || bellyCat == null || branch == null || !branch.AllowBellyPiggybackOnSmallMedium ||
+                !KitchenPiggybackMatcher.IsEligibleHostSize(hostCat.Name))
+            {
+                if (hostSchedule != null && !updatedById.ContainsKey(hostSchedule.Id))
+                    RestoreHostSchedule(hostSchedule, link);
+                if (bellySchedule != null && !updatedById.ContainsKey(bellySchedule.Id))
+                    RestoreBellySchedule(bellySchedule, link);
+                _context.PiggybackPoleLinks.Remove(link);
+                return;
+            }
+
+            if (updatedById.TryGetValue(hostSchedule.Id, out var updatedHost))
+            {
+                link.OriginalHostTahiTime = updatedHost.TahiStartTime;
+                link.OriginalHostSalangTime = updatedHost.SalangStartTime;
+                link.OriginalHostIsManualOverride = updatedHost.IsManualOverride;
+            }
+            if (updatedById.TryGetValue(bellySchedule.Id, out var updatedBelly))
+            {
+                link.OriginalBellyTahiTime = updatedBelly.TahiStartTime;
+                link.OriginalBellySalangTime = updatedBelly.SalangStartTime;
+                link.OriginalBellyIsManualOverride = updatedBelly.IsManualOverride;
+            }
+
+            var hostBaseTahi = link.OriginalHostTahiTime ?? hostSchedule.TahiStartTime;
+            var hostBaseSalang = link.OriginalHostSalangTime ?? hostSchedule.SalangStartTime;
+            var bellyBaseSalang = link.OriginalBellySalangTime ?? bellySchedule.SalangStartTime;
+
+            var bellyProfile = await _context.ProductCookingProfiles
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.ItemCategoryId == bellyCat.Id);
+            var bellyCookMinutes = bellyProfile?.SalangDurationMinutes ?? (bellyCat.MinimumWeightKg >= 5m ? 135 : 120);
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
+            var sync = KitchenPiggybackMatcher.EvaluateSteelPoleSync(hostBaseTahi, hostBaseSalang, bellyBaseSalang, bellyCookMinutes, earliestTime);
+
+            if (!sync.IsValid)
+            {
+                if (!updatedById.ContainsKey(hostSchedule.Id))
+                    RestoreHostSchedule(hostSchedule, link);
+                if (!updatedById.ContainsKey(bellySchedule.Id))
+                    RestoreBellySchedule(bellySchedule, link);
+
+                var reason = sync.ErrorMessage ?? "Schedule update exceeded ±30 minute steel-pole rule";
+                AddPoleAuditLog(link.HostOrderId, "Steel Pole Unlinked", $"Automatically unlinked {link.PoleLabel} ({reason}).", CurrentUser);
+                if (link.BellyOrderId != link.HostOrderId)
+                    AddPoleAuditLog(link.BellyOrderId, "Steel Pole Unlinked", $"Automatically unlinked {link.PoleLabel} ({reason}).", CurrentUser);
+
+                _context.PiggybackPoleLinks.Remove(link);
+                return;
+            }
+
+            link.MatchType = sync.MatchType == PiggybackMatchType.HostExact ? "HostExact" : "HostEarly";
+            link.SyncedTahiTime = sync.SyncedTahiTime;
+            link.SyncedSalangTime = sync.SyncedSalangTime;
+            link.HostShiftMinutes = sync.HostShiftMinutes;
+            link.BellyShiftMinutes = sync.BellyShiftMinutes;
+            link.BellyPullOffTime = sync.BellyPullOffTime;
+
+            hostSchedule.TahiStartTime = sync.SyncedTahiTime;
+            hostSchedule.SalangStartTime = sync.SyncedSalangTime;
+            hostSchedule.IsManualOverride = link.OriginalHostIsManualOverride || sync.MatchType == PiggybackMatchType.HostEarly;
+
+            bellySchedule.TahiStartTime = sync.SyncedTahiTime;
+            bellySchedule.SalangStartTime = sync.SyncedSalangTime;
+            bellySchedule.IsManualOverride = link.OriginalBellyIsManualOverride;
+        }
+
+        private async Task ReconcileBellyGroupAfterBatchUpdateAsync(
+            BellyPoleGroup group,
+            IReadOnlyDictionary<int, OrderItemSchedule> updatedById)
+        {
+            var ordersById = new Dictionary<int, Order>();
+            foreach (var orderId in group.Members.Select(m => m.BellyOrderId).Distinct())
+            {
+                var loaded = await LoadOrderWithRoastsAsync(orderId);
+                if (loaded != null)
+                    ordersById[orderId] = loaded;
+            }
+
+            var branch = await _context.KitchenBranches.AsNoTracking().FirstOrDefaultAsync(b => b.Id == group.BranchId);
+            var safeLimit = Math.Clamp(branch?.SafeBelliesPerPit ?? 3, 2, 4);
+            var maxSqueeze = Math.Max(safeLimit, Math.Clamp(branch?.MaxSqueezeBelliesPerPit ?? 4, 2, 4));
+            var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch?.EarliestSalangTime);
+
+            var resolved = new List<(BellyPoleGroupMember Member, Order Order, OrderItemSchedule Schedule, DateTime BaseTahi, DateTime BaseSalang, bool BaseMod)>();
+            foreach (var member in group.Members)
+            {
+                if (!ordersById.TryGetValue(member.BellyOrderId, out var memberOrder) || memberOrder.IsCancelled || memberOrder.IsDraft || memberOrder.IsTimeTbd)
+                    continue;
+                var sched = FindOrderSchedule(memberOrder, isBelly: true, member.BellyScheduleId, member.BellyUnitIndex);
+                if (sched == null)
+                    continue;
+
+                if (updatedById.TryGetValue(sched.Id, out var updatedSched))
+                {
+                    member.OriginalBellyTahiTime = updatedSched.TahiStartTime;
+                    member.OriginalBellySalangTime = updatedSched.SalangStartTime;
+                    member.OriginalBellyIsManualOverride = updatedSched.IsManualOverride;
+                }
+
+                var baseTahi = member.OriginalBellyTahiTime ?? sched.TahiStartTime;
+                var baseSalang = member.OriginalBellySalangTime ?? sched.SalangStartTime;
+                resolved.Add((member, memberOrder, sched, baseTahi, baseSalang, member.OriginalBellyIsManualOverride));
+            }
+
+            var sync = resolved.Count >= 2 && resolved.Count <= maxSqueeze
+                ? KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync(
+                    resolved.Select((entry, idx) => new KitchenPiggybackMatcher.BellyPoleWindow(
+                        entry.BaseTahi,
+                        entry.BaseSalang,
+                        entry.Order.RiderDepartureTime ?? entry.Order.TargetDeliveryTime ?? entry.BaseSalang,
+                        idx,
+                        entry.Order.CapacityOverrideApproved || entry.BaseMod)).ToList(),
+                    earliestTime,
+                    maxSqueeze)
+                : default;
+
+            if (resolved.Count < 2 || !sync.IsValid)
+            {
+                foreach (var (member, _, sched, _, _, _) in resolved)
+                {
+                    if (!updatedById.ContainsKey(sched.Id))
+                        RestoreBellyMemberSchedule(sched, member);
+                }
+
+                var msg = $"Automatically unlinked {group.PoleLabel} Belly-Only Pole after schedule update.";
+                foreach (var orderIdToLog in group.Members.Select(m => m.BellyOrderId).Distinct())
+                    AddPoleAuditLog(orderIdToLog, "Belly Pole Unlinked", msg, CurrentUser);
+                _context.BellyPoleGroups.Remove(group);
+                return;
+            }
+
+            group.SyncedTahiTime = sync.SyncedTahiTime;
+            group.SyncedSalangTime = sync.SyncedSalangTime;
+            group.IsSqueeze = resolved.Count > safeLimit;
+
+            for (var i = 0; i < resolved.Count; i++)
+            {
+                var (member, _, sched, _, _, baseMod) = resolved[i];
+                member.BellyShiftMinutes = sync.Members[i].ShiftMinutes;
+                sched.TahiStartTime = sync.SyncedTahiTime;
+                sched.SalangStartTime = sync.SyncedSalangTime;
+                sched.IsManualOverride = baseMod;
+            }
         }
 
         private void AddPoleAuditLog(int orderId, string actionType, string changes, string actor) =>

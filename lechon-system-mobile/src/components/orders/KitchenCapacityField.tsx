@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import type { KitchenBatch, useKitchenCapacity } from '../../hooks/useKitchenCapacity';
 import {
@@ -7,7 +8,13 @@ import {
   getCrossBatchMessage,
   getEarlySalangMessage,
   getRecommendedCapacitySlot,
+  getZeroPitBellySlot,
+  getZeroPitFitMessage,
+  getZeroPitSafeWindowMessage,
+  groupZeroPitBellySuggestions,
   needsCapacityApproval,
+  selectZeroPitBellyChips,
+  shouldShowZeroPitBellyChips,
   type CapacitySlot,
   type RecommendationStatus,
 } from '../../utils/kitchenCapacity';
@@ -24,6 +31,7 @@ const recommendationIcon: Record<RecommendationStatus, string> = {
 };
 
 export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, onPickSuggestion }: KitchenCapacityFieldProps) {
+  const [showAllZeroPitTimes, setShowAllZeroPitTimes] = useState(false);
   const { day, projection } = capacity;
   const branches = day?.activeBranches ?? [];
   const batches = day?.batches ?? [];
@@ -31,16 +39,28 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
   const suggestion = projection?.suggestedNextSlot;
   const state = projection?.status;
   const earlySalang = projection?.violatesEarliestSalang ? projection.computedSalangTime : null;
+  const isZeroPitBellyFit = Boolean(projection?.isZeroPitBellyFit && !earlySalang);
   const earliestAllowed = projection?.earliestAllowedSalangTime;
   const earliestSuggested = projection?.suggestedEarliestDeliveryOrDepartureTime;
   const vipLabel = earlySalang ? `👑 Owner VIP Override: Approve Early Salang (${formatKitchenClock(earlySalang)})` : '';
   const isOverbooked = Boolean(projection && projection.projectedPits > projection.maxPits);
-  const collisions = projection?.crossBatchCollisions ?? [];
+  const collisions = isZeroPitBellyFit ? [] : projection?.crossBatchCollisions ?? [];
   const recommendations = projection?.isPeakRecommenderDay ? projection.slotRecommendations ?? [] : [];
   const openSlots = recommendations.filter((slot) => slot.status === 'Open' || slot.status === 'Limited');
   const advisorVisible = projection?.isPeakRecommenderDay && (isOverbooked || projection.violatesEarliestSalang);
   const earliest = projection?.earliestConflictFreeDeparture;
   const fittingSizes = projection?.smallerSizesThatFitRequestedTime ?? [];
+  const showZeroPitChips = shouldShowZeroPitBellyChips(projection, day?.mode);
+  const groupedZeroPitChips = showZeroPitChips
+    ? groupZeroPitBellySuggestions(projection?.zeroPitBellySuggestions ?? [])
+    : [];
+  const visibleZeroPitChips = selectZeroPitBellyChips(
+    groupedZeroPitChips,
+    capacity.riderDepartureTime,
+    showAllZeroPitTimes,
+    6,
+  );
+  const zeroPitSafeWindowText = projection && isZeroPitBellyFit ? getZeroPitSafeWindowMessage(projection) : null;
   const showLegacyBatches = projection && projection.isPeakRecommenderDay === undefined && day?.mode !== 'Standard' && batches.length > 0;
   if (!day && !projection && !capacity.isChecking && !capacity.hasError) return null;
 
@@ -121,7 +141,16 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
           <Text style={styles.actionText}>Live capacity unavailable. Tap to retry.</Text>
         </Pressable>
       )}
-      {projection && (
+      {projection && isZeroPitBellyFit ? (
+        <View style={[styles.meter, styles.meterZeroPitFit]}>
+          <Text accessibilityLiveRegion="polite" style={styles.zeroPitFitText}>
+            {getZeroPitFitMessage(projection)}
+          </Text>
+          {zeroPitSafeWindowText && (
+            <Text style={styles.zeroPitFitHelper}>{zeroPitSafeWindowText}</Text>
+          )}
+        </View>
+      ) : projection ? (
         <View style={[
           styles.meter,
           state === 'LastSlot' && styles.meterWarning,
@@ -142,11 +171,51 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
             </Pressable>
           )}
         </View>
-      )}
+      ) : null}
       {earlySalang && earliestAllowed && (
         <View style={[styles.meter, styles.meterFull]}>
           <Text accessibilityLiveRegion="polite" style={styles.meterText}>{getEarlySalangMessage(earlySalang, earliestAllowed)}</Text>
           {earliestSuggested && <Text style={styles.chipCaption}>Earliest suggested delivery/departure · {formatKitchenClock(earliestSuggested)}</Text>}
+        </View>
+      )}
+      {visibleZeroPitChips.length > 0 && (
+        <View style={styles.zeroPitBox}>
+          <View style={styles.zeroPitHeader}>
+            <Text accessibilityRole="header" style={styles.zeroPitTitle}>🥩 Zero-Pit Belly Slots (0 Extra Pits)</Text>
+            {groupedZeroPitChips.length > 6 && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setShowAllZeroPitTimes((current) => !current)}
+                style={styles.zeroPitToggleBtn}
+              >
+                <Text style={styles.zeroPitToggleText}>
+                  {showAllZeroPitTimes ? 'Show fewer ▴' : `Show all ${groupedZeroPitChips.length} times ▾`}
+                </Text>
+              </Pressable>
+            )}
+          </View>
+          <View style={styles.chips}>
+            {visibleZeroPitChips.map((chip) => {
+              const selected = capacity.riderDepartureTime?.slice(0, 16) === chip.recommendedDepartureTime.slice(0, 16) || (
+                isZeroPitBellyFit &&
+                Boolean(projection?.zeroPitFitSalangTime) &&
+                chip.hostSalangTime.slice(0, 16) === projection?.zeroPitFitSalangTime?.slice(0, 16)
+              );
+              return (
+                <Pressable
+                  key={chip.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={chip.chipText}
+                  accessibilityHint={chip.note ?? undefined}
+                  accessibilityState={{ selected }}
+                  style={[styles.zeroPitChip, selected && styles.zeroPitChipSelected]}
+                  onPress={() => onPickSuggestion(getZeroPitBellySlot(chip))}
+                >
+                  <Text style={[styles.zeroPitChipText, selected && styles.zeroPitChipTextSelected]}>{chip.chipText}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </View>
       )}
       {advisorVisible && (
@@ -252,6 +321,18 @@ const styles = StyleSheet.create({
   meterWarning: { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' },
   meterFull: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
   meterText: { color: '#292524', fontSize: 13, fontWeight: '700' },
+  meterZeroPitFit: { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' },
+  zeroPitFitText: { color: '#064E3B', fontSize: 13, fontWeight: '800' },
+  zeroPitFitHelper: { color: '#065F46', fontSize: 12, fontWeight: '600' },
+  zeroPitBox: { backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', borderRadius: 9, gap: 6, paddingHorizontal: 10, paddingVertical: 8 },
+  zeroPitHeader: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  zeroPitTitle: { color: '#115E59', fontSize: 13, fontWeight: '800' },
+  zeroPitToggleBtn: { paddingHorizontal: 6, paddingVertical: 3, borderRadius: 6 },
+  zeroPitToggleText: { color: '#0F766E', fontSize: 12, fontWeight: '700' },
+  zeroPitChip: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#5EEAD4', borderRadius: 9, minHeight: 40, justifyContent: 'center', paddingHorizontal: 10, paddingVertical: 6 },
+  zeroPitChipSelected: { backgroundColor: '#D1FAE5', borderColor: '#059669', borderWidth: 2 },
+  zeroPitChipText: { color: '#134E4A', fontSize: 12, fontWeight: '700' },
+  zeroPitChipTextSelected: { color: '#064E3B', fontWeight: '800' },
   warningText: { color: '#92400E', fontSize: 13, fontWeight: '700' },
   collisionText: { color: '#78350F', fontSize: 13, lineHeight: 19 },
   actionText: { color: '#1D4ED8', fontSize: 13, fontWeight: '700', paddingVertical: 5 },

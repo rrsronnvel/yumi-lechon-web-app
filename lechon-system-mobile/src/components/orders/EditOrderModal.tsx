@@ -37,6 +37,10 @@ import { AssistedByAdminField } from './AssistedByAdminField';
 import PromoPackageSelector from './PromoPackageSelector';
 import KitchenCapacityField from './KitchenCapacityField';
 import { parsePromoItems, PromoPackageDto, usePromosForDate } from '../../hooks/usePromos';
+import {
+  isStorePickupAddressPlaceholder,
+  sanitizeAddressForFulfillment,
+} from '../../utils/fulfillmentAddress';
 import { evaluateDuplicateOrders, formatCalendarDateLabel } from '../../utils/similarityHelper';
 import { normalizeDateInput } from '../../utils/dateNormalizer';
 import { updateEditOrderDiscount } from '../../utils/editOrderDiscount';
@@ -55,6 +59,7 @@ import {
   createPromoPackageCounts,
   createDefaultFreebiesConfig,
   formatPromoOrderFreebiesSummary,
+  getPromoDateKind,
   getPromoSlotsUsed,
   getPigsWithFreebies,
   normalizeFreebiesConfig,
@@ -321,10 +326,11 @@ export default function EditOrderModal({
     setSource(order.source || 'Business FB Page');
     setEventType(order.eventType || '');
     setAssistedByAdmin(order.assistedByAdmin ?? '');
-    setFulfillment(Number(order.fulfillment ?? 1));
+    const hydratedFulfillment = Number(order.fulfillment ?? 1);
+    setFulfillment(hydratedFulfillment);
     setAssignedRiderName(order.assignedRiderName || '');
 
-    setDeliveryAddress(order.deliveryAddress || '');
+    setDeliveryAddress(sanitizeAddressForFulfillment(order.deliveryAddress, hydratedFulfillment));
     setLandmark(order.landmark || '');
     setRemarks(order.remarks || '');
     setDeliveryFee(String(order.deliveryFee ?? 0));
@@ -462,9 +468,13 @@ export default function EditOrderModal({
     if (mode === fulfillment) return;
     departureEdited.current = true;
     setFulfillment(mode);
+    if ((mode === 1 || mode === 2) && isStorePickupAddressPlaceholder(deliveryAddress)) {
+      setDeliveryAddress('');
+    }
     if (mode === 0 || mode === 2) {
       setDeliveryFee('0');
       setDistanceKm('0');
+      setAssignedRiderName('');
     }
   };
 
@@ -732,7 +742,7 @@ export default function EditOrderModal({
 
   const bellyItems = useMemo(() => getBellyItems(cartItems), [cartItems]);
 
-  const isDecemberPromoDate = /^\d{4}-12-\d{2}$/.test(targetDate);
+  const isDecemberPromoDate = getPromoDateKind(targetDate) !== 'regular';
   const { data: availablePromos = [], isLoading: promosLoading } = usePromosForDate(
     targetDate,
     visible && wholeLechonCount > 0,
@@ -947,7 +957,10 @@ export default function EditOrderModal({
         );
         return;
       }
-      if ((fulfillment === 1 || fulfillment === 2) && !trimmedAddress) {
+      if (
+        (fulfillment === 1 || fulfillment === 2) &&
+        (!trimmedAddress || isStorePickupAddressPlaceholder(trimmedAddress))
+      ) {
         setValidationError('Delivery / drop-off address is required.');
         return;
       }
@@ -1015,7 +1028,8 @@ export default function EditOrderModal({
     }
 
     const resolvedAddress =
-      trimmedAddress || (fulfillment === 0 ? 'Store Pickup' : '');
+      sanitizeAddressForFulfillment(trimmedAddress, fulfillment) ||
+      (fulfillment === 0 ? 'Store Pickup' : '');
 
     const sameDayDuplicate = blockingDuplicateOrders.find((d) => d.isSameDay);
 

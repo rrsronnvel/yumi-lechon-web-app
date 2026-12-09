@@ -169,6 +169,38 @@ public class SchedulesController : ControllerBase
         }
     }
 
+    [HttpPost("items/reset-auto")]
+    [ProducesResponseType(typeof(ResetScheduleAutoResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ResetSchedulesToAuto([FromBody] ResetScheduleAutoRequest request)
+    {
+        if (!User.IsInRole("Owner"))
+        {
+            return Forbid();
+        }
+
+        if (request == null)
+        {
+            return BadRequest(new { message = "Request body cannot be null." });
+        }
+
+        try
+        {
+            var result = await _schedulingService.ResetSchedulesToAutoAsync(request);
+            return Ok(result);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     [HttpPatch("{scheduleId:int}")]
     public async Task<IActionResult> AssignHeadRider(int scheduleId, AssignScheduleRiderRequest request)
     {
@@ -254,6 +286,113 @@ public class SchedulesController : ControllerBase
                 bellyOrderId = request.BellyOrderId,
                 bellyUnitIndex = request.BellyUnitIndex,
                 isStandalone
+            });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("belly-pole-groups")]
+    [ProducesResponseType(typeof(BellyPoleGroupDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> UpsertBellyPoleGroup([FromBody] UpsertBellyPoleGroupRequest request)
+    {
+        if (request == null || !ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        try
+        {
+            var isOwner = User.IsInRole("Owner");
+            var saved = await _schedulingService.UpsertBellyPoleGroupAsync(request, isOwner);
+            return Created($"/api/schedules/belly-pole-groups/{saved.GroupId}", saved);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpDelete("belly-pole-groups/{groupId:int}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DeleteBellyPoleGroup(int groupId, [FromQuery] bool optOutAutoGroup = true)
+    {
+        var deleted = await _schedulingService.DeleteBellyPoleGroupAsync(groupId, optOutAutoGroup);
+        if (!deleted)
+        {
+            return NotFound(new { message = $"Belly-only pole #{groupId} was not found." });
+        }
+
+        return Ok(new { unlinkedGroupId = groupId });
+    }
+
+    [HttpDelete("belly-pole-groups/{groupId:int}/members/{bellyOrderId:int}/{bellyUnitIndex:int}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RemoveBellyFromPoleGroup(
+        int groupId,
+        int bellyOrderId,
+        int bellyUnitIndex,
+        [FromQuery] bool optOutAutoGroup = true)
+    {
+        var removed = await _schedulingService.RemoveBellyFromPoleGroupAsync(
+            groupId, bellyOrderId, bellyUnitIndex, optOutAutoGroup);
+        if (!removed)
+        {
+            return NotFound(new { message = $"Belly unit #{bellyOrderId}/{bellyUnitIndex} on pole #{groupId} was not found." });
+        }
+
+        return Ok(new { groupId, bellyOrderId, bellyUnitIndex });
+    }
+
+    [HttpPost("belly-auto-group-opt-out")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> SetBellyAutoGroupOptOut([FromBody] SetBellyAutoGroupOptOutRequest request)
+    {
+        if (request == null || !ModelState.IsValid)
+        {
+            return BadRequest(ModelState);
+        }
+
+        try
+        {
+            var isOptedOut = await _schedulingService.SetBellyAutoGroupOptOutAsync(request);
+            return Ok(new
+            {
+                scheduleDate = request.ScheduleDate,
+                bellyOrderId = request.BellyOrderId,
+                bellyUnitIndex = request.BellyUnitIndex,
+                isOptedOut
             });
         }
         catch (KeyNotFoundException ex)

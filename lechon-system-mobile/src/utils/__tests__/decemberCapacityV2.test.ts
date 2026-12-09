@@ -9,8 +9,15 @@ import {
   getKitchenTiming,
   getRecommendedCapacitySlot,
   getRoastingDate,
+  getVisibleZeroPitBellySuggestions,
+  getZeroPitBellySlot,
+  getZeroPitFitMessage,
+  getZeroPitSafeWindowMessage,
+  groupZeroPitBellySuggestions,
   isCapacityBlocked,
+  selectZeroPitBellyChips,
   type CapacityEvaluation,
+  type ZeroPitBellySuggestion,
 } from '../kitchenCapacity.ts';
 
 const open: CapacityEvaluation = {
@@ -128,5 +135,101 @@ describe('Mobile kitchen capacity V2', () => {
     assert.equal(isCapacityBlocked(polePairedBelly, false, false), false);
     assert.match(getCapacityMessage(polePairedBelly, false), /4\/14 pits used \(10 left\)/);
     assert.match(getCapacityMessage(standaloneBelly, false), /5\/14 pits used \(9 left\)/);
+  });
+
+  it('formats green 0-extra-pit confirmation, groups duplicate times with counts, and expands >6 closest chips', () => {
+    const suggestions: ZeroPitBellySuggestion[] = [
+      {
+        sourceType: 'WholeHostTip', label: 'w/ XS Tip (+0 pits)', sourceSummary: 'XS Tip',
+        hostSalangTime: '2026-12-31T06:45:00', recommendedDepartureTime: '2026-12-31T09:15:00',
+        recommendedDeliveryTime: '2026-12-31T09:30:00', availableCount: 1, availableSlotCount: 1, supports5Kg: true,
+      },
+      {
+        sourceType: 'WholeHostTip', label: 'w/ S Tip (+0 pits)', sourceSummary: 'S Tip',
+        hostSalangTime: '2026-12-31T07:00:00', recommendedDepartureTime: '2026-12-31T09:30:00',
+        recommendedDeliveryTime: '2026-12-31T09:45:00', availableCount: 1, availableSlotCount: 1, supports5Kg: true,
+      },
+      {
+        sourceType: 'BellyPoleRoom', label: 'POLE J 2/3 (+0 pits)', sourceSummary: 'POLE J 2/3',
+        hostSalangTime: '2026-12-31T13:00:00', recommendedDepartureTime: '2026-12-31T15:30:00',
+        recommendedDeliveryTime: '2026-12-31T15:45:00', availableCount: 1, availableSlotCount: 1, supports5Kg: false,
+      },
+      {
+        sourceType: 'WholeHostTip', label: 'w/ M Tip (+0 pits)', sourceSummary: 'M Tip',
+        hostSalangTime: '2026-12-31T13:30:00', recommendedDepartureTime: '2026-12-31T16:00:00',
+        recommendedDeliveryTime: '2026-12-31T16:15:00', availableCount: 2, availableSlotCount: 2, supports5Kg: true,
+      },
+      {
+        sourceType: 'WholeHostTip', label: 'w/ XS Tip (+0 pits)', sourceSummary: 'XS Tip',
+        hostSalangTime: '2026-12-31T14:00:00', recommendedDepartureTime: '2026-12-31T16:30:00',
+        recommendedDeliveryTime: '2026-12-31T16:45:00', availableCount: 1, availableSlotCount: 1, supports5Kg: true,
+      },
+      {
+        sourceType: 'WholeHostTip', label: 'w/ XXS Tip (+0 pits)', sourceSummary: 'XXS Tip',
+        hostSalangTime: '2026-12-31T14:00:00', recommendedDepartureTime: '2026-12-31T16:30:00',
+        recommendedDeliveryTime: '2026-12-31T16:45:00', availableCount: 1, availableSlotCount: 1, supports5Kg: true,
+      },
+      {
+        sourceType: 'WholeHostTip', label: 'w/ M Tip (+0 pits)', sourceSummary: 'M Tip',
+        hostSalangTime: '2026-12-31T14:30:00', recommendedDepartureTime: '2026-12-31T17:00:00',
+        recommendedDeliveryTime: '2026-12-31T17:15:00', availableCount: 1, availableSlotCount: 1, supports5Kg: true,
+      },
+      {
+        sourceType: 'WholeHostTip', label: 'w/ M Tip (+0 pits)', sourceSummary: 'M Tip',
+        hostSalangTime: '2026-12-31T16:30:00', recommendedDepartureTime: '2026-12-31T19:00:00',
+        recommendedDeliveryTime: '2026-12-31T19:15:00', availableCount: 1, availableSlotCount: 1, supports5Kg: true,
+      },
+    ];
+
+    const quietWeekday: CapacityEvaluation = {
+      ...open,
+      isPeakRecommenderDay: false,
+      zeroPitBellySuggestions: suggestions,
+    };
+    assert.deepEqual(getVisibleZeroPitBellySuggestions(quietWeekday, 'Standard'), []);
+
+    const confirmedFit: CapacityEvaluation = {
+      ...open,
+      currentPits: 14,
+      projectedPits: 14,
+      remainingAfter: 0,
+      status: 'Full',
+      isPeakRecommenderDay: true,
+      isZeroPitBellyFit: true,
+      zeroPitFitSourceLabel: 'M Tip',
+      zeroPitFitSalangTime: '2026-12-31T13:30:00',
+      zeroPitFitDepartureWindowStart: '2026-12-31T16:00:00',
+      zeroPitFitDepartureWindowEnd: '2026-12-31T16:30:00',
+      zeroPitBellySuggestions: suggestions,
+    };
+    assert.equal(
+      getZeroPitFitMessage(confirmedFit),
+      '✅ Fits at 0 Extra Pits (14/14 → 14/14) · Rides M Tip (Salang 1:30 PM)',
+    );
+    assert.equal(
+      getZeroPitSafeWindowMessage(confirmedFit),
+      'Safe departure window: 4:00 PM – 4:30 PM (0 extra pits)',
+    );
+
+    const grouped = groupZeroPitBellySuggestions(getVisibleZeroPitBellySuggestions(confirmedFit, 'PeakHoliday'));
+    assert.equal(grouped.length, 7);
+    assert.equal(grouped[3].chipText, '4:00 PM · 2 slots (M Tip)');
+    assert.equal(grouped[4].chipText, '4:30 PM · 2 slots (XS/XXS Tip)');
+
+    const closestSix = selectZeroPitBellyChips(grouped, '2026-12-31T16:00:00', false, 6);
+    assert.equal(closestSix.length, 6);
+    assert.equal(closestSix[0].recommendedDepartureTime, '2026-12-31T09:30:00');
+    assert.equal(closestSix[5].recommendedDepartureTime, '2026-12-31T19:00:00');
+
+    const expandedAll = selectZeroPitBellyChips(grouped, '2026-12-31T16:00:00', true, 6);
+    assert.equal(expandedAll.length, 7);
+
+    assert.deepEqual(getZeroPitBellySlot(grouped[3]), {
+      date: '2026-12-31',
+      targetTime: '2026-12-31T16:15:00',
+      riderDepartureTime: '2026-12-31T16:00:00',
+      label: 'M Tip',
+      batchCode: null,
+    });
   });
 });

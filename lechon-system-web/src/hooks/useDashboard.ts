@@ -3,6 +3,51 @@ import apiClient from '@/services/apiClient';
 import { useAuth } from '@/context/AuthContext';
 import { getRadarAttentionFlags, type AttentionFlag } from '@/utils/orderAttention';
 
+export interface OrderCalendarWholeSize {
+  sizeLabel: string;
+  count: number;
+  sortOrder: number;
+  isHeavyweight: boolean;
+}
+
+export interface OrderCalendarBellySize {
+  sizeLabel: string;
+  count: number;
+  sortOrder: number;
+}
+
+export interface OrderCalendarDay {
+  date: string;
+  wholeHeadsCount: number;
+  bellyCount: number;
+  heavyweightCount: number;
+  orderCount: number;
+  draftCount: number;
+  isPeakHoliday: boolean;
+  wholeSizeBreakdown?: OrderCalendarWholeSize[];
+  bellySizeBreakdown?: OrderCalendarBellySize[];
+}
+
+export interface OrderCalendarMonth {
+  days: OrderCalendarDay[];
+  totalWholeHeads: number;
+  totalBellies: number;
+  totalHeavyweight: number;
+  totalOrders: number;
+  busiestDate: string | null;
+  busiestWholeHeads: number;
+}
+
+export function useOrderCalendar(year: number, month: number) {
+  return useQuery({
+    queryKey: ['dashboard', 'order-calendar', year, month],
+    queryFn: async ({ signal }) => (await apiClient.get<OrderCalendarMonth>('/dashboard/order-calendar', {
+      params: { year, month },
+      signal,
+    })).data,
+  });
+}
+
 // 1. TypeScript Contracts (Matching your .NET DTO models)
 export interface PendingConfirmationDto {
   id: number;

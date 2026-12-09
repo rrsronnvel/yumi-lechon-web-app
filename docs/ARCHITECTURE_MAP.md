@@ -4,6 +4,18 @@
 
 #### Backend (.NET 10 Web API):
 
+- `LechonSystem.Api/Models/BellyPoleGroup.cs` & `LechonSystem.Api/Data/PiggybackSchema.cs`: Additive Multi-Belly Steel-Pole tables (`BellyPoleGroups`, `BellyPoleGroupMembers`, `BellyAutoGroupOptOuts`) plus unified chronological `POLE A..Z` sequencing across `PiggybackPoleLinks` and `BellyPoleGroups`.
+
+- `LechonSystem.Api/Services/KitchenPiggybackMatcher.cs`, `KitchenCapacityService.cs`, `KitchenCapacityDtos.cs`, `SchedulingService.cs`, and `SchedulesController.cs` handle multi-belly pole precedence, the three-belly safe limit, Owner-only four-belly squeeze, atomic switches to a `≤M` host, and Zero-Pit Belly Slot Maximizer openings/suggestions/confirmation (`zeroPitBellyOpenings`, `totalZeroPitBellySlots`, full-day un-capped `zeroPitBellySuggestions`, `isZeroPitBellyFit` safe-window confirmation, false cross-batch collision suppression on 0-extra-pit fits, and `5kg` CookFinish extension overcap guard). Grouped fire loads run from synced Salang to the latest member CookFinish.
+
+- `lechon-system-web/src/components/daily-sheets/PolePairingControls.tsx`, `KitchenViewTab.tsx`, `KitchenCapacityMonitor.tsx`, `dispatchRoster.ts`, `lechon-system-web/src/components/ui/orders/KitchenCapacityGuard.tsx`, `lechon-system-web/src/utils/kitchenCapacity.ts`, `lechon-system-mobile/src/components/orders/KitchenCapacityField.tsx`, & `lechon-system-mobile/src/utils/kitchenCapacity.ts`: Multi-row Kitchen border frames (`┌─ / ├─▶ / └─▶`), `BellyPoleBadgeControl` (`AUTO` Edit-only tag, zero `PULL` badge), 2-section `Pair Steel Pole` picker, Slot Breakdown & Hourly Fire-Load grouped pills, Zero-Pit Belly Slots header pill/popover + full-hour hint (excluded from Clean View/PNG), Web & Mobile POS emerald `Fits at 0 Extra Pits` confirmation banner + grouped count-aware 6-closest/`Show all` expandable chips, and `data-export-group-key="belly-pole-{groupKey}"` atomic multi-page PNG page-break protection.
+
+- LechonSystem.Api/Services/OrderAttention.cs: Centralizes order attention & address placeholder sanitization (`IsStorePickupAddressPlaceholder`, `SanitizeAddressForFulfillment`, `IsMissingLocation`, `NeedsDownpayment`) so stale `"Store Pickup"` literals are stripped on Delivery/Lalamove saves and daily-sheet projections.
+
+- lechon-system-web/src/utils/fulfillmentAddress.ts & lechon-system-mobile/src/utils/fulfillmentAddress.ts: Parity helpers for clearing Store Pickup placeholders on Pickup→Delivery/Lalamove switches and formatting dispatch locations (`No address` instead of `"Store Pickup"` for Delivery orders).
+
+- lechon-system-web/src/utils/dispatchExportPagination.ts & lechon-system-web/src/components/daily-sheets/ExportSheetsModal.tsx: Height-based 4:3 multi-page PNG pagination engine (`paginateExportRows`, `resolveCleanPrepGridCols`, `EXPORT_MAX_PAGE_HEIGHT = 1440`, `EXPORT_DOWNLOAD_STAGGER_MS = 450`) with atomic Steel-Pole pair protection, Freebies Page-1 dedicated Totals Board splitting, and native `<dialog>` multi-page export modal.
+
 - LechonSystem.Api/Controllers/AnalyticsController.cs: Exposes read-optimized aggregations for business intelligence (sales velocity, delivery SLAs, material wastage) using .AsNoTracking().
     
 - LechonSystem.Api/Controllers/AuthController.cs: Exposes POST /api/auth/login for 12-hour shift issuance and GET /api/auth/me for user profile retrieval.
@@ -12,7 +24,7 @@
     
 - LechonSystem.Api/Controllers/CustomersController.cs: Exposes endpoints for reactive customer profile lookups by primary phone or Facebook name (`GET /api/customers/lookup`) and updating/upserting customer preferences and complaint history notes (`PUT /api/customers/{id}/notes`, `PUT /api/customers/by-phone/{phone}/notes`), supporting dual-contact comma-separated phone matching.
     
-- LechonSystem.Api/Controllers/DashboardController.cs: Exposes read-only queries for operational widgets (pending confirmations <= 4 days, verifications <= 2 days, carcass-only defrost roster via the Defrost Carcass Bouncer, and peak-season price renegotiation targets).
+- LechonSystem.Api/Controllers/DashboardController.cs & LechonSystem.Api/Services/DashboardService.cs: Exposes read-only queries for operational widgets (pending confirmations <= 4 days, verifications <= 2 days, carcass-only defrost roster via the Defrost Carcass Bouncer, peak-season price renegotiation targets, and `GET /api/dashboard/order-calendar` with per-day `wholeSizeBreakdown` & `bellySizeBreakdown` using fulfilled categories).
     
 - LechonSystem.Api/Controllers/InventoryController.cs: Exposes endpoints to retrieve item categories, dual-stock live balances (physical on-hand vs. 14-day forward commitments), direct freezer receiving, and an auditable chronological history of physical stock ledger movements.
     
@@ -28,7 +40,7 @@
     
 - LechonSystem.Api/Controllers/OrdersController.cs: Provides endpoints for order ingestion with user attribution (CreatedBy), daily OrderReference generation (`MMDDYY-XXX`), dual-contact numbers (`ContactNumber` max length 45 for primary CP #1 and secondary CP #2), manual lifecycle state transitions, cancellation workflows, Master Ledger directory retrieval, safe order modifications, Owner-only payment voiding, and immutable change audit logs.
 
-- LechonSystem.Api/Controllers/PromosController.cs: Authenticated promo-catalog reads (`GET /api/promos`, `GET /api/promos/for-date`) plus Owner-only create/update/delete management. Date filtering distinguishes Regular, December Regular, and December 24/31 Peak scopes and honors `AllowOnPeakDates`.
+- `LechonSystem.Api/Controllers/PromosController.cs` provides authenticated promo-catalog reads and Owner-only management. `PromoDateRules` resolves Regular, December Regular, and December 24, 25, and 31 peak dates and honors `AllowOnPeakDates`.
 
 - LechonSystem.Api/Models/PromoPackage.cs: CMS entity for stable promo codes, grouping/display metadata, season scope, per-Whole-Lechon discount, included kitchen items JSON, peak-date allowance, active status, and sort order.
 
@@ -823,7 +835,7 @@ Expense form / preset
 
 - `LechonSystem.Api/Models/PromoPackage.cs`: CMS entity for seasonal promo packages (`Code`, `GroupName`, `Name`, `Description`, `SeasonScope`, `DiscountAmount`, `IncludedItemsJson`, `AllowOnPeakDates`, `IsActive`, `SortOrder`).
 - `LechonSystem.Api/Models/Order.cs`: Additive nullable columns `PromoPackageCode` and `PromoPackageLabel` snapshotting promo package selection.
-- `LechonSystem.Api/Controllers/PromosController.cs`: `GET /api/promos` (CMS package catalog), `GET /api/promos/for-date?date=YYYY-MM-DD` (date-aware active package lookup supporting Regular, December Regular Options 1–3, and December 24/31 Peak plus allowed packages), and Owner-only CRUD (`POST /api/promos`, `PUT /api/promos/{id}`, `DELETE /api/promos/{id}`).
+- `LechonSystem.Api/Controllers/PromosController.cs` exposes `GET /api/promos` for the CMS catalog and `GET /api/promos/for-date?date=YYYY-MM-DD` for active packages. December 24, 25, and 31 include peak packages and eligible CMS opt-ins. Owner-only endpoints manage the packages.
 - `LechonSystem.Api/DTOs/FreebiesPrepDtos.cs` & `Services/SchedulingService.cs`: Extended prep summary with 3 new kitchen dish channels: `FriedChicken` (12" Bilao), `Shanghai` (30–40 pcs), and `Bopis` (750ml), each with `TotalCount`, `MorningCount` (<= 12:30:59 PM), and `AfternoonCount` (>= 12:31:00 PM). Automatically resolves promo packages using `IncludedItemsJson` scaled by Whole Lechon quantity, while maintaining legacy 7-freebie / Less-2k / Belly logic when `PromoPackageCode` is null.
 - `LechonSystem.Api/Data/PromoPackageSeed.cs`: Production-safe idempotent seeding of default promo packages (2 Regular, 9 December Regular Options 1–3, and 2 December Peak).
 - `LechonSystem.Api/Data/December2026PromoQaSeed.cs`: Development-only fixture seeding 5 test orders for 2026-12-05 and 2026-12-24 to verify exact AM/PM prep counts.
@@ -831,7 +843,7 @@ Expense form / preset
 
 ### Web (React 19 + TypeScript + Vite)
 
-- `lechon-system-web/src/pages/CmsPage.tsx` & `src/components/cms/PromoPackagesCms.tsx`: Owner-only CMS tab in Settings for promo packages grouped by Regular, December Promo (Option 1/2/3), and Peak Freebies; includes package modal, active toggling, and dedicated `Allow on Dec 24 & 31 Peak Dates` switch on Option 3.
+- `lechon-system-web/src/pages/CmsPage.tsx` and `src/components/cms/PromoPackagesCms.tsx` provide the Owner-only CMS tab for Regular, December Options 1–3, and Peak Freebies. Option 3 includes the `Allow on Dec 24, 25 & 31 Peak Dates` switch.
 - `lechon-system-web/src/hooks/usePromos.ts`: React Query hooks for promo catalog and date-filtered packages.
 - `lechon-system-web/src/components/ui/orders/PromoPackageSelector.tsx`: Date-aware Whole Lechon promo package selector integrated into `OrderForm.tsx` and `EditOrderForm.tsx`.
 - `lechon-system-web/src/components/daily-sheets/FreebiesPrepViewTab.tsx`: Morning/Afternoon aggregate board displaying the core 8 cards plus 3 new December dish cards (`🍗 Fried Chicken`, `🥟 Shanghai`, `🍲 Bopis`) when in December or count > 0; chronological packing roster table with promo badges.
@@ -881,7 +893,7 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | --- | --- |
 | Branch settings | `KitchenCapacitySchema` adds `AllowBellyPiggybackOnSmallMedium` and `EarliestSalangTime` to `KitchenBranches` with guarded `COL_LENGTH` statements. `KitchenCapacityController` saves both through the Owner branch settings endpoint, used by Web `KitchenCapacityCms`. |
 | Day response | `GET /api/kitchen-capacity/day` returns `PeakHoliday`, `Weekend`, or `Standard` with hourly fire load and booking verdicts for the departure anchors. Batch data includes direct orders, shared and overflow bellies, and heavyweight spillover items and pits. |
-| Evaluation | `POST /api/kitchen-capacity/evaluate` returns current and projected load, piggyback and overflow totals, Salang floor timestamps, and `crossBatchCollisions`. `KitchenCapacityService` calculates automatic starts from the effective category profile and departure, and sweeps occupied intervals through departure with zero post-departure buffer. |
+| Evaluation | `POST /api/kitchen-capacity/evaluate` returns current and projected load, piggyback and overflow totals, Salang floor timestamps, and `crossBatchCollisions`. `KitchenCapacityService` uses the effective cooking profile and sweeps `[Salang, CookFinish)` with immediate pit reuse. |
 | Booking | `OrderService` validates capacity inside the order transaction. A 409 carries the evaluation when Staff attempt an early start or the Owner must approve a capacity exception. The API records explicit `CapacityOverrideApproved` approval and any supplied `CapacityOverrideReason` in `OrderAuditLog`. Cross-batch advice alone allows the booking. |
 | Clients | `KitchenCapacityMonitor` renders the common dispatch header and slot breakdowns. Kitchen and Rider size badges render in the live view and the 4K export tree. Web and Mobile orders expose the heavyweight filter, and their POS capacity guards display collision advice and the VIP approval control. |
 | Development QA | `December01CapacityV2QaSeed` adds the two reserved orders inside a capacity transaction. `node scripts/check-december01-capacity-v2.mjs` checks the local Development API on port 5199 using `CAPACITY_QA_CASHIER_PASSWORD` and `CAPACITY_QA_OWNER_PASSWORD`. It verifies the Staff hard block, the Owner override audit, and the saved Option 2 Shanghai summary. |
@@ -913,7 +925,7 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | Order editing | Order details include `editSnapshot` for exact persisted draft flags, timing, and promo/freebie fields. Both edit forms recalculate defaults from user actions. `OrderService` preserves saved values and omits audit entries for unchanged saves. |
 | Dispatch | `SchedulingService` returns one extras-only row per scheduled order and a `needsAttentionDrafts` collection for the selected date. `DispatchAttentionPanel` renders outside the PNG capture and `PrintLayout`; successful edits invalidate daily sheets and capacity. |
 | Follow-up radar | `DashboardService` uses the Philippine calendar interval `[today, today + 8 days)`. `OrderAttention` provides the deposit predicate shared by radar, directory, order detail, and dispatch. Radar DTOs carry `attentionFlags` and `daysUntil`. |
-| Capacity | `KitchenCapacityService` sweeps `[SalangTime, RiderDepartureTime)` and tests cart or single-size projections against the same intervals. `KitchenCapacitySchema` upgrades the original preset anchors and preserves edited CMS presets. The day endpoint returns hour-level roasts and clearing times plus slot fit summaries. |
+| Capacity | `KitchenCapacityService` tests cart and single-size projections against `[Salang, CookFinish)`. `KitchenCapacitySchema` upgrades the original preset anchors and preserves edited CMS presets. The day endpoint adds half-hour checkpoints, exact clearances, and slot fit summaries. |
 | Recommendations | Weekend and peak-holiday evaluation payloads include the full cart's anchor recommendations and size alternatives. The earliest-feasible search considers 15-minute increments and exact pit-clearance boundaries, then returns both departure and delivery times with the original travel interval. `KitchenCapacityGuard` and `KitchenCapacityField` apply those times together. |
 | QA | `node scripts/check-smart-kitchen-capacity.mjs` runs read-only simulation checks against the local mirror. Use an isolated database for order-write smoke tests. |
 
@@ -926,5 +938,38 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | Splitting & resilience | `SynchronizeItemSchedulesAsync` and `OrderScheduleStartupRepair` split multi-quantity Bellies into individual `OrderItemSchedules` (`UnitIndex 1..N`). `OrderService` invokes `PrepareOrderSchedulesForRescheduleAsync` and `ReconcileOrderPiggybackLinksAsync` on edits and transactional unlinking on `CancelOrderAsync`. Startup schedule self-heal exempts active locked `HostScheduleId`/`BellyScheduleId` rows. |
 | Capacity engine | `KitchenCapacityService` builds individual `RoastUnit`s scoped strictly by `KitchenDate`, guards against corrupted/stale `SalangStartTime` intervals via `ResolveStart` (`> min(480m, cookMinutes + 120m)` falls back to deterministic `Departure - 30m - cookMinutes`), assigns Locked Poles first (`SyncedSalang` in hourly strip, `lockedPoleItems` breakdown), honors `PiggybackStandaloneBellies` (`standaloneBellies`), enforces strict `±30m` unlinked auto-matching (`piggybackedItems`), and excludes `HostEarly` auto-`MOD` flags from `LoadPreviousOrderAsync`. |
 | Web & mobile UI | `dispatchRoster.ts` counts split bellies while consolidating Rider View (`headTotal: 1`), orders locked Belly rows immediately below Host rows chronologically per branch, and computes dynamic two-way `P1..PN` priorities. `PolePairingControls.tsx`, `DispatchSizeBadge.tsx`, `KitchenViewTab.tsx`, and `KitchenCapacityMonitor.tsx` render framed 2-row colored pole blocks (`6px` left rail, dashed inner seam, `┌─` / `└─▶` vertical `Priority` SVG connector), stacked `POLE A..D` pills, Smart Pole Picker popovers, 4K clean export filtering, and grouped capacity breakdowns. Mobile capacity hooks sync `piggybackedBellies` (`±30m pole`) and `overflowBellies` messaging. |
+
+## 21. December 9, 2026 Continuous Pit Release and Order Calendar
+
+| Area | Implementation |
+| --- | --- |
+| Capacity API | `GET /api/kitchen-capacity/day` supplies `hourlyLoads`, `halfHourLoads`, CookFinish timestamps, open windows, and `batches[].nextOpenWave`. Both the day and evaluate paths resolve grouped pole intervals before sweeping the timeline. `SchedulingService` preserves the 30-minute packaging window. |
+| Capacity UI | `KitchenCapacityMonitor` switches between `1h` and `30m`, shows mid-hour drops, and puts departure guidance above the fire roster. The existing POS controls consume the shared evaluation on Web and Mobile. |
+| Promo dates | `PromoDateRules` supplies one availability predicate for catalog reads and validation of new promo selections. Both clients share a promo-date helper within their app. The December 25 kitchen half-day and standard anchors continue to use the capacity rules. |
+| Order calendar | Owner and Cashier can call `GET /api/dashboard/order-calendar?year=&month=`. `DashboardService` aggregates non-cancelled orders by Philippine delivery date, uses effective roast categories, and counts dated drafts and Time TBD separately. `OrderCalendarModal` loads the requested month on demand and links to the selected date in Daily Sheets. |
+
+## 22. Dispatch Capacity Popover Polish
+
+| Area | Implementation |
+| --- | --- |
+| Navigation and priorities | `dispatchRoster.ts` shares branch filtering, priority ordering, and row keys between the live monitor and Kitchen View. It resolves timed order rows and pole members. `DailySheetsPage` switches tabs and scopes scrolling and the 2.8-second spotlight to the live roster. |
+| Micro-spikes | `kitchenCapacity.ts` uses API checkpoints and clearance counts with the Salang start events. Belly-only poles contribute one pit and piggybacked bellies share the host's pit. The callout appears when the hourly peak exceeds both checkpoints and its time can be determined. |
+| Layout | `KitchenCapacityMonitor` uses compact one-line hourly pills on desktop and touch-sized pills on smaller screens. The live-only navigation attributes and screen-only spotlight stay outside the export and print markup. |
+
+## 23. Web Overcap Leveling Advisor
+
+| Area | Implementation |
+| --- | --- |
+| Fire timeline | `capacityLevelingTimeline.ts` reconstructs one `[Salang, CookFinish)` interval per physical pit from the day response and maps it to Kitchen roster rows. It checks the reconstructed loads and clearances against the API and derives true 30-minute peaks from interval boundaries. |
+| Simulation | `capacityLevelingAdvisor.ts` checks available `≤M` hosts, Owner-only fourth-belly squeezes, and 15- or 30-minute early pulls of individual roasts or intact poles. It requires a lower peak in the selected window and checks the day for newly overloaded moments and increases in other overloaded peaks. |
+| Live dispatch | `DailySheetsPage.tsx` supplies the Owner role and existing jump handler. `KitchenCapacityMonitor.tsx` renders the read-only suggestions in overcapacity fire-load popovers and passes the row or pole to the live spotlight. |
+
+## 24. Same-Pole Schedule Editing & Dispatch Safety Net
+
+| Area | Implementation |
+| --- | --- |
+| Unified pole sync | `KitchenPiggybackMatcher.EvaluateBellyPoleGroupSync` assigns one unified `SyncedTahiTime` (`SyncedSalang - anchorTahiOffset`) across all `BellyPoleMemberSync` entries, `SchedulingService.GetDailySheetsAsync` projects `SyncedTahiTime`/`SyncedSalangTime` onto Priority 1–3 pole rows, and `KitchenViewTab.tsx` displays pole-synced times. `KitchenCapacityService.SchedulePriorities` aligns tie-breaking using synced `Tahi` and `Salang`. |
+| Atomic pole shift & reset API | `OverrideScheduleRequest` adds `ShiftEntirePole`, `PoleScheduleIds`, `IsManualOverride`, and `RestoreSnapshots`; `SchedulingService` shifts all pole members atomically (`TryApplyWholePoleShiftAsync`) with `EarliestSalangTime` (`03:00 AM`) and departure guards while scoping `Remarks`/`Rider`/`Departure` to the clicked row. `SchedulesController` exposes Owner-only `POST /api/schedules/items/reset-auto` (`ResetSchedulesToAutoAsync`) to clear `IsManualOverride`, recompute `Departure - 30m - CookTime`, reconcile locked poles, and log `OrderAuditLog`. |
+| Web modal & Undo toolbar | `InlineScheduleEditorModal.tsx` auto-follows `Tahi` on `Salang` edits until `Tahi` is manually edited, defaults `Shift entire {POLE X} together` checked for active poles, and shows `↺ Reset to Auto Clock` whenever overridden or shifted. `DailySheetsPage.tsx` (`ScheduleUndoButton`) maintains a date-scoped, Edit-Mode-only 15-step `↩ Undo` stack restoring exact prior row/pole snapshots via `restoreSnapshots` while staying absent from Clean View, Print/PDF, and PNG exports. |
 
 

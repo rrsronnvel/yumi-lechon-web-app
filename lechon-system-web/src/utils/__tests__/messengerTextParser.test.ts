@@ -10,6 +10,7 @@ import {
   canIncrementBellyFreebie,
   createDefaultBellyCokeSwap,
   createPromoPackageCounts,
+  getPromoDateKind,
   getPromoSlotsUsed,
   hydrateBellyFreebiesFromOverrides,
   parsePromoCustomization,
@@ -414,6 +415,30 @@ describe("December promo package and Belly Liver Sauce Only parsing", () => {
       assert.strictEqual(draft.promoPackageLabel, "Option 2 – Shanghai + Bopis");
     });
   }
+
+  it("classifies December 24, 25, and 31 as peak promo dates", () => {
+    for (const day of [24, 25, 31]) {
+      assert.equal(getPromoDateKind(`2026-12-${day}T16:00`), "decemberPeak");
+    }
+    assert.equal(getPromoDateKind("2026-12-26"), "decemberRegular");
+    assert.equal(getPromoDateKind("2026-11-25"), "regular");
+  });
+
+  it("parses both December 25 peak packages", () => {
+    for (const [promoText, code, dish] of [
+      ["Bopis", "DEC_PEAK_BOPIS", "Bopis"],
+      ["Peak Holiday Freebies", "DEC_PEAK_DINUGUAN", "Dinuguan"],
+    ]) {
+      const draft = parseMessengerTextToDraft([
+        "Name: Peak Booking",
+        "Date & Time: 12/25/2026 4:00 PM",
+        "Order / Size: 1 Large",
+        `Selected Promo: ${promoText}`,
+      ].join("\n"), MOCK_CATEGORIES);
+      assert.equal(draft.promoPackageCode, code);
+      assert.equal(draft.promoPackageLabel, `Dec 24, 25 & 31 – ${dish}`);
+    }
+  });
 
   it("correctly matches Dec 24 and Dec 31 peak date choices (Bopis vs Dinuguan)", () => {
     // Dec 24 with Bopis

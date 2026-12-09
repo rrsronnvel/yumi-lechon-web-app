@@ -33,6 +33,53 @@ export interface PiggybackPoleLink {
   originalHostSalangTime?: string | null;
   originalBellyTahiTime?: string | null;
   originalBellySalangTime?: string | null;
+  originalHostIsManualOverride?: boolean;
+  originalBellyIsManualOverride?: boolean;
+}
+
+export interface BellyPoleMemberDto {
+  orderId: number;
+  unitIndex: number;
+  scheduleId?: number | null;
+  orderReference: string;
+  customerName: string;
+  size: string;
+  priority?: number | null;
+  baseTahiTime: string;
+  baseSalangTime: string;
+  riderDepartureTime: string;
+  shiftMinutes: number;
+  originalIsManualOverride?: boolean;
+}
+
+export interface BellyPoleGroupDto {
+  groupKey: string;
+  groupId?: number | null;
+  scheduleDate: string;
+  branchId: number;
+  poleLabel: string;
+  isLocked: boolean;
+  isSqueeze: boolean;
+  memberCount: number;
+  safeCapacity: number;
+  maxSqueezeCapacity: number;
+  syncedTahiTime: string;
+  syncedSalangTime: string;
+  members: BellyPoleMemberDto[];
+}
+
+export interface BellyPoleCandidateDto {
+  kind: 'JoinGroup' | 'CombineWithBelly' | 'join-locked' | 'join-auto' | 'new-pair' | string;
+  targetGroupId?: number | null;
+  targetPoleLabel?: string | null;
+  targetIsAuto: boolean;
+  currentMemberCount: number;
+  resultingMemberCount: number;
+  requiresOwnerSqueeze: boolean;
+  syncedTahiTime: string;
+  syncedSalangTime: string;
+  spreadMinutes: number;
+  previewMembers: BellyPoleMemberDto[];
 }
 
 export interface PiggybackCandidate {
@@ -109,6 +156,9 @@ export interface RoastingScheduleItem extends SplitMotoAssignment {
   piggybackLink?: PiggybackPoleLink | null;
   isStandaloneBelly?: boolean;
   piggybackCandidates?: PiggybackCandidate[] | null;
+  bellyPoleGroup?: BellyPoleGroupDto | null;
+  isBellyAutoGroupOptedOut?: boolean;
+  bellyPoleCandidates?: BellyPoleCandidateDto[] | null;
   kitchenBranch?: string;
   riderName?: string;
   assignedRiderName?: string | null;
@@ -118,6 +168,26 @@ export interface RoastingScheduleItem extends SplitMotoAssignment {
   promoPackageCode?: string | null;
   promoPackageLabel?: string | null;
   [key: string]: any;
+}
+
+export interface ScheduleSnapshotRestorePayload {
+  orderItemId: number;
+  unitIndex?: number;
+  scheduleId?: number;
+  tahiStartTime: string;
+  salangStartTime: string;
+  packagingStartTime?: string;
+  riderDepartureTime?: string | null;
+  clearRiderDepartureTime?: boolean;
+  isManualOverride: boolean;
+}
+
+export interface ScheduleUndoEntry {
+  id: string;
+  label: string;
+  primaryOrderItemId: number;
+  primaryUnitIndex?: number;
+  snapshots: ScheduleSnapshotRestorePayload[];
 }
 
 export interface OverrideSchedulePayload {
@@ -132,6 +202,37 @@ export interface OverrideSchedulePayload {
   remarks?: string;
   customWeightDisplay?: string | null;
   fulfilledItemCategoryId?: number | null;
+  shiftEntirePole?: boolean;
+  poleScheduleIds?: number[];
+  isManualOverride?: boolean;
+  restoreSnapshots?: ScheduleSnapshotRestorePayload[];
+}
+
+export interface ResetScheduleTargetPayload {
+  orderItemId: number;
+  unitIndex?: number;
+  scheduleId?: number;
+}
+
+export interface ResetScheduleAutoPayload {
+  orderItemId?: number;
+  unitIndex?: number;
+  scheduleId?: number;
+  resetEntirePole?: boolean;
+  targets?: ResetScheduleTargetPayload[];
+}
+
+export interface ResetScheduleAutoResponse {
+  resetCount: number;
+  items: {
+    scheduleId: number;
+    orderItemId: number;
+    unitIndex: number;
+    tahiStartTime: string;
+    salangStartTime: string;
+    packagingStartTime: string;
+    isManualOverride: boolean;
+  }[];
 }
 
 export interface DailySheetsResponse {
@@ -224,6 +325,23 @@ export const useOverrideScheduleMutation = () => {
   });
 };
 
+export const useResetSchedulesToAutoMutation = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (payload: ResetScheduleAutoPayload) => {
+      const response = await apiClient.post<ResetScheduleAutoResponse>('/schedules/items/reset-auto', payload);
+      return response.data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["riders"] });
+      queryClient.invalidateQueries({ queryKey: ["logistics", "unassigned-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["logistics"] });
+      return invalidateDispatchAndCapacity(queryClient);
+    },
+  });
+};
+
 const invalidateDispatchAndCapacity = (queryClient: ReturnType<typeof useQueryClient>) =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: ["schedules"] }),
@@ -276,6 +394,78 @@ export function useSetStandaloneBellyMutation() {
   return useMutation({
     mutationFn: async (payload: SetStandaloneBellyPayload) =>
       (await apiClient.post("/schedules/piggyback-standalone", payload)).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export interface BellyUnitRefPayload {
+  orderId: number;
+  unitIndex: number;
+  scheduleId?: number | null;
+}
+
+export interface UpsertBellyPoleGroupPayload {
+  scheduleDate: string;
+  groupId?: number | null;
+  members: BellyUnitRefPayload[];
+}
+
+export interface SetBellyAutoGroupOptOutPayload {
+  scheduleDate: string;
+  bellyOrderId: number;
+  bellyUnitIndex: number;
+  isOptedOut: boolean;
+  bellyScheduleId?: number | null;
+  units?: BellyUnitRefPayload[] | null;
+}
+
+export function useUpsertBellyPoleGroupMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: UpsertBellyPoleGroupPayload) =>
+      (await apiClient.post<BellyPoleGroupDto>("/schedules/belly-pole-groups", payload)).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export function useDeleteBellyPoleGroupMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ groupId, optOutAutoGroup = true }: { groupId: number; optOutAutoGroup?: boolean }) =>
+      (await apiClient.delete(`/schedules/belly-pole-groups/${groupId}`, { params: { optOutAutoGroup } })).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export function useRemoveBellyFromPoleGroupMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      groupId,
+      bellyOrderId,
+      bellyUnitIndex,
+      optOutAutoGroup = true,
+    }: {
+      groupId: number;
+      bellyOrderId: number;
+      bellyUnitIndex: number;
+      optOutAutoGroup?: boolean;
+    }) =>
+      (
+        await apiClient.delete(
+          `/schedules/belly-pole-groups/${groupId}/members/${bellyOrderId}/${bellyUnitIndex}`,
+          { params: { optOutAutoGroup } }
+        )
+      ).data,
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export function useSetBellyAutoGroupOptOutMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: SetBellyAutoGroupOptOutPayload) =>
+      (await apiClient.post("/schedules/belly-auto-group-opt-out", payload)).data,
     onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }

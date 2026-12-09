@@ -29,6 +29,7 @@ export interface RenderedKitchenRow {
   isLockedHost: boolean;
   isLockedBelly: boolean;
   isEarlyHostMod: boolean;
+  bellyPolePosition?: "first" | "middle" | "last" | null;
 }
 
 const timeValue = (value?: string | null): number => {
@@ -93,13 +94,58 @@ export function sortAndNumberKitchenRoster(items: RoastingScheduleItem[]): Rende
     }
   }
 
-  const primaryRoasts = roastRows.filter((row) => !pairedBellies.has(row)).sort(compareRoastRows);
+  const followersByLeader = new Map<RoastingScheduleItem, RoastingScheduleItem[]>();
+  const followerRows = new Set<RoastingScheduleItem>();
+
+  for (const [host, belly] of bellyByHostItem.entries()) {
+    followersByLeader.set(host, [belly]);
+    followerRows.add(belly);
+  }
+
+  // Group Belly-Only Pole rows (Priority 2 Locked + Priority 3 Auto) so all 2-4 members stay adjacent
+  const bellyGroupRowsByKey = new Map<string, RoastingScheduleItem[]>();
+  for (const row of roastRows) {
+    if (pairedBellies.has(row) || bellyByHostItem.has(row)) continue;
+    const groupKey = row.bellyPoleGroup?.groupKey;
+    if (!groupKey) continue;
+    const list = bellyGroupRowsByKey.get(groupKey) ?? [];
+    list.push(row);
+    bellyGroupRowsByKey.set(groupKey, list);
+  }
+
+  const bellyGroupPositionMap = new Map<RoastingScheduleItem, "first" | "middle" | "last">();
+  for (const groupRows of bellyGroupRowsByKey.values()) {
+    if (groupRows.length < 2) continue;
+    const memberOrder = groupRows[0].bellyPoleGroup?.members ?? [];
+    const sortedGroup = [...groupRows].sort((a, b) => {
+      const idxA = memberOrder.findIndex(
+        (m) => (m.scheduleId != null && m.scheduleId === a.id) || (m.orderId === a.orderId && m.unitIndex === (a.orderUnitIndex ?? a.unitIndex ?? 1)),
+      );
+      const idxB = memberOrder.findIndex(
+        (m) => (m.scheduleId != null && m.scheduleId === b.id) || (m.orderId === b.orderId && m.unitIndex === (b.orderUnitIndex ?? b.unitIndex ?? 1)),
+      );
+      if (idxA !== -1 && idxB !== -1 && idxA !== idxB) return idxA - idxB;
+      return compareRoastRows(a, b);
+    });
+
+    const [leader, ...followers] = sortedGroup;
+    followersByLeader.set(leader, followers);
+    followers.forEach((f) => followerRows.add(f));
+    sortedGroup.forEach((memberRow, index) => {
+      bellyGroupPositionMap.set(
+        memberRow,
+        index === 0 ? "first" : index === sortedGroup.length - 1 ? "last" : "middle",
+      );
+    });
+  }
+
+  const primaryRoasts = roastRows.filter((row) => !followerRows.has(row)).sort(compareRoastRows);
   const orderedRoasts: RoastingScheduleItem[] = [];
   for (const row of primaryRoasts) {
     orderedRoasts.push(row);
-    const pairedBelly = bellyByHostItem.get(row);
-    if (pairedBelly) {
-      orderedRoasts.push(pairedBelly);
+    const followers = followersByLeader.get(row);
+    if (followers) {
+      orderedRoasts.push(...followers);
     }
   }
 
@@ -142,6 +188,7 @@ export function sortAndNumberKitchenRoster(items: RoastingScheduleItem[]): Rende
       isLockedHost,
       isLockedBelly,
       isEarlyHostMod,
+      bellyPolePosition: bellyGroupPositionMap.get(item) ?? null,
     };
   });
 
@@ -155,9 +202,89 @@ export function sortAndNumberKitchenRoster(items: RoastingScheduleItem[]): Rende
       isLockedHost: false,
       isLockedBelly: false,
       isEarlyHostMod: false,
+      bellyPolePosition: null,
     }));
 
   return [...renderedRoasts, ...orderedExtras];
+}
+
+export const getKitchenRosterRows = (items: RoastingScheduleItem[], branch?: string) =>
+  sortAndNumberKitchenRoster(filterKitchenBranch(items, branch).filter((item) => !item.isTimeTbd));
+
+export const kitchenRowKey = (item: RoastingScheduleItem) =>
+  item.isNonLechon ? `extras-${item.orderId ?? item.id}` : `roast-${item.id}`;
+
+export interface KitchenRosterTarget {
+  rowKeys: string[];
+  priorities: number[];
+}
+
+export interface KitchenRosterLookup {
+  orderId?: number;
+  orderReference: string;
+  unitIndex?: number;
+  size: string;
+  salangTime: string;
+  departureTime?: string | null;
+  quantity: number;
+  poleLabel?: string | null;
+  isBellyPole?: boolean;
+}
+
+const normalizeReference = (value?: string) => value?.trim().replace(/^#/, "").toUpperCase();
+const sameClock = (left?: string | null, right?: string | null) =>
+  Boolean(left && right && left.slice(0, 16) === right.slice(0, 16));
+
+function kitchenPoleKey(row: RenderedKitchenRow) {
+  if (row.isLockedHost || row.isLockedBelly) return `whole-${row.item.piggybackLink?.id}`;
+  if (row.bellyPolePosition) return `belly-${row.item.bellyPoleGroup?.groupKey}`;
+}
+
+export function findKitchenRosterTarget(rows: RenderedKitchenRow[], lookup: KitchenRosterLookup): KitchenRosterTarget | undefined {
+  const refs = lookup.orderReference.split("+").map(normalizeReference).filter(Boolean);
+  const sameOrder = ({ item }: RenderedKitchenRow) =>
+    (lookup.orderId != null && item.orderId === lookup.orderId) ||
+    refs.includes(normalizeReference(item.orderReference));
+
+  const candidates = rows.filter(sameOrder);
+  if (candidates.length === 0) return;
+
+  let matches: RenderedKitchenRow[];
+  if (lookup.isBellyPole || lookup.poleLabel) {
+    // Match the member orders too, since Auto pole lettering can differ between the board and roster.
+    const groupCandidates = candidates.filter((row) => {
+      if (!lookup.isBellyPole) return row.isLockedBelly || row.isLockedHost;
+      const members = row.item.bellyPoleGroup?.members;
+      return row.bellyPolePosition && (!members?.length || refs.length <= 1 ||
+        refs.every((reference) => members.some((member) => normalizeReference(member.orderReference) === reference)));
+    });
+    const samePole = groupCandidates.find(({ item }) =>
+      (item.bellyPoleGroup?.poleLabel ?? item.piggybackLink?.poleLabel) === lookup.poleLabel &&
+      sameClock(item.bellyPoleGroup?.syncedSalangTime ?? item.piggybackLink?.syncedSalangTime, lookup.salangTime))
+      ?? groupCandidates.find(({ item }) => sameClock(item.bellyPoleGroup?.syncedSalangTime, lookup.salangTime));
+    matches = samePole ? [samePole] : candidates.slice(0, 1);
+  } else {
+    const size = lookup.size.trim().toUpperCase();
+    const exactUnit = candidates.filter(({ item }) =>
+      lookup.unitIndex != null && item.unitIndex === lookup.unitIndex);
+    const sized = (exactUnit.length ? exactUnit : candidates).filter(({ item }) =>
+      [item.size, item.categoryName].some((value) => value?.trim().toUpperCase() === size));
+    const preferred = sized.length ? sized : exactUnit.length ? exactUnit : candidates;
+    const timed = preferred.filter(({ item }) =>
+      sameClock(item.salangStartTime, lookup.salangTime) ||
+      sameClock(item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime, lookup.salangTime));
+    const departureMatches = (timed.length ? timed : preferred).filter(({ item }) =>
+      sameClock(item.riderDepartureTime ?? item.targetDeliveryTime, lookup.departureTime));
+    matches = (departureMatches.length ? departureMatches : timed.length ? timed : preferred).slice(0, lookup.quantity || 1);
+  }
+
+  const keys = new Set(matches.map(({ item }) => kitchenRowKey(item)));
+  const poles = new Set(matches.map(kitchenPoleKey).filter(Boolean));
+  const targetRows = rows.filter((row) => keys.has(kitchenRowKey(row.item)) || poles.has(kitchenPoleKey(row)));
+  return {
+    rowKeys: targetRows.map(({ item }) => kitchenRowKey(item)),
+    priorities: targetRows.flatMap(({ priority }) => priority == null ? [] : [priority]),
+  };
 }
 
 type RiderLine = { categoryName: string; quantity: number; weight?: string; headTotal: number };

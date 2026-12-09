@@ -696,10 +696,16 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
         .AsNoTracking()
         .Select(link => new { link.HostScheduleId, link.BellyScheduleId })
         .ToListAsync();
+    var bellyGroupScheduleIds = await context.BellyPoleGroupMembers
+        .AsNoTracking()
+        .Where(member => member.BellyScheduleId.HasValue)
+        .Select(member => member.BellyScheduleId!.Value)
+        .ToListAsync();
     var linkedScheduleIds = linkSchedulePairs
         .SelectMany(pair => new[] { pair.HostScheduleId, pair.BellyScheduleId })
         .Where(id => id.HasValue)
         .Select(id => id!.Value)
+        .Concat(bellyGroupScheduleIds)
         .ToHashSet();
     var scheduleRepairChanges = 0;
 

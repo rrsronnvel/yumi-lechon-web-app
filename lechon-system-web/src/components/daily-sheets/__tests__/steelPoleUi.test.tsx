@@ -102,6 +102,31 @@ describe("Steel-Pole Belly Piggyback UI", () => {
         const body = JSON.parse(config.data as string);
         writes.push({ method, url, body });
         data = { isStandalone: body.isStandalone };
+      } else if (method === "POST" && url === "/schedules/belly-pole-groups") {
+        const body = JSON.parse(config.data as string);
+        writes.push({ method, url, body });
+        data = {
+          groupKey: "locked-71",
+          groupId: 71,
+          scheduleDate: body.scheduleDate,
+          branchId: 1,
+          poleLabel: "POLE A",
+          isLocked: true,
+          isSqueeze: (body.members?.length ?? 0) > 3,
+          memberCount: body.members?.length ?? 2,
+          safeCapacity: 3,
+          maxSqueezeCapacity: 4,
+          syncedTahiTime: "2026-12-24T11:00:00",
+          syncedSalangTime: "2026-12-24T12:00:00",
+          members: [],
+        };
+      } else if (method === "DELETE" && url.startsWith("/schedules/belly-pole-groups/")) {
+        writes.push({ method, url });
+        data = { unlinked: true };
+      } else if (method === "POST" && url === "/schedules/belly-auto-group-opt-out") {
+        const body = JSON.parse(config.data as string);
+        writes.push({ method, url, body });
+        data = { isOptedOut: body.isOptedOut };
       }
 
       return {
@@ -627,6 +652,370 @@ describe("Steel-Pole Belly Piggyback UI", () => {
       expect(document.body.textContent).toContain("Belly 3kg (#122426-109) → fits P21 XXS (-30m Host Early)");
       expect(document.body.textContent).toContain("Standalone Bellies");
       expect(document.body.textContent).toContain("Explicit Standalone Belly Pole");
+    });
+  });
+
+  it("renders Multi-Belly Pole (3/3 AUTO + 4/4 Owner Squeeze gating), hides AUTO & PULL in Clean View, and supports 1-click host switch & unlink", async () => {
+    const groupDto = {
+      groupKey: "auto-1-20261224-1",
+      groupId: null,
+      scheduleDate: "2026-12-24",
+      branchId: 1,
+      poleLabel: "POLE B",
+      isLocked: false,
+      isSqueeze: false,
+      memberCount: 3,
+      safeCapacity: 3,
+      maxSqueezeCapacity: 4,
+      syncedTahiTime: "2026-12-24T11:00:00",
+      syncedSalangTime: "2026-12-24T12:00:00",
+      members: [
+        {
+          orderId: 910,
+          unitIndex: 1,
+          scheduleId: 610,
+          orderReference: "122426-210",
+          customerName: "Belly One",
+          size: "Belly 3kg",
+          priority: 1,
+          baseTahiTime: "2026-12-24T11:00:00",
+          baseSalangTime: "2026-12-24T12:00:00",
+          riderDepartureTime: "2026-12-24T14:30:00",
+          shiftMinutes: 0,
+        },
+        {
+          orderId: 911,
+          unitIndex: 1,
+          scheduleId: 611,
+          orderReference: "122426-211",
+          customerName: "Belly Two",
+          size: "Belly 4kg",
+          priority: 2,
+          baseTahiTime: "2026-12-24T11:15:00",
+          baseSalangTime: "2026-12-24T12:15:00",
+          riderDepartureTime: "2026-12-24T14:45:00",
+          shiftMinutes: -15,
+        },
+        {
+          orderId: 912,
+          unitIndex: 1,
+          scheduleId: 612,
+          orderReference: "122426-212",
+          customerName: "Belly Three",
+          size: "Belly 5kg",
+          priority: 3,
+          baseTahiTime: "2026-12-24T11:30:00",
+          baseSalangTime: "2026-12-24T12:30:00",
+          riderDepartureTime: "2026-12-24T15:00:00",
+          shiftMinutes: -30,
+        },
+      ],
+    };
+
+    const squeezeCandidate = {
+      kind: "JoinGroup" as const,
+      targetGroupId: null,
+      targetPoleLabel: "POLE B",
+      targetIsAuto: true,
+      currentMemberCount: 3,
+      resultingMemberCount: 4,
+      requiresOwnerSqueeze: true,
+      syncedTahiTime: "2026-12-24T11:00:00",
+      syncedSalangTime: "2026-12-24T12:00:00",
+      spreadMinutes: 30,
+      previewMembers: [
+        ...groupDto.members,
+        {
+          orderId: 913,
+          unitIndex: 1,
+          scheduleId: 613,
+          orderReference: "122426-213",
+          customerName: "Belly Four",
+          size: "Belly 3kg",
+          priority: 4,
+          baseTahiTime: "2026-12-24T11:30:00",
+          baseSalangTime: "2026-12-24T12:30:00",
+          riderDepartureTime: "2026-12-24T15:00:00",
+          shiftMinutes: -30,
+        },
+      ],
+    };
+
+    rows = [
+      baseHost,
+      {
+        ...baseHost,
+        id: 610,
+        orderId: 910,
+        orderItemId: 610,
+        orderReference: "122426-210",
+        customerName: "Belly One",
+        isBelly: true,
+        size: "Belly 3kg",
+        minimumWeightKg: 3,
+        bellyPoleGroup: groupDto,
+        bellyPoleCandidates: [squeezeCandidate],
+        piggybackCandidates: [
+          {
+            hostOrderId: baseHost.orderId!,
+            hostHeadIndex: 1,
+            hostScheduleId: baseHost.id,
+            hostOrderReference: baseHost.orderReference!,
+            hostCustomerName: baseHost.customerName!,
+            hostSize: "XXS",
+            hostPriority: 1,
+            hostBaseTahiTime: baseHost.tahiStartTime,
+            hostBaseSalangTime: baseHost.salangStartTime,
+            matchType: "HostExact",
+            diffMinutes: 0,
+            hostShiftMinutes: 0,
+            bellyShiftMinutes: 0,
+            syncedTahiTime: baseHost.tahiStartTime,
+            syncedSalangTime: baseHost.salangStartTime,
+            bellyPullOffTime: "2026-12-24T14:00:00",
+          },
+        ],
+      },
+      {
+        ...baseHost,
+        id: 611,
+        orderId: 911,
+        orderItemId: 611,
+        orderReference: "122426-211",
+        customerName: "Belly Two",
+        isBelly: true,
+        size: "Belly 4kg",
+        minimumWeightKg: 4,
+        bellyPoleGroup: groupDto,
+      },
+      {
+        ...baseHost,
+        id: 612,
+        orderId: 912,
+        orderItemId: 612,
+        orderReference: "122426-212",
+        customerName: "Belly Three",
+        isBelly: true,
+        size: "Belly 5kg",
+        minimumWeightKg: 5,
+        bellyPoleGroup: groupDto,
+      },
+    ];
+
+    // Owner Edit Mode
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <QueryClientProvider client={queryClient}>
+            <KitchenViewTab selectedDate="2026-12-24" mode="edit" canEdit isOwner />
+          </QueryClientProvider>
+        </AuthProvider>,
+      );
+    });
+
+    await waitFor(() => {
+      expect(container.textContent).toContain("🔗 POLE B");
+      expect(container.textContent).toContain("AUTO");
+      expect(container.textContent).toContain("BELLY POLE (3/3)");
+      expect(container.textContent).toContain("↳ POLE B");
+      expect(container.textContent).toContain("SAME POLE");
+      expect(container.textContent).not.toContain("PULL ");
+      expect(container.querySelectorAll('[data-export-group-key="belly-pole-auto-1-20261224-1"]')).toHaveLength(3);
+      expect(container.querySelector('[data-pole-connector="host"]')).not.toBeNull();
+      expect(container.querySelector('[data-pole-connector="middle"]')).not.toBeNull();
+      expect(container.querySelector('[data-pole-connector="belly"]')).not.toBeNull();
+    });
+
+    const poleTrigger = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("POLE B") && btn.textContent?.includes("BELLY POLE (3/3)"),
+    );
+    expect(poleTrigger).toBeDefined();
+
+    await act(async () => {
+      poleTrigger!.click();
+    });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("Owner Squeeze (4/4 SQUEEZE)");
+      expect(document.body.textContent).toContain("Switch This Belly w/ ≤M Whole");
+      expect(document.body.textContent).toContain("🔓 Unlink This Belly");
+    });
+
+    // Owner clicks 4/4 Squeeze -> POST /schedules/belly-pole-groups with 4 members
+    const squeezeBtn = [...document.body.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Owner Squeeze (4/4 SQUEEZE)"),
+    );
+    await act(async () => {
+      squeezeBtn!.click();
+    });
+    expect(writes.some((w) => w.method === "POST" && w.url === "/schedules/belly-pole-groups")).toBe(true);
+
+    // Non-Owner (Cashier) must NOT see the 4/4 Owner Squeeze action
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <QueryClientProvider client={queryClient}>
+            <KitchenViewTab selectedDate="2026-12-24" mode="edit" canEdit isOwner={false} />
+          </QueryClientProvider>
+        </AuthProvider>,
+      );
+    });
+
+    const nonOwnerTrigger = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("POLE B") && btn.textContent?.includes("BELLY POLE (3/3)"),
+    );
+    await act(async () => {
+      nonOwnerTrigger!.click();
+    });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("🔓 Unlink This Belly");
+      expect(document.body.textContent).not.toContain("Owner Squeeze (4/4 SQUEEZE)");
+    });
+
+    // Clean View hides AUTO micro-tag and interactive buttons while preserving POLE B badge & frame
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <QueryClientProvider client={queryClient}>
+            <KitchenViewTab selectedDate="2026-12-24" mode="clean" canEdit={false} isOwner={false} />
+          </QueryClientProvider>
+        </AuthProvider>,
+      );
+    });
+
+    await waitFor(() => {
+      expect(container.textContent).toContain("🔗 POLE B");
+      expect(container.textContent).toContain("BELLY POLE (3/3)");
+      expect(container.textContent).not.toContain("AUTO");
+      expect(container.textContent).not.toContain("PULL ");
+    });
+  });
+
+  it("renders grouped Belly-Only Poles in Hourly Fire-Load Strip and Slot Breakdown popovers", async () => {
+    const branch = {
+      id: 1,
+      code: "CARMONA",
+      name: "Carmona",
+      totalPits: 14,
+      safeBelliesPerPit: 3,
+      maxSqueezeBelliesPerPit: 4,
+      postDepartureBufferMinutes: 15,
+      allowBellyPiggybackOnSmallMedium: true,
+      earliestSalangTime: "03:00",
+      isActive: true,
+      isDefault: true,
+    };
+
+    const day: KitchenCapacityDay = {
+      branch,
+      activeBranches: [branch],
+      date: "2026-12-24",
+      mode: "PeakHoliday",
+      isHalfDayHoliday: false,
+      peakConcurrentPits: 1,
+      jumboCount: 0,
+      superJumboCount: 0,
+      timeBlocks: [],
+      batches: [
+        {
+          batchCode: "BATCH_2",
+          label: "B2 · 11am-12nn",
+          startTime: "11:00",
+          endTime: "12:00",
+          anchorTime: "11:30",
+          pitsFreeForSlot: 13,
+          peakPitsDuringSlot: 1,
+          maxPits: 14,
+          usedPits: 1,
+          wholeCount: 0,
+          bellyCount: 4,
+          piggybackedBellies: 0,
+          overflowBellies: 4,
+          spilloverPits: 0,
+          directOrders: [],
+          piggybackedItems: [],
+          spilloverItems: [],
+          lockedPoleItems: [],
+          standaloneBellies: [],
+          bellyPoleItems: [
+            {
+              orderId: 910,
+              orderReference: "122426-210",
+              customerName: "4 Bellies Grouped",
+              size: "Belly 3kg",
+              quantity: 4,
+              batchCode: "BATCH_2",
+              batchLabel: "B2 · 11am-12nn",
+              salangTime: "2026-12-24T11:30:00",
+              riderDepartureTime: "2026-12-24T14:30:00",
+              isLocked: true,
+              poleLabel: "POLE B",
+              isSqueeze: true,
+              memberCount: 4,
+              safeCapacity: 3,
+              groupSummary: "#122426-210 + #122426-211 + #122426-212 + #122426-213",
+            },
+          ],
+          remainingPits: 13,
+          status: "Open",
+          bookingStatus: "Open",
+        },
+      ],
+      hourlyLoads: [
+        {
+          hour: 12,
+          label: "12 PM",
+          peakPitsUsed: 1,
+          maxPits: 14,
+          status: "open",
+          activeRoasts: [
+            {
+              orderReference: "122426-210",
+              customerName: "Grouped",
+              size: "Belly 3kg",
+              quantity: 3,
+              salangTime: "2026-12-24T12:00:00",
+              departureTime: "2026-12-24T14:30:00",
+              isBellyPoleGroup: true,
+              poleLabel: "POLE B",
+              isLockedPole: false,
+              isSqueeze: false,
+              memberSummary: "#122426-210 · Belly 3kg + #122426-211 · Belly 4kg + #122426-212 · Belly 5kg",
+            },
+          ],
+          clearingPits: [],
+        },
+      ],
+    };
+
+    await act(async () => {
+      root.render(<KitchenCapacityMonitor day={day} />);
+    });
+
+    const hourBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("12 PM"),
+    );
+    await act(async () => {
+      hourBtn!.click();
+    });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("🔗 POLE B · Belly Pole (3 Bellies · 1 Pit)");
+      expect(document.body.textContent).toContain("Auto");
+    });
+
+    const slotBtn = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("B2 · 11am-12nn"),
+    );
+    await act(async () => {
+      slotBtn!.click();
+    });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("🥩 Belly-Only Poles (2–4 Bellies · 1 Pit)");
+      expect(document.body.textContent).toContain("🔗 POLE B · Belly Pole (4/3 Bellies · 1 Pit)");
+      expect(document.body.textContent).toContain("4/4 Squeeze");
     });
   });
 });

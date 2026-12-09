@@ -160,7 +160,7 @@ describe("Daily Dispatch Planner rider assignment", () => {
     });
   }
 
-  it.each(["edit", "clean"] as const)("renders advisory hosts on the original belly row in %s mode", async (mode) => {
+  it.each(["edit", "clean"] as const)("handles advisory hosts on the original belly row in %s mode (shown in edit, hidden in clean)", async (mode) => {
     const host = {
       priorityLabel: "P1", hostSize: "M", hostSalangTime: unassigned.salangStartTime,
       hostOrderReference: unassigned.orderReference!, hostCustomerName: unassigned.customerName!,
@@ -179,9 +179,14 @@ describe("Daily Dispatch Planner rider assignment", () => {
       suggestedPiggybackHosts: [host, { ...host, priorityLabel: "P2", hostSize: "XS", hostOrderReference: "112826-003" }],
     }];
     await render(KitchenViewTab, "2026-11-28", mode, mode === "edit");
-    await waitFor(() => expect(container.textContent).toContain("Share Pit w/ P1 (M · 10:30 AM Salang)"));
+    await waitFor(() => expect(container.textContent).toContain("#112826-002"));
     const row = [...container.querySelectorAll("tr")].find((entry) => entry.textContent?.includes("#112826-002"));
-    expect(row?.textContent).toContain("Share Pit w/ P2 (XS · 10:30 AM Salang)");
+    if (mode === "edit") {
+      expect(row?.textContent).toContain("Share Pit w/ P1 (M · 10:30 AM Salang)");
+      expect(row?.textContent).toContain("Share Pit w/ P2 (XS · 10:30 AM Salang)");
+    } else {
+      expect(row?.textContent).not.toContain("Share Pit w/");
+    }
     expect(row?.textContent).toContain("11:30");
     expect(row?.textContent).toContain("2x");
     const hostRow = [...container.querySelectorAll("tr")].find((entry) => entry.cells[0]?.textContent === "#112826-001");

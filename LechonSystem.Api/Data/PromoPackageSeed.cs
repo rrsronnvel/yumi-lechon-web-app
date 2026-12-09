@@ -93,13 +93,13 @@ public static class PromoPackageSeed
             "₱2,000 cash discount per Whole Lechon with one Liver Sauce.");
 
         yield return Package(
-            "DEC_PEAK_DINUGUAN", "Dec 24 & 31 Peak", "Dec 24/31 – Dinuguan",
+            "DEC_PEAK_DINUGUAN", "Dec 24, 25 & 31 Peak", "Dec 24, 25 & 31 – Dinuguan",
             "DecemberPeak", 0m,
             "{\"Puto\":1,\"Dinuguan\":1,\"1.5L Coke\":1,\"Sarsa\":1}",
             410,
             "40 pcs Puto, Dinuguan, 1.5L Coke, and Liver Sauce per Whole Lechon.");
         yield return Package(
-            "DEC_PEAK_BOPIS", "Dec 24 & 31 Peak", "Dec 24/31 – Bopis",
+            "DEC_PEAK_BOPIS", "Dec 24, 25 & 31 Peak", "Dec 24, 25 & 31 – Bopis",
             "DecemberPeak", 0m,
             "{\"Puto\":1,\"Bopis\":1,\"1.5L Coke\":1,\"Sarsa\":1}",
             420,

@@ -25,6 +25,8 @@ public static class SplitRiderSchema
 
     public static Task LockOrderAsync(LechonDbContext context, int orderId)
     {
+        if (!context.Database.IsSqlServer())
+            return Task.CompletedTask;
         var resource = $"LechonSplitRider:{orderId}";
         return context.Database.ExecuteSqlInterpolatedAsync($"""
             DECLARE @lock int;

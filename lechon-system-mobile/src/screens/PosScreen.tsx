@@ -38,6 +38,10 @@ import { AssistedByAdminField } from '../components/orders/AssistedByAdminField'
 import PromoPackageSelector from '../components/orders/PromoPackageSelector';
 import { parsePromoItems, PromoPackageDto, usePromosForDate } from '../hooks/usePromos';
 import {
+  isStorePickupAddressPlaceholder,
+  sanitizeAddressForFulfillment,
+} from '../utils/fulfillmentAddress';
+import {
   evaluateDuplicateOrders,
   formatCalendarDateLabel,
   isPlaceholderPhone,
@@ -66,6 +70,7 @@ import {
   createDefaultFreebiesConfig,
   formatPromoOrderFreebiesSummary,
   getBellySignature,
+  getPromoDateKind,
   getPromoSlotsUsed,
   getPigsWithFreebies,
   hydrateBellyFreebiesFromOverrides,
@@ -523,7 +528,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     }
   }, [bellyItems, freebiesConfig.bellySignature, pendingBellyHydrationSignature]);
 
-  const isDecemberPromoDate = /^\d{4}-12-\d{2}$/.test(targetDate);
+  const isDecemberPromoDate = getPromoDateKind(targetDate) !== 'regular';
   const { data: availablePromos = [], isLoading: promosLoading } = usePromosForDate(
     targetDate,
     wholeLechonCount > 0,
@@ -811,6 +816,9 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
   // Fulfillment Bouncer
   const handleSelectFulfillment = (mode: number) => {
     setFulfillment(mode);
+    if ((mode === 1 || mode === 2) && isStorePickupAddressPlaceholder(deliveryAddress)) {
+      setDeliveryAddress('');
+    }
     if (mode === 0 || mode === 2) {
       setDeliveryFee('0');
       setDistanceKm('0');
@@ -1297,7 +1305,10 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
         );
         return;
       }
-      if ((fulfillment === 1 || fulfillment === 2) && !trimmedAddress) {
+      if (
+        (fulfillment === 1 || fulfillment === 2) &&
+        (!trimmedAddress || isStorePickupAddressPlaceholder(trimmedAddress))
+      ) {
         setValidationError(
           fulfillment === 2
             ? 'Drop-off address is required for Lalamove orders.'
@@ -1381,7 +1392,8 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     }));
 
     const resolvedAddress =
-      trimmedAddress || (fulfillment === 0 ? 'Store Pickup' : '');
+      sanitizeAddressForFulfillment(trimmedAddress, fulfillment) ||
+      (fulfillment === 0 ? 'Store Pickup' : '');
 
     const sameDayDuplicate = blockingDuplicateOrders.find((d) => d.isSameDay);
 

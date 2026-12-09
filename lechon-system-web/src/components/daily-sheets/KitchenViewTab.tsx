@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useAssignHeadRider, useDailySheets, type RoastingScheduleItem } from "@/hooks/useSchedules";
+import { useAssignHeadRider, useDailySheets, type RoastingScheduleItem, type ScheduleUndoEntry } from "@/hooks/useSchedules";
 import { useRidersQuery } from "@/hooks/useRiders";
 import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
@@ -16,17 +16,26 @@ import {
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
-import { countKitchenRoster, filterKitchenBranch, groupRiderRoster, rosterNeedsDownpayment, sortAndNumberKitchenRoster, type RenderedKitchenRow } from "@/utils/dispatchRoster";
+import { countKitchenRoster, getKitchenRosterRows, groupRiderRoster, kitchenRowKey, rosterNeedsDownpayment, type RenderedKitchenRow } from "@/utils/dispatchRoster";
+import { formatDispatchLocation } from "@/utils/fulfillmentAddress";
 import { getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
 import { formatCapacityTime } from "@/utils/kitchenCapacity";
-import { BellyPolePickerControl, LockedPoleBadgeControl } from "./PolePairingControls";
+import { readAuthState } from "@/services/authSession";
+import { BellyPoleBadgeControl, BellyPolePickerControl, LockedPoleBadgeControl } from "./PolePairingControls";
 
 interface KitchenViewTabProps {
   mode?: "edit" | "clean";
   selectedDate?: string;
   canEdit?: boolean;
+  isOwner?: boolean;
   canAssignRiders?: boolean;
   branch?: string;
+  rowStart?: number | null;
+  rowEnd?: number | null;
+  showFooter?: boolean;
+  jumpTargets?: boolean;
+  spotlightRows?: readonly string[];
+  onPushUndo?: (entry: ScheduleUndoEntry) => void;
 }
 
 // Bulletproof Time Formatter
@@ -60,7 +69,22 @@ const formatWeightDisplay = (weight?: string | null): string => {
     .trim() || "-";
 };
 
-export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, canAssignRiders = canEdit, branch }: KitchenViewTabProps) {
+export function KitchenViewTab({
+  mode = "edit",
+  selectedDate,
+  canEdit = true,
+  isOwner,
+  canAssignRiders = canEdit,
+  branch,
+  rowStart,
+  rowEnd,
+  showFooter = true,
+  jumpTargets = false,
+  spotlightRows,
+  onPushUndo,
+}: KitchenViewTabProps) {
+  const storedRole = readAuthState().session?.user?.role;
+  const resolvedIsOwner = isOwner ?? (canEdit && (!storedRole || storedRole === "Owner"));
   const { data: dailySheets, isLoading, isError } = useDailySheets(selectedDate);
   const [selectedItem, setSelectedItem] = useState<RoastingScheduleItem | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -74,7 +98,8 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
   if (isError)
     return <div className="p-8 text-center text-red-500 font-medium">Failed to load roasting schedule.</div>;
 
-  const rawRoster = filterKitchenBranch(dailySheets?.items ?? [], branch).filter((item) => !item.isTimeTbd);
+  const renderedRows = getKitchenRosterRows(dailySheets?.items ?? [], branch);
+  const rawRoster = renderedRows.map(({ item }) => item);
   if (rawRoster.length === 0)
     return <div className="p-8 text-center text-muted-foreground">No orders scheduled for the selected date.</div>;
   const totals = countKitchenRoster(rawRoster);
@@ -87,8 +112,12 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
   // Dynamic Chronological Priority Sorting for scheduled items:
   // - Roast items sort chronologically by Salang time with locked bellies placed directly under their Host.
   // - Non-lechon items sort at the bottom by RiderDepartureTime.
-  const renderedRows = sortAndNumberKitchenRoster(rawRoster);
-  const sortedScheduledOrders = renderedRows.map((entry) => entry.item);
+  const visibleRows =
+    rowStart != null && rowEnd != null
+      ? renderedRows.slice(rowStart, rowEnd)
+      : renderedRows;
+  const rowIndexOffset = rowStart ?? 0;
+  const sortedScheduledOrders = rawRoster;
   const effectiveScheduleDate =
     selectedDate || dailySheets?.targetDate || rawRoster[0]?.targetDeliveryTime?.slice(0, 10) || "";
 
@@ -98,33 +127,39 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
     setIsEditorOpen(true);
   };
 
+  const isClean = mode === "clean";
   const isEdit = mode === "edit" && canEdit;
 
   const renderKitchenRow = (
     row: RenderedKitchenRow,
-    priorityNode: React.ReactNode
+    priorityNode: React.ReactNode,
+    globalRowIndex: number
   ) => {
-    const { item, pairedHostPriority, pairedBellyPriority, isLockedHost, isLockedBelly } = row;
+    const { item, pairedHostPriority, pairedBellyPriority, isLockedHost, isLockedBelly, bellyPolePosition } = row;
     const isLockedPoleRow = Boolean((isLockedHost || isLockedBelly) && item.piggybackLink);
-    const polePalette = isLockedPoleRow ? getPoleColorPalette(item.piggybackLink!.poleLabel) : null;
+    const isBellyPoleRow = Boolean(item.bellyPoleGroup && bellyPolePosition);
+    const activePoleLabel = item.piggybackLink?.poleLabel ?? item.bellyPoleGroup?.poleLabel ?? null;
+    const isSqueezePole = Boolean(item.bellyPoleGroup?.isSqueeze);
+    const polePalette =
+      isLockedPoleRow || isBellyPoleRow
+        ? getPoleColorPalette(activePoleLabel, { isSqueeze: isSqueezePole })
+        : null;
+    const isFirstInPole = isLockedHost || bellyPolePosition === "first";
+    const isMiddleInPole = bellyPolePosition === "middle";
+    const isLastInPole = isLockedBelly || bellyPolePosition === "last";
     const rowCellStyle = (edge?: "left" | "right"): React.CSSProperties | undefined => {
       if (!polePalette) return undefined;
       return {
-        ...(isLockedHost
-          ? {
-              borderTop: `2px solid ${polePalette.hex}`,
-              borderBottom: `1.5px dashed ${polePalette.seamHex}`,
-            }
-          : {
-              borderTop: `1.5px dashed ${polePalette.seamHex}`,
-              borderBottom: `2px solid ${polePalette.hex}`,
-            }),
+        borderTop: isFirstInPole ? `2px solid ${polePalette.hex}` : `1.5px dashed ${polePalette.seamHex}`,
+        borderBottom: isLastInPole ? `2px solid ${polePalette.hex}` : `1.5px dashed ${polePalette.seamHex}`,
         ...(edge === "left" ? { borderLeft: `6px solid ${polePalette.hex}` } : {}),
         ...(edge === "right" ? { borderRight: `2px solid ${polePalette.hex}` } : {}),
       };
     };
     const hasTahi = !!item.tahiStartTime;
     const isTimeTbd = !item.riderDepartureTime && !item.targetDeliveryTime;
+    const displayTahiTime = item.piggybackLink?.syncedTahiTime ?? item.bellyPoleGroup?.syncedTahiTime ?? item.tahiStartTime;
+    const displaySalangTime = item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime ?? item.salangStartTime;
     const editableCellClass = isEdit && hasTahi && !isTimeTbd
       ? "cursor-pointer transition-colors hover:bg-amber-100/70 group"
       : "";
@@ -169,9 +204,23 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
     const piggybackHosts = item.suggestedPiggybackHosts
       ?? (item.suggestedPiggybackHost ? [item.suggestedPiggybackHost] : []);
     const candidates = item.piggybackCandidates ?? [];
+    const bellyCandidates = item.bellyPoleCandidates ?? [];
     const hasLockedLink = Boolean(item.piggybackLink);
-    const showEditPicker = isEdit && Boolean(item.isBelly) && !hasLockedLink && candidates.length > 0;
-    const showLegacyAdvisory = !hasLockedLink && !item.isStandaloneBelly && !showEditPicker && piggybackHosts.length > 0;
+    const hasBellyGroup = Boolean(item.bellyPoleGroup);
+    const showEditPicker =
+      isEdit &&
+      Boolean(item.isBelly) &&
+      !hasLockedLink &&
+      !hasBellyGroup &&
+      (candidates.length > 0 || bellyCandidates.length > 0 || Boolean(item.isBellyAutoGroupOptedOut));
+    const showLegacyAdvisory =
+      !isClean &&
+      !hasLockedLink &&
+      !hasBellyGroup &&
+      !item.isStandaloneBelly &&
+      !showEditPicker &&
+      piggybackHosts.length > 0;
+    const locationDisplay = formatDispatchLocation(item.location, isStorePickup, "Store Counter");
     const editHead = Boolean(lead && support && isWholeHead);
     const showSplit = editRiders && Boolean(support || (wholeHeadsByOrder.get(orderId) ?? 0) > 2);
     const openOrderRiders = () => setRiderOrderId(orderId ?? null);
@@ -184,9 +233,23 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
       </>
     );
 
+    const rowKey = kitchenRowKey(item);
+    const jumpTarget = mode === "edit" && jumpTargets;
+    const spotlight = jumpTarget && spotlightRows?.includes(rowKey);
     return (
       <tr
-        key={item.isNonLechon ? `extras-${item.orderId ?? item.id}` : `roast-${item.id}`}
+        key={rowKey}
+        tabIndex={jumpTarget ? -1 : undefined}
+        data-kitchen-row={jumpTarget ? rowKey : undefined}
+        data-capacity-spotlight={spotlight ? "" : undefined}
+        data-export-row-index={globalRowIndex}
+        data-export-group-key={
+          isLockedPoleRow && item.piggybackLink
+            ? `pole-${item.piggybackLink.id}`
+            : isBellyPoleRow && item.bellyPoleGroup
+            ? `belly-pole-${item.bellyPoleGroup.groupKey}`
+            : undefined
+        }
         style={polePalette ? { backgroundColor: polePalette.tintBgHex } : undefined}
         className={`${
           polePalette
@@ -217,7 +280,7 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
             <span className="text-stone-400 font-semibold">—</span>
           ) : (
             <div className="flex items-center justify-center gap-1">
-              <span>{formatTime(item.tahiStartTime)}</span>
+              <span>{formatTime(displayTahiTime)}</span>
               {isEdit && hasTahi && (
                 <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0" />
               )}
@@ -236,7 +299,7 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
             <span className="text-stone-400 font-semibold">—</span>
           ) : (
             <div className="flex items-center justify-center gap-1">
-              <span>{formatTime(item.salangStartTime)}</span>
+              <span>{formatTime(displaySalangTime)}</span>
               {isEdit && hasTahi && (
                 <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0" />
               )}
@@ -249,7 +312,7 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
           style={{ ...(rowCellStyle() ?? {}), ...(polePalette ? { position: "relative" } : {}) }}
           className={`${polePalette ? "pl-5 pr-1.5" : "px-1.5"} py-2 text-center font-black border-r border-slate-300 whitespace-nowrap`}
         >
-          {polePalette && isLockedHost && (
+          {polePalette && isFirstInPole && (
             <div
               aria-hidden="true"
               data-pole-connector="host"
@@ -276,7 +339,34 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
               </svg>
             </div>
           )}
-          {polePalette && isLockedBelly && (
+          {polePalette && isMiddleInPole && (
+            <div
+              aria-hidden="true"
+              data-pole-connector="middle"
+              className="pointer-events-none absolute inset-y-0 left-1.5 w-4"
+            >
+              <span
+                className="absolute bottom-[-1px] left-0 top-[-1px] w-[2.5px]"
+                style={{ backgroundColor: polePalette.hex }}
+              />
+              <svg
+                width="15"
+                height="12"
+                viewBox="0 0 15 12"
+                className="absolute left-0 top-1/2 -translate-y-1/2 overflow-visible"
+              >
+                <path
+                  d="M 1.25 0 V 12 M 1.25 6 H 10"
+                  fill="none"
+                  stroke={polePalette.hex}
+                  strokeWidth="2.5"
+                  strokeLinejoin="round"
+                />
+                <polygon points="9,2.5 14.5,6 9,9.5" fill={polePalette.hex} />
+              </svg>
+            </div>
+          )}
+          {polePalette && isLastInPole && (
             <div
               aria-hidden="true"
               data-pole-connector="belly"
@@ -336,11 +426,22 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
               bellyPriority={pairedBellyPriority}
             />
           )}
+          {item.bellyPoleGroup && (
+            <BellyPoleBadgeControl
+              item={item}
+              group={item.bellyPoleGroup}
+              scheduleDate={effectiveScheduleDate}
+              isEdit={isEdit}
+              isOwner={resolvedIsOwner}
+            />
+          )}
           {showEditPicker && (
             <BellyPolePickerControl
               item={item}
               scheduleDate={effectiveScheduleDate}
               candidates={candidates}
+              bellyCandidates={bellyCandidates}
+              isOwner={resolvedIsOwner}
             />
           )}
           {showLegacyAdvisory && piggybackHosts.map((host) => (
@@ -473,14 +574,10 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
         <td
           style={rowCellStyle()}
           className="px-1.5 py-2 text-slate-800 border-r border-slate-300 text-[10.5px] sm:text-[11px] font-medium leading-tight break-words"
-          title={item.location || (isStorePickup ? "Store Counter" : undefined)}
+          title={locationDisplay.isMissing ? "Missing delivery address" : locationDisplay.text}
         >
-          <div>
-            {item.location && item.location !== "-"
-              ? item.location
-              : isStorePickup
-              ? "Store Counter"
-              : "-"}
+          <div className={locationDisplay.isMissing ? "italic text-amber-800 font-semibold" : undefined}>
+            {locationDisplay.text}
           </div>
           {item.landmark && (
             <div className="text-[9.5px] text-amber-800 font-semibold mt-0.5">
@@ -566,7 +663,7 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
           </colgroup>
 
           {/* High-Contrast Bold Table Header */}
-          <thead className="bg-black text-white">
+          <thead data-export-thead="true" className="bg-black text-white">
             <tr className="border-b-2 border-black">
               <th className="px-2 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 min-w-[115px] whitespace-nowrap font-mono font-bold">No.</th>
               <th className="min-w-[96px] whitespace-nowrap px-3 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 bg-red-950 text-red-300">Tahi</th>
@@ -586,7 +683,8 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
 
           {/* Table Body */}
           <tbody className="divide-y divide-slate-300 bg-white">
-            {renderedRows.map((row) => {
+            {visibleRows.map((row, localIndex) => {
+              const globalRowIndex = rowIndexOffset + localIndex;
               const { item, priority, isEarlyHostMod } = row;
               const hasTahi = !!item.tahiStartTime;
               const showModBadge = Boolean(item.isManualOverride || isEarlyHostMod);
@@ -615,37 +713,39 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
                 <span className="font-bold text-slate-400 text-xs">-</span>
               );
 
-              return renderKitchenRow(row, priorityNode);
+              return renderKitchenRow(row, priorityNode, globalRowIndex);
             })}
           </tbody>
 
           {/* Clean High-Contrast Footer Summary */}
-          <tfoot className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
-            <tr>
-              <td colSpan={4} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">
-                <div>Total Roasts / Heads: {totals.heads}</div>
-                <div>Orders: {totals.orders}</div>
-              </td>
-              <td colSpan={6} className="px-3 py-2.5 text-left font-bold border-r border-slate-300">
-                First Tahi: <span className="text-red-700 font-black">{formatTime(
-                  sortedScheduledOrders
-                    .map((r) => r.tahiStartTime)
-                    .filter((v): v is string => Boolean(v))
-                    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
-                )}</span>
-                <span className="mx-2 text-slate-400">|</span>
-                First Salang: <span className="text-black font-black">{formatTime(
-                  sortedScheduledOrders
-                    .map((r) => r.salangStartTime)
-                    .filter((v): v is string => Boolean(v))
-                    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
-                )}</span>
-              </td>
-              <td colSpan={3} className="px-3 py-2.5 text-right font-black uppercase text-slate-700">
-                YUMI LECHON KITCHEN
-              </td>
-            </tr>
-          </tfoot>
+          {showFooter && (
+            <tfoot data-export-tfoot="true" className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
+              <tr>
+                <td colSpan={4} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">
+                  <div>Total Roasts / Heads: {totals.heads}</div>
+                  <div>Orders: {totals.orders}</div>
+                </td>
+                <td colSpan={6} className="px-3 py-2.5 text-left font-bold border-r border-slate-300">
+                  First Tahi: <span className="text-red-700 font-black">{formatTime(
+                    sortedScheduledOrders
+                      .map((r) => r.tahiStartTime)
+                      .filter((v): v is string => Boolean(v))
+                      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
+                  )}</span>
+                  <span className="mx-2 text-slate-400">|</span>
+                  First Salang: <span className="text-black font-black">{formatTime(
+                    sortedScheduledOrders
+                      .map((r) => r.salangStartTime)
+                      .filter((v): v is string => Boolean(v))
+                      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
+                  )}</span>
+                </td>
+                <td colSpan={3} className="px-3 py-2.5 text-right font-black uppercase text-slate-700">
+                  YUMI LECHON KITCHEN
+                </td>
+              </tr>
+            </tfoot>
+          )}
         </table>
       </div>
 
@@ -655,6 +755,8 @@ export function KitchenViewTab({ mode = "edit", selectedDate, canEdit = true, ca
         open={isEditorOpen}
         onOpenChange={setIsEditorOpen}
         editHead
+        allRows={renderedRows}
+        onPushUndo={onPushUndo}
       />
       {riderOrderId && <RiderAssignmentDialog orderId={riderOrderId} onClose={() => setRiderOrderId(null)} />}
     </div>

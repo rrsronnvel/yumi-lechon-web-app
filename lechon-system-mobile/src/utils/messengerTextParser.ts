@@ -1,3 +1,5 @@
+import { getPromoDateKind, PEAK_PROMO_DATES_LABEL } from "./freebiesHelper.ts";
+
 export interface ItemCategory {
   id: number;
   name: string;
@@ -1181,20 +1183,13 @@ export function parseMessengerTextToDraft(
   let promoPackageCode: string | null = null;
   let promoPackageLabel: string | null = null;
   const promoText = freebieValues.join(" ").replace(/\s+/g, " ").trim();
-  const deliveryDate = targetDeliveryTime?.slice(0, 10) ?? "";
-  const deliveryMonth = Number(deliveryDate.slice(5, 7));
-  const deliveryDay = Number(deliveryDate.slice(8, 10));
+  const promoDateKind = getPromoDateKind(targetDeliveryTime);
 
-  if (wholeLechonQuantity > 0 && deliveryMonth === 12) {
-    const isPeakDate = deliveryDay === 24 || deliveryDay === 31;
-    if (isPeakDate) {
-      if (/\bbopis\b/i.test(promoText)) {
-        promoPackageCode = "DEC_PEAK_BOPIS";
-        promoPackageLabel = "Dec 24/31 – Bopis";
-      } else {
-        promoPackageCode = "DEC_PEAK_DINUGUAN";
-        promoPackageLabel = "Dec 24/31 – Dinuguan";
-      }
+  if (wholeLechonQuantity > 0 && promoDateKind !== "regular") {
+    if (promoDateKind === "decemberPeak") {
+      const useBopis = /\bbopis\b/i.test(promoText);
+      promoPackageCode = useBopis ? "DEC_PEAK_BOPIS" : "DEC_PEAK_DINUGUAN";
+      promoPackageLabel = `${PEAK_PROMO_DATES_LABEL} – ${useBopis ? "Bopis" : "Dinuguan"}`;
       freebiesOptOut = false;
       freebiesMode = "standard";
     } else if (
