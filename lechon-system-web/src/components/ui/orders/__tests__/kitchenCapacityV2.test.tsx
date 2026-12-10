@@ -121,6 +121,80 @@ describe("Kitchen Capacity V2", () => {
     return { onBook, onScheduleChange, saveButton: container.querySelector<HTMLButtonElement>('button[type="submit"]')! };
   }
 
+  it("makes peak wave budgets primary and labels physical overlaps as reference load", async () => {
+    await act(async () => root.render(<KitchenCapacityMonitor forExport day={{
+      ...capacityDay, isPeakWaveMode: true, mode: "PeakHoliday",
+      batches: [{ ...capacityDay.batches[0], batchCode: "PEAK_B1", usedPits: 5, remainingPits: 9,
+        zeroPitBellySlots: 2, fitsSummary: "Belly, XXS–XXL", departureRangeLabel: "3:00–9:59 AM" }],
+      hourlyLoads: [{ hour: 7, label: "7 AM", peakPitsUsed: 17, maxPits: 14, status: "over",
+        activeRoasts: [], clearingPits: [] }],
+    }} />));
+    expect(container.textContent).toContain("🎄 Peak Wave Mode · 14 Pits / Wave (Max XXL)");
+    expect(container.querySelector('[aria-label="Departure waves"]')?.textContent)
+      .toContain("9 pits free (5/14 used)");
+    expect(container.querySelector('[aria-label="Departure waves"]')?.textContent).toContain("3:00–9:59 AM");
+    expect(container.textContent).toContain("Fits: Belly, XXS–XXL");
+    expect(container.textContent).toContain("2 zero-pit belly slots");
+    expect(container.textContent).toContain("Fire Timeline (Reference)");
+  });
+
+  it("shows the exact resolved pickup wave and ranges on POS recommendations", async () => {
+    await renderBooking({
+      ...openCapacity, isPeakWaveMode: true, isPeakRecommenderDay: true, batchCode: "PEAK_B2",
+      peakWaveLabel: "10 AM", departureRangeLabel: "10:00–1:59 PM",
+      slotRecommendations: [{
+        slotCode: "PEAK_B4", label: "5 PM", departureRangeLabel: "5:00 PM+",
+        departureTime: "2026-12-03T17:00:00", suggestedDeliveryTime: "2026-12-03T18:00:00",
+        status: "Open", projectedPeakPits: 1, maxPits: 14, reason: "",
+      }],
+    }, false);
+    expect(container.textContent).toContain("Departure / pickup wave · 10 AM · 10:00–1:59 PM");
+    expect(container.querySelector('[aria-label="Departure recommendations for this cart"]')?.textContent)
+      .toContain("5:00 PM+");
+  });
+
+  it("keeps the 10 AM card on the API used-pits count and excludes its blocked openings everywhere", async () => {
+    const opening = {
+      sourceType: "WholeHostTip" as const, availableCount: 1, hostSalangTime: "2026-12-31T04:30:00",
+      departureStart2To4Kg: "2026-12-31T07:00:00", departureEnd2To4Kg: "2026-12-31T07:30:00",
+      departureStart5Kg: "2026-12-31T07:15:00", departureEnd5Kg: "2026-12-31T07:45:00",
+      supports5Kg: true, orderId: 10, orderReference: "123126-010", customerName: "Bookable host",
+      sizeLabel: "M", unitIndex: 1, memberCount: 1, safeCapacity: 1, activeHourStart: 4, overlappingHours: [4, 5, 6],
+      waveBatchCode: "PEAK_B1",
+    };
+    await act(async () => root.render(<KitchenCapacityMonitor day={{
+      ...capacityDay, isPeakWaveMode: true, mode: "PeakHoliday", totalZeroPitBellySlots: 9,
+      zeroPitBellyOpenings: [opening, { ...opening, orderId: 11, customerName: "Blocked host",
+        availableCount: 8, waveBatchCode: "PEAK_B2" }],
+      batches: [
+        { ...capacityDay.batches[0], batchCode: "PEAK_B1", zeroPitBellySlots: 1 },
+        { ...capacityDay.batches[0], batchCode: "PEAK_B2", label: "10 AM", usedPits: 16,
+          peakPitsDuringSlot: 15, remainingPits: 0, status: "Overbooked", bookingStatus: "Full",
+          zeroPitBellySlots: 8 },
+      ],
+    }} />));
+    const waveCards = [...container.querySelectorAll('[aria-label="Departure waves"] button')];
+    expect(waveCards[0].textContent).toMatch(/1 zero-pit belly slot\b(?!s)/);
+    expect(waveCards[1].textContent).toContain("16/14 used");
+    expect(waveCards[1].textContent).toContain("0 zero-pit belly slots");
+    const pill = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("+1 Zero-Pit Belly Slot"))!;
+    await act(async () => pill.click());
+    expect(document.body.textContent).toContain("+1 safe slot");
+    expect(document.body.textContent).toContain("Bookable host");
+    expect(document.body.textContent).not.toContain("Blocked host");
+  });
+
+  it("blocks peak Jumbo by size even when there are thirteen free pits", async () => {
+    const { onBook, saveButton } = await renderBooking({
+      ...openCapacity, isPeakWaveMode: true, sizeCapBlocked: true,
+      maxAllowedPeakSize: "XXL", blockedHeavyweightSizes: ["Jumbo"],
+    }, false);
+    expect(container.textContent).toContain("Owner override required for Jumbo / S. Jumbo");
+    expect(saveButton.disabled).toBe(true);
+    await act(async () => saveButton.click());
+    expect(onBook).not.toHaveBeenCalled();
+  });
+
   it("keeps staff from submitting a Jumbo that must Salang before opening", async () => {
     const { onBook, saveButton } = await renderBooking(earlyCapacity, false);
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Earliest Salang is 2:00 AM (before 3:00 AM kitchen open)");

@@ -6,9 +6,16 @@
 
 ---
 
+## December 11, 2026 Peak Waves, Order Repair, and Created Today
+
+- Peak capacity uses independent PH departure/pickup ranges on Dec 24, 25 and 31. Departures before 10 AM are in the 7 AM wave, including pre-3 AM times. Each subsequent wave starts at 10 AM, 2 PM, 5 PM or 8 PM and stops at the next boundary. Dec 25 has four waves and uses its 5 PM wave for all later departures. Existing locked poles retain their members and day-wide labels across the range changes. The Dispatch Planner labels the continuous hourly strip **Fire Timeline (Reference)**. Owner approval for Jumbo or S. Jumbo above the XXL cap is explicit and audited.
+- Existing order line IDs can update only their own persisted rows. A new line with ID `0` is always inserted separately. When repairing NCM Marketing Corp #110726-008, select one M at ₱12,700 under Whole / Belly Lechon and verify the existing add-ons, total, paid amount, schedules and freezer hold.
+- Web and Mobile share the created-date API contract. `createdDate` uses Philippine calendar dates, timestamps are UTC with a zone, and the directory sorts active orders and drafts by creation time.
+- Verify the Dec 31 Carmona wave loads and zero-pit counts through `GET /api/kitchen-capacity/day` on the local mirror. The physical fire peak is reported separately.
+
 ## December 9, 2026 Continuous Pit Release, Peak Freebies, and Order Calendar
 
-- **Continuous pit release** Day loads and POS evaluations use `[Salang, CookFinish)`. `SchedulingService` still allows 30 minutes for packaging before departure. A locked whole-and-belly pole clears at the host's CookFinish. A belly-only pole clears at its longest cook time from synced Salang.
+- **Continuous pit release** Standard and Weekend POS evaluations and the physical fire timeline use `[Salang, CookFinish)`. `SchedulingService` still allows 30 minutes for packaging before departure. A locked whole-and-belly pole clears at the host's CookFinish. A belly-only pole clears at its longest cook time from synced Salang.
 - **Dispatch Planner** The fire strip defaults to `1h` and offers `30m` checkpoints. Busy-hour pills show the drop when pits reopen. The popover starts with clearing times and cook-profile-based departure guidance. Limited and full anchors show the next usable Salang wave when available.
 - **Peak freebies** December 24, 25, and 31 share the `DecemberPeak` promo dates. Explicit Owner opt-ins apply across all three days. Dec 25 keeps the half-day kitchen notice and four standard anchors. Saved order promo and freebies snapshots are preserved until edited.
 - **Order Calendar** The Owner and Cashier dashboard opens the calendar from its header. The monthly API (`GET /api/dashboard/order-calendar`) counts committed roast demand by Philippine delivery date, includes `wholeSizeBreakdown` (descending `S. Jumbo → XXS` with `isHeavyweight`) and `bellySizeBreakdown` (ascending `2kg → 5kg`) using effective fulfilled categories (`FulfilledItemCategoryId ?? ItemCategoryId`), and shows dated drafts separately. Clicking a date selects it in place to display its Whole Lechon & Belly size breakdown card with an explicit **`Open Daily Sheets →`** link to `/daily-sheets?date=YYYY-MM-DD`.

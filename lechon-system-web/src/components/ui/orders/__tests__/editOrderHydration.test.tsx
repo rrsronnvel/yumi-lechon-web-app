@@ -79,7 +79,39 @@ it("recalculates the cash discount after a whole quantity change or a promo swit
   }
 });
 
-async function mountEditor() {
+it("switches an extras-only order to Whole Lechon and sends independent new roast and add-on lines", async () => {
+  const shanghai = { id: 23, name: "Shanghai", minimumWeightKg: 0, maximumWeightKg: 0, basePrice: 400 };
+  const bopis = { id: 22, name: "Bopis", minimumWeightKg: 0, maximumWeightKg: 0, basePrice: 120 };
+  const ctx = await mountEditor({
+    ...order, price: 400, discount: 0, addOns: "1x Shanghai, 1x Bopis",
+    promoPackageCode: "", promoPackageLabel: "", editSnapshot: undefined,
+    orderItems: [{ id: 55, itemCategoryId: 23, quantity: 1, itemCategory: shanghai }],
+  }, [category, shanghai, bopis]);
+  try {
+    const button = (label: string) => [...ctx.container.querySelectorAll("button")]
+      .find(candidate => candidate.textContent?.includes(label))!;
+    expect(button("Non-Lechon / Extras Only").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => button("Whole / Belly Lechon").click());
+    await act(async () => button("+ Add Lechon").click());
+    await ctx.resolvePromos();
+    expect(button("Whole / Belly Lechon").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => ctx.container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await act(async () => vi.waitFor(() => expect(ctx.put).toHaveBeenCalledWith(expect.objectContaining({
+      isNonLechonOnly: false,
+      price: 15000,
+      grandTotal: 15820,
+      items: [
+        expect.objectContaining({ id: 0, itemCategoryId: 1, quantity: 1 }),
+        expect.objectContaining({ id: 55, itemCategoryId: 23, quantity: 1 }),
+        expect.objectContaining({ id: 0, itemCategoryId: 22, quantity: 1 }),
+      ],
+    }))));
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+async function mountEditor(editorOrder: Parameters<typeof EditOrderForm>[0]["order"] = order, catalog = [category]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   notifyManager.setScheduler((callback) => callback());
   const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).replace(/=+$/, "");
@@ -94,14 +126,14 @@ async function mountEditor() {
   const promoQuery = new Promise((resolve) => { resolvePromoQuery = resolve; });
   apiClient.defaults.adapter = async (config) => {
     let data: unknown = [];
-    if (config.url === "/inventory/categories") data = [category];
+    if (config.url === "/inventory/categories") data = catalog;
     if (config.url === "/promos/for-date") data = await promoQuery;
     if (config.method === "put" && config.url === "/orders/7") put(JSON.parse(config.data));
     return { config, data, status: 200, statusText: "OK", headers: {} };
   };
   await act(async () => root.render(
     <QueryClientProvider client={client}>
-      <EditOrderForm order={order} onClose={() => {}} />
+      <EditOrderForm order={editorOrder} onClose={() => {}} />
     </QueryClientProvider>,
   ));
   await act(async () => vi.waitFor(() => expect(container.querySelector('input[name="discount"]')).toBeTruthy()));

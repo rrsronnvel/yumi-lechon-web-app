@@ -1,3 +1,4 @@
+import { formatCreatedTime, getCreatedOrderTally, matchesCreatedOrderSearch } from "@/utils/createdOrders";
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useDebounce } from "@/hooks/useDebounce";
@@ -145,20 +146,25 @@ export default function OrdersPage() {
   const [balanceSubFilter, setBalanceSubFilter] = useState<'due-today' | 'drawer' | 'future' | 'all'>('due-today');
   const [rawSearch, setRawSearch] = useState("");
   const [selectedDate, setSelectedDate] = useState("");
+  const [createdDate, setCreatedDate] = useState("");
+  const isCreatedView = filterTab === "created-date";
+  const creationDay = createdDate || philippineDateFromNow();
   const [heavyweightOnly, setHeavyweightOnly] = useState(false);
   const debouncedSearch = useDebounce(rawSearch, 300);
 
   const { data: orders, isLoading } = useOrdersDirectory(
-    debouncedSearch,
+    isCreatedView ? "" : debouncedSearch,
     filterTab,
-    selectedDate,
+    isCreatedView ? creationDay : selectedDate,
   );
 
   const { data: draftOrders } = useOrdersDirectory("", "drafts");
   const draftsCount = draftOrders?.length ?? 0;
-  const filteredOrders = useMemo(() => heavyweightOnly
-    ? orders?.filter((order) => order.items?.some((item) => getHeavyweightSize(item.fulfilledCategoryName || item.categoryName)))
-    : orders, [orders, heavyweightOnly]);
+  const createdTally = useMemo(() => getCreatedOrderTally(isCreatedView ? orders ?? [] : []), [isCreatedView, orders]);
+  const filteredOrders = useMemo(() => orders?.filter(order =>
+    (!isCreatedView || matchesCreatedOrderSearch(order, debouncedSearch)) &&
+    (!heavyweightOnly || order.items?.some(item => getHeavyweightSize(item.fulfilledCategoryName || item.categoryName)))),
+  [orders, heavyweightOnly, isCreatedView, debouncedSearch]);
 
   // Reset sub-filter when leaving balance-due tab
   useEffect(() => {
@@ -245,7 +251,7 @@ export default function OrdersPage() {
     });
   }, [filteredOrders, filterTab, balanceSubFilter, unpaidOrders]);
 
-  const filterKey = JSON.stringify([rawSearch, filterTab, heavyweightOnly, selectedDate, balanceSubFilter]);
+  const filterKey = JSON.stringify([rawSearch, filterTab, heavyweightOnly, selectedDate, creationDay, balanceSubFilter]);
   const [pagination, setPagination] = useState({ filterKey, limit: ORDERS_PER_PAGE });
   if (pagination.filterKey !== filterKey) {
     setPagination({ filterKey, limit: ORDERS_PER_PAGE });
@@ -600,6 +606,11 @@ export default function OrdersPage() {
     );
   };
 
+  const renderBookedTime = (order: OrderDirectoryDto) => {
+    const time = isCreatedView && formatCreatedTime(order.createdAt);
+    return time ? <span className="inline-block rounded bg-sky-50 px-1.5 text-[10px] font-bold text-sky-900">Booked {time} PH</span> : null;
+  };
+
   const renderTargetSchedule = (order: OrderDirectoryDto) => {
     if (!order.targetDeliveryTime) {
       return (
@@ -935,7 +946,7 @@ export default function OrdersPage() {
                   </div>
 
                   <div className="mt-3 grid grid-cols-2 gap-3 border-t border-stone-200 pt-3">
-                    <div className="min-w-0">{renderTargetSchedule(order)}</div>
+                    <div className="min-w-0">{renderTargetSchedule(order)}{renderBookedTime(order)}</div>
                     <div className="min-w-0 text-right">
                       <p className="text-[10px] font-bold uppercase tracking-wide text-stone-500">Total / Balance</p>
                       <p className="mt-1 font-mono text-sm font-black text-stone-950">₱{Number(order.grandTotal || 0).toLocaleString()}</p>
@@ -1126,6 +1137,7 @@ export default function OrdersPage() {
                   {/* Target Schedule Column */}
                   <TableCell className="whitespace-normal break-words align-top px-2.5 py-2.5">
                     {renderTargetSchedule(order)}
+                    {renderBookedTime(order)}
                   </TableCell>
 
                   {/* Total / Balance Column */}
@@ -1240,7 +1252,7 @@ export default function OrdersPage() {
             className="bg-white pl-9 h-10 border-stone-300"
           />
         </div>
-        <div className="flex w-full flex-wrap items-center gap-1.5 rounded-lg border border-stone-200 bg-white p-1.5 shadow-xs sm:w-auto">
+        {!isCreatedView && <div className="flex w-full flex-wrap items-center gap-1.5 rounded-lg border border-stone-200 bg-white p-1.5 shadow-xs sm:w-auto">
           <Button type="button" variant="outline" size="sm" className="h-8 px-2" onClick={() => setSelectedDate(shiftDate(selectedDate, -1))} aria-label="Previous day">
             &lt;
           </Button>
@@ -1253,7 +1265,7 @@ export default function OrdersPage() {
           {selectedDate && (
             <Button type="button" variant="ghost" size="sm" className="h-8 text-xs text-rose-700" onClick={() => setSelectedDate("")}>✕ Clear</Button>
           )}
-        </div>
+        </div>}
       </div>
 
       <button
@@ -1284,6 +1296,7 @@ export default function OrdersPage() {
           >
             📅 Upcoming
           </TabsTrigger>
+          <TabsTrigger value="created-date">🆕 Created Today</TabsTrigger>
           <TabsTrigger
             value="drafts"
             className="data-[state=active]:bg-white data-[state=active]:text-purple-900 data-[state=active]:shadow-xs flex items-center gap-1.5"
@@ -1326,6 +1339,23 @@ export default function OrdersPage() {
             📚 All Time
           </TabsTrigger>
         </TabsList>
+
+        {isCreatedView && (
+          <section aria-label="Daily encoding tally" className="mt-2 space-y-2 rounded-lg border border-sky-200 bg-sky-50 p-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Input type="date" aria-label="Created date (PH)" value={creationDay}
+                onChange={event => setCreatedDate(event.target.value)} className="h-8 w-auto bg-white" />
+              <Button type="button" variant="outline" size="sm" onClick={() => setCreatedDate("")}>Today</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => setCreatedDate(philippineDateFromNow(-1))}>Yesterday</Button>
+            </div>
+            {!isLoading && <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+              <strong>Total {createdTally.total} · Whole {createdTally.whole} · Bellies {createdTally.bellies}</strong>
+              {createdTally.admins.map(([admin, count]) => (
+                <span key={admin} className="rounded-full border border-sky-200 bg-white px-2 py-0.5">{admin} · {count}</span>
+              ))}
+            </div>}
+          </section>
+        )}
 
         {/* Secondary Sub-Pill Bar for Balance Due */}
         {filterTab === "balance-due" && (

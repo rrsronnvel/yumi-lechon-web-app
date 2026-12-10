@@ -463,10 +463,28 @@ namespace LechonSystem.Api.Services
             }
 
             var orderedRoasts = new List<DailySheetItemDto>(result.Count);
-            foreach (var sheet in result.GroupBy(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase))
+            var sheets = result.GroupBy(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase)
+                .SelectMany(branchRows => branchRows.GroupBy(row => PeakWave(row)?.Day)
+                    .OrderBy(day => day.Key)
+                    .Select(day => (Branch: branchRows.Key, Rows: day)));
+            var peakRosters = new Dictionary<string, KitchenCapacityService.PeakKitchenRoster>(StringComparer.OrdinalIgnoreCase);
+            foreach (var branchSheets in sheets.Where(sheet => sheet.Rows.Key.HasValue).GroupBy(sheet => sheet.Branch))
             {
-                var sheetRows = sheet.ToList();
-                branchesByCode.TryGetValue(sheet.Key, out var branch);
+                if (branchesByCode.TryGetValue(branchSheets.Key, out var peakBranch))
+                {
+                    var from = branchSheets.Min(sheet => sheet.Rows.Key!.Value);
+                    peakRosters.Add(branchSheets.Key, await _kitchenCapacity.GetPeakKitchenRosterAsync(peakBranch,
+                        from < targetDate ? from : targetDate, targetDate,
+                        _httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None));
+                }
+            }
+
+            var branchPriorities = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var sheet in sheets)
+            {
+                var sheetRows = sheet.Rows.ToList();
+                var peakRoster = sheet.Rows.Key.HasValue ? peakRosters.GetValueOrDefault(sheet.Branch) : null;
+                branchesByCode.TryGetValue(sheet.Branch, out var branch);
                 var branchId = branch?.Id ?? 1;
                 var branchLinks = activeLinks.Where(link => link.BranchId == branchId).ToList();
                 var branchStandalones = standaloneRows.Where(row => row.BranchId == branchId).ToList();
@@ -496,7 +514,8 @@ namespace LechonSystem.Api.Services
                         r.IsBelly && !usedBellyIds.Contains(r.Id) &&
                         ((link.BellyScheduleId.HasValue && r.Id == link.BellyScheduleId.Value) ||
                          (r.OrderId == link.BellyOrderId && r.OrderUnitIndex == link.BellyUnitIndex)));
-                    if (hostRow == null || bellyRow == null)
+                    if (hostRow == null || bellyRow == null || (peakRoster != null &&
+                        !peakRoster.PolesBySchedule.ContainsKey(hostRow.Id)))
                         continue;
 
                     usedHostIds.Add(hostRow.Id);
@@ -527,7 +546,8 @@ namespace LechonSystem.Api.Services
                         }
                     }
 
-                    if (matchedMembers.Count < 2)
+                    if (matchedMembers.Count < 2 || (peakRoster != null &&
+                        !peakRoster.PolesBySchedule.ContainsKey(matchedMembers[0].Row.Id)))
                         continue;
 
                     foreach (var (row, member) in matchedMembers)
@@ -572,10 +592,22 @@ namespace LechonSystem.Api.Services
                 var resolvedAutoBellyGroups = new List<(
                     string GroupKey,
                     string PoleLabel,
-                    KitchenPiggybackMatcher.BellyPoleGroupSyncResult Sync,
+                    DateTime SyncedTahi,
+                    DateTime SyncedSalang,
                     List<DailySheetItemDto> Members)>();
 
-                if (autoBellyRows.Count >= 2)
+                if (peakRoster != null)
+                {
+                    var bySchedule = autoBellyRows.ToDictionary(row => row.Id);
+                    foreach (var pole in autoBellyRows.Select(row => peakRoster.PolesBySchedule.GetValueOrDefault(row.Id))
+                                 .OfType<KitchenPiggybackMatcher.PeakPole>().DistinctBy(pole => pole.GroupKey))
+                    {
+                        var members = pole.ScheduleIds.Where(bySchedule.ContainsKey).Select(id => bySchedule[id]).ToList();
+                        if (members.Count >= 2)
+                            AddAutoGroup(pole.GroupKey, pole.Label, pole.Tahi, pole.Salang, members);
+                    }
+                }
+                else if (autoBellyRows.Count >= 2)
                 {
                     var autoWindows = autoBellyRows
                         .Select((r, idx) => new KitchenPiggybackMatcher.BellyPoleWindow(
@@ -593,17 +625,20 @@ namespace LechonSystem.Api.Services
                         var cluster = clusters[c];
                         var poleLabel = KitchenPiggybackMatcher.FormatPoleLabel(lockedPoleCount + c);
                         var groupKey = $"auto-{branchId}-{scheduleDate:yyyyMMdd}-{c + 1}";
-                        var members = new List<DailySheetItemDto>(cluster.MemberIndices.Count);
-                        for (var m = 0; m < cluster.MemberIndices.Count; m++)
-                        {
-                            var row = autoBellyRows[cluster.MemberIndices[m]];
-                            row.TahiStartTime = cluster.Sync.SyncedTahiTime;
-                            row.SalangStartTime = cluster.Sync.SyncedSalangTime;
-                            usedBellyIds.Add(row.Id);
-                            members.Add(row);
-                        }
-                        resolvedAutoBellyGroups.Add((groupKey, poleLabel, cluster.Sync, members));
+                        AddAutoGroup(groupKey, poleLabel, cluster.Sync.SyncedTahiTime, cluster.Sync.SyncedSalangTime,
+                            cluster.MemberIndices.Select(index => autoBellyRows[index]).ToList());
                     }
+                }
+
+                void AddAutoGroup(string key, string label, DateTime tahi, DateTime salang, List<DailySheetItemDto> members)
+                {
+                    foreach (var row in members)
+                    {
+                        row.TahiStartTime = tahi;
+                        row.SalangStartTime = salang;
+                        usedBellyIds.Add(row.Id);
+                    }
+                    resolvedAutoBellyGroups.Add((key, label, tahi, salang, members));
                 }
 
                 // Order all poles adjacently (Priority 1 + Priority 2 + Priority 3)
@@ -627,16 +662,19 @@ namespace LechonSystem.Api.Services
 
                 for (var idx = 0; idx < orderedBranch.Count; idx++)
                 {
-                    orderedBranch[idx].Priority = idx + 1;
+                    var row = orderedBranch[idx];
+                    row.Priority = peakRoster?.Priorities.GetValueOrDefault(row.Id) ??
+                        (branchPriorities.GetValueOrDefault(sheet.Branch) + idx + 1);
                 }
 
                 foreach (var (hostRow, bellyRow, link) in resolvedLinks)
                 {
+                    var pole = peakRoster?.PolesBySchedule.GetValueOrDefault(hostRow.Id);
                     var linkDto = new PiggybackPoleLinkDto(
                         link.Id,
                         link.ScheduleDate,
                         link.BranchId,
-                        link.PoleLabel,
+                        pole?.Label ?? link.PoleLabel,
                         link.MatchType,
                         link.HostOrderId,
                         link.HostHeadIndex,
@@ -662,7 +700,8 @@ namespace LechonSystem.Api.Services
                         link.OriginalBellyTahiTime,
                         link.OriginalBellySalangTime,
                         link.OriginalHostIsManualOverride,
-                        link.OriginalBellyIsManualOverride);
+                        link.OriginalBellyIsManualOverride,
+                        pole?.GroupKey);
                     hostRow.PiggybackLink = linkDto;
                     bellyRow.PiggybackLink = linkDto;
                 }
@@ -685,12 +724,13 @@ namespace LechonSystem.Api.Services
                         entry.Member.BellyShiftMinutes,
                         entry.Member.OriginalBellyIsManualOverride)).ToList();
 
+                    var pole = peakRoster?.PolesBySchedule.GetValueOrDefault(members[0].Row.Id);
                     var dto = new BellyPoleGroupDto(
-                        GroupKey: $"locked-{group.Id}",
+                        GroupKey: pole?.GroupKey ?? $"locked-{group.Id}",
                         GroupId: group.Id,
                         ScheduleDate: group.ScheduleDate,
                         BranchId: group.BranchId,
-                        PoleLabel: group.PoleLabel,
+                        PoleLabel: pole?.Label ?? group.PoleLabel,
                         IsLocked: true,
                         IsSqueeze: group.IsSqueeze || memberDtos.Count > safeBellyCap,
                         MemberCount: memberDtos.Count,
@@ -707,11 +747,11 @@ namespace LechonSystem.Api.Services
 
                 foreach (var autoGroup in resolvedAutoBellyGroups)
                 {
-                    var memberDtos = autoGroup.Members.Select((row, idx) =>
+                    var memberDtos = autoGroup.Members.Select(row =>
                     {
-                        var baseTahi = baseTahiById[row.Id] ?? row.TahiStartTime ?? autoGroup.Sync.SyncedTahiTime;
-                        var baseSalang = baseSalangById[row.Id] ?? row.SalangStartTime ?? autoGroup.Sync.SyncedSalangTime;
-                        var shiftMin = autoGroup.Sync.Members[idx].ShiftMinutes;
+                        var baseTahi = baseTahiById[row.Id] ?? row.TahiStartTime ?? autoGroup.SyncedTahi;
+                        var baseSalang = baseSalangById[row.Id] ?? row.SalangStartTime ?? autoGroup.SyncedSalang;
+                        var shiftMin = (int)Math.Round((autoGroup.SyncedSalang - baseSalang).TotalMinutes);
                         return new BellyPoleMemberDto(
                             row.OrderId,
                             row.OrderUnitIndex,
@@ -722,7 +762,7 @@ namespace LechonSystem.Api.Services
                             row.Priority,
                             baseTahi,
                             baseSalang,
-                            row.RiderDepartureTime ?? row.TargetDeliveryTime ?? autoGroup.Sync.SyncedSalangTime,
+                            row.RiderDepartureTime ?? row.TargetDeliveryTime ?? autoGroup.SyncedSalang,
                             shiftMin,
                             baseModById.GetValueOrDefault(row.Id));
                     }).ToList();
@@ -738,8 +778,8 @@ namespace LechonSystem.Api.Services
                         MemberCount: memberDtos.Count,
                         SafeCapacity: safeBellyCap,
                         MaxSqueezeCapacity: squeezeBellyCap,
-                        SyncedTahiTime: autoGroup.Sync.SyncedTahiTime,
-                        SyncedSalangTime: autoGroup.Sync.SyncedSalangTime,
+                        SyncedTahiTime: autoGroup.SyncedTahi,
+                        SyncedSalangTime: autoGroup.SyncedSalang,
                         Members: memberDtos);
 
                     allBellyPoleDtos.Add(dto);
@@ -780,6 +820,14 @@ namespace LechonSystem.Api.Services
                     idx,
                     m.ScheduleId.HasValue && earlyApprovalByScheduleId.GetValueOrDefault(m.ScheduleId.Value));
 
+                var waveBySchedule = sheetRows.ToDictionary(row => row.Id, PeakWave);
+                bool SharesWave(DailySheetItemDto first, DailySheetItemDto second) =>
+                    waveBySchedule[first.Id] == waveBySchedule[second.Id];
+
+                bool EntirePoleSharesWave(DailySheetItemDto row, BellyPoleGroupDto pole) =>
+                    pole.Members.All(member => member.ScheduleId.HasValue &&
+                        waveBySchedule.GetValueOrDefault(member.ScheduleId.Value) == waveBySchedule[row.Id]);
+
                 foreach (var row in orderedBranch)
                 {
                     if (!row.IsBelly || row.PiggybackLink != null)
@@ -796,7 +844,7 @@ namespace LechonSystem.Api.Services
                             ? bellyProfile.SalangDurationMinutes
                             : (row.MinimumWeightKg >= 5m ? 135 : 120);
 
-                        var candidates = unusedHosts
+                        var candidates = unusedHosts.Where(host => SharesWave(row, host))
                             .Select(host => new
                             {
                                 Host = host,
@@ -842,9 +890,9 @@ namespace LechonSystem.Api.Services
                     if (row.BellyPoleGroup != null)
                     {
                         // Inside an existing Belly-Only Pole: suggest nearby ungrouped bellies to add (up to 4/4 squeeze)
-                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap)
+                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap && EntirePoleSharesWave(row, row.BellyPoleGroup))
                         {
-                            foreach (var other in singleUngroupedBellies)
+                            foreach (var other in singleUngroupedBellies.Where(other => SharesWave(row, other)))
                             {
                                 var combinedMembers = row.BellyPoleGroup.Members
                                     .Concat([ToBaselineMemberDto(other)])
@@ -880,7 +928,7 @@ namespace LechonSystem.Api.Services
                     {
                         // Ungrouped / opted-out belly: suggest nearby Belly-Only Poles with room OR combining with another single belly
                         var selfMember = ToBaselineMemberDto(row);
-                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap))
+                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap && EntirePoleSharesWave(row, p)))
                         {
                             var combinedMembers = pole.Members
                                 .Concat([selfMember])
@@ -911,7 +959,7 @@ namespace LechonSystem.Api.Services
                                 PreviewMembers: previewMembers));
                         }
 
-                        foreach (var other in singleUngroupedBellies.Where(o => o.Id != row.Id))
+                        foreach (var other in singleUngroupedBellies.Where(o => o.Id != row.Id && SharesWave(row, o)))
                         {
                             var combinedMembers = new[] { selfMember, ToBaselineMemberDto(other) }
                                 .OrderBy(m => m.BaseSalangTime)
@@ -946,10 +994,12 @@ namespace LechonSystem.Api.Services
                         row.BellyPoleCandidates = bellyCandidates;
                 }
 
+                branchPriorities[sheet.Branch] = branchPriorities.GetValueOrDefault(sheet.Branch) + orderedBranch.Count;
                 orderedRoasts.AddRange(orderedBranch);
             }
 
-            result = orderedRoasts;
+            result = orderedRoasts.GroupBy(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase)
+                .SelectMany(rows => peakRosters.ContainsKey(rows.Key) ? rows.OrderBy(row => row.Priority) : rows.AsEnumerable()).ToList();
 
             var datedOrders = await _context.Orders
                 .AsNoTracking()
@@ -1335,15 +1385,23 @@ namespace LechonSystem.Api.Services
                             schedule.PackagingStartTime = splitSchedule.PackagingStartTime;
                         }
 
-                        _context.InventoryReservations.Add(new InventoryReservation
-                        {
-                            OrderId = scheduleOrder.Id,
-                            ItemCategoryId = toCatId,
-                            ReservationDate = targetDeliveryTime.Date,
-                            Status = ReservationStatus.Committed,
-                            ReservationStatus = ReservationStatus.Committed,
-                            CreatedAt = DateTime.UtcNow
-                        });
+                        var reservations = await _context.InventoryReservations
+                            .Where(r => r.OrderId == scheduleOrder.Id && r.ItemCategoryId == fromCatId &&
+                                !r.IsCancelled && r.Status != ReservationStatus.Cancelled &&
+                                r.ReservationStatus != ReservationStatus.Cancelled &&
+                                r.Status != ReservationStatus.Fulfilled && r.ReservationStatus != ReservationStatus.Fulfilled)
+                            .OrderBy(r => r.Id).ToListAsync();
+                        if (reservations.Count > originalItem.Quantity)
+                            reservations[^1].ItemCategoryId = toCatId;
+                        else
+                            _context.InventoryReservations.Add(new InventoryReservation
+                            {
+                                OrderId = scheduleOrder.Id,
+                                ItemCategoryId = toCatId,
+                                ReservationDate = targetDeliveryTime.Date,
+                                Status = ReservationStatus.Committed,
+                                ReservationStatus = ReservationStatus.Committed
+                            });
 
                         _context.OrderAuditLogs.Add(new OrderAuditLog
                         {
@@ -1360,12 +1418,14 @@ namespace LechonSystem.Api.Services
                         schedule.OrderItem.FulfilledItemCategoryId = targetFulfilledCatId;
 
                         // Update committed inventory reservation to point to the effective category
-                        var reservation = await _context.InventoryReservations
-                            .FirstOrDefaultAsync(r => r.OrderId == schedule.OrderItem.OrderId && r.ItemCategoryId == fromCatId);
-                        if (reservation != null)
-                        {
+                        var reservations = await _context.InventoryReservations
+                            .Where(r => r.OrderId == scheduleOrder.Id && r.ItemCategoryId == fromCatId &&
+                                !r.IsCancelled && r.Status != ReservationStatus.Cancelled &&
+                                r.ReservationStatus != ReservationStatus.Cancelled &&
+                                r.Status != ReservationStatus.Fulfilled && r.ReservationStatus != ReservationStatus.Fulfilled)
+                            .OrderBy(r => r.Id).Take(schedule.OrderItem.Quantity).ToListAsync();
+                        foreach (var reservation in reservations)
                             reservation.ItemCategoryId = toCatId;
-                        }
 
                         _context.OrderAuditLogs.Add(new OrderAuditLog
                         {
@@ -2620,6 +2680,12 @@ namespace LechonSystem.Api.Services
             ItemCategory Category,
             int OrderUnitIndex);
 
+        private static (DateTime Day, int Index)? PeakWave(DailySheetItemDto row) =>
+            KitchenCapacityService.PeakWaveFor(row.TargetDeliveryTime, row.RiderDepartureTime, (FulfillmentType)row.Fulfillment);
+
+        private static (DateTime Day, int Index)? PeakWave(Order order) =>
+            KitchenCapacityService.PeakWaveFor(order.TargetDeliveryTime, order.RiderDepartureTime, order.Fulfillment);
+
         public async Task<PiggybackPoleLinkDto> CreatePiggybackPoleLinkAsync(CreatePiggybackPoleLinkRequest request)
         {
             if (request.ScheduleDate == default)
@@ -2652,6 +2718,8 @@ namespace LechonSystem.Api.Services
 
             ValidateOrderForScheduleDate(hostOrder, request.ScheduleDate, "Host");
             ValidateOrderForScheduleDate(bellyOrder, request.ScheduleDate, "Belly");
+            if (PeakWave(hostOrder) != PeakWave(bellyOrder))
+                throw new ArgumentException("Host and Belly must belong to the same peak departure wave.");
 
             if (!string.Equals(hostOrder.KitchenBranch, bellyOrder.KitchenBranch, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Host and Belly must belong to the same roasting branch.");
@@ -2893,6 +2961,8 @@ namespace LechonSystem.Api.Services
                     throw new ArgumentException("Duplicate belly units cannot be placed on the same steel pole.");
                 resolvedUnits.Add((order, bellyUnit));
             }
+            if (resolvedUnits.Select(entry => PeakWave(entry.Order)).Distinct().Count() > 1)
+                throw new ArgumentException("Bellies sharing a steel pole must belong to the same peak departure wave.");
 
             var branch = await _context.KitchenBranches
                 .AsNoTracking()

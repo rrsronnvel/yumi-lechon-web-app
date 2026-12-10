@@ -167,10 +167,11 @@ namespace LechonSystem.Api.Controllers
         public async Task<IActionResult> GetOrderDirectory(
             [FromQuery] string? searchTerm,
             [FromQuery] string? filterTab = "upcoming",
-            [FromQuery] DateTime? date = null)
+            [FromQuery] DateTime? date = null,
+            [FromQuery] DateOnly? createdDate = null)
         {
             // Hand the URL search words directly to the fast query we just built
-            var directory = await _orderService.GetOrderDirectoryAsync(searchTerm, filterTab, date);
+            var directory = await _orderService.GetOrderDirectoryAsync(searchTerm, filterTab, date, createdDate);
 
             // Return the flat JSON array with a 200 OK status
             return Ok(directory);

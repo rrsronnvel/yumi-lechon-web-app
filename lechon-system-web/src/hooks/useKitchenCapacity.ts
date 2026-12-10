@@ -36,6 +36,7 @@ export interface KitchenBatchPreset {
 }
 
 export interface CapacityRosterItem {
+  groupKey?: string | null;
   orderId: number;
   orderReference: string;
   customerName: string;
@@ -75,6 +76,8 @@ export interface SuggestedPiggybackHost {
 }
 
 export interface CapacityBlock {
+  departureRangeLabel?: string | null;
+  zeroPitBellySlots?: number;
   batchCode: string;
   label: string;
   startTime: string;
@@ -166,6 +169,9 @@ export interface HalfHourLoad {
 }
 
 export interface ZeroPitBellyOpening {
+  groupKey?: string | null;
+  waveBatchCode?: string | null;
+  supports2To4Kg?: boolean;
   sourceType: "WholeHostTip" | "BellyPoleRoom" | string;
   availableCount: number;
   hostSalangTime: string;
@@ -208,6 +214,7 @@ export interface ZeroPitBellySuggestion {
 }
 
 export interface KitchenCapacityDay {
+  isPeakWaveMode?: boolean;
   date: string;
   mode: CapacityMode;
   isHalfDayHoliday: boolean;
@@ -263,6 +270,7 @@ export interface CrossBatchCollision {
 }
 
 export interface SlotRecommendation {
+  departureRangeLabel?: string | null;
   slotCode: string;
   label: string;
   departureTime: string;
@@ -283,6 +291,12 @@ export interface ConflictFreeDeparture {
 }
 
 export interface CapacityEvaluation {
+  peakWaveLabel?: string | null;
+  departureRangeLabel?: string | null;
+  isPeakWaveMode?: boolean;
+  sizeCapBlocked?: boolean;
+  maxAllowedPeakSize?: string | null;
+  blockedHeavyweightSizes?: string[] | null;
   branchCode: string;
   batchCode: string | null;
   currentPits: number;

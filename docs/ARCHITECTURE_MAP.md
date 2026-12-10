@@ -1,5 +1,11 @@
 # Codebase Architecture Map
 
+### Peak waves and created-date directory
+
+- On Dec 24, 25 and 31, `KitchenPiggybackMatcher` provides the shared PH departure/pickup ranges for `KitchenCapacityService` and `SchedulingService`. The waves cover before 10 AM, 10 AM to before 2 PM, 2 PM to before 5 PM, 5 PM to before 8 PM, and 8 PM onward. On Dec 25, the 5 PM wave continues through the end of the day. Auto belly poles stay within their wave. Existing manual poles spanning a boundary retain one pole identity and consume one pit in each represented wave. The day response includes `isPeakWaveMode`, `departureRangeLabel` and `zeroPitBellySlots` per wave. Evaluation returns the resolved wave and range alongside `sizeCapBlocked`, `maxAllowedPeakSize`, and `blockedHeavyweightSizes`. The fire strip still sweeps real `[Salang, CookFinish)` intervals for charcoal planning.
+- `OrderService` maps saved item IDs before applying edits, inserts each new ID-zero line separately, validates category changes, and reconciles per-unit schedules and freezer holds in the order transaction. Order details expose `requiresRoastItemReview` for inconsistent legacy orders. Peak size approvals record an Owner audit entry.
+- `GET /api/orders/directory?filterTab=created-date&createdDate=YYYY-MM-DD` converts the Philippine calendar day to a half-open UTC `CreatedAt` window. It includes drafts and active orders newest first. Both clients format the UTC timestamp in Manila and tally quantities and `AssistedByAdmin` for the selected day.
+
 ### 1. Directory Tree
 
 #### Backend (.NET 10 Web API):

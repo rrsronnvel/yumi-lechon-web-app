@@ -129,7 +129,7 @@ public class ZeroPitBellyMaximizerTests
     public void UnusedSmallMediumHostTipEmitsExact2To4KgAnd5KgDepartureWindows()
     {
         var day = Project(Dec31, [
-            MakeOrder(1, Medium, At(Dec31, 13, 30), At(Dec31, 17, 0), "Junalyn A Vallina"),
+            MakeOrder(1, Medium, At(Dec31, 13, 30), At(Dec31, 16, 45), "Junalyn A Vallina"),
             MakeOrder(2, Large, At(Dec31, 13, 30), At(Dec31, 17, 30), "Big Pig Host")
         ]);
 
@@ -149,7 +149,7 @@ public class ZeroPitBellyMaximizerTests
         Assert.Equal([13, 14, 15], opening.OverlappingHours);
 
         var disabledDay = Project(Dec31, [
-            MakeOrder(1, Medium, At(Dec31, 13, 30), At(Dec31, 17, 0), "Junalyn A Vallina")
+            MakeOrder(1, Medium, At(Dec31, 13, 30), At(Dec31, 16, 45), "Junalyn A Vallina")
         ], allowPiggyback: false);
         Assert.Equal(0, disabledDay.TotalZeroPitBellySlots);
         Assert.Empty(disabledDay.ZeroPitBellyOpenings!);
@@ -203,18 +203,18 @@ public class ZeroPitBellyMaximizerTests
             new BellyAutoGroupOptOut { BranchId = 1, ScheduleDate = Dec31, BellyOrderId = 7, BellyUnitIndex = 1, BellyScheduleId = 701 }
         ]);
 
-        // 1 safe slot on POLE G (2/3) + 2 safe slots on Solo Eligible (1/3); 0 on POLE H (3/3) and Solo Opted Out
+        // The later 2/3 pole is POLE B; the earlier full pole has no opening.
         Assert.Equal(3, day.TotalZeroPitBellySlots);
         Assert.Equal(2, day.ZeroPitBellyOpenings!.Count);
 
-        var poleG = day.ZeroPitBellyOpenings[0];
-        Assert.Equal("BellyPoleRoom", poleG.SourceType);
-        Assert.Equal("POLE G", poleG.PoleLabel);
-        Assert.Equal(1, poleG.AvailableCount);
-        Assert.Equal(2, poleG.MemberCount);
-        Assert.Equal(3, poleG.SafeCapacity);
-        Assert.Equal(At(Dec31, 17, 15), poleG.DepartureStart2To4Kg);
-        Assert.Equal(At(Dec31, 17, 45), poleG.DepartureEnd2To4Kg);
+        var laterPole = day.ZeroPitBellyOpenings[0];
+        Assert.Equal("BellyPoleRoom", laterPole.SourceType);
+        Assert.Equal("POLE B", laterPole.PoleLabel);
+        Assert.Equal(1, laterPole.AvailableCount);
+        Assert.Equal(2, laterPole.MemberCount);
+        Assert.Equal(3, laterPole.SafeCapacity);
+        Assert.Equal(At(Dec31, 17, 15), laterPole.DepartureStart2To4Kg);
+        Assert.Equal(At(Dec31, 17, 45), laterPole.DepartureEnd2To4Kg);
 
         var solo = day.ZeroPitBellyOpenings[1];
         Assert.Equal("BellyPoleRoom", solo.SourceType);
@@ -258,43 +258,46 @@ public class ZeroPitBellyMaximizerTests
         Assert.Equal("Free Host", opening.CustomerName);
     }
 
-    [Fact]
-    public void FiveKgExtensionOvercapGuardMarksBellyPoleRoomAs2To4KgOnly()
+    [Theory]
+    [InlineData(16, false)]
+    [InlineData(31, true)]
+    public void FiveKgExtensionUsesContinuousCapacityOnStandardDaysAndWaveBudgetOnPeakDays(int dayOfMonth, bool supports5Kg)
     {
         // Pit limit = 2.
         // 8:00 AM - 10:00 AM: POLE A (2/3, 3kg bellies) = 1 pit; Order 3 (Large) = 1 pit -> 2/2 pits.
         // 10:00 AM - 13:30 PM: Order 4 (Large) = 1 pit, Order 5 (Large) = 1 pit -> 2/2 pits immediately at 10:00 AM!
         // Extending POLE A by 15m (10:00 - 10:15 AM) for a 5kg belly would push 10:00-10:15 AM to 3/2 pits -> supports5Kg = false.
+        var date = new DateOnly(2026, 12, dayOfMonth);
         var pole = new BellyPoleGroup
         {
             Id = 1,
             BranchId = 1,
-            ScheduleDate = Dec31,
+            ScheduleDate = date,
             PoleLabel = "POLE A",
-            SyncedTahiTime = At(Dec31, 7, 0),
-            SyncedSalangTime = At(Dec31, 8, 0),
+            SyncedTahiTime = At(date, 7, 0),
+            SyncedSalangTime = At(date, 8, 0),
             Members =
             [
-                new BellyPoleGroupMember { ScheduleDate = Dec31, BellyOrderId = 1, BellyUnitIndex = 1, BellyScheduleId = 101 },
-                new BellyPoleGroupMember { ScheduleDate = Dec31, BellyOrderId = 2, BellyUnitIndex = 1, BellyScheduleId = 201 }
+                new BellyPoleGroupMember { ScheduleDate = date, BellyOrderId = 1, BellyUnitIndex = 1, BellyScheduleId = 101 },
+                new BellyPoleGroupMember { ScheduleDate = date, BellyOrderId = 2, BellyUnitIndex = 1, BellyScheduleId = 201 }
             ]
         };
 
-        var day = Project(Dec31, [
-            MakeOrder(1, Belly3Kg, At(Dec31, 8, 0), At(Dec31, 10, 30), "B1"),
-            MakeOrder(2, Belly3Kg, At(Dec31, 8, 15), At(Dec31, 10, 45), "B2"),
-            MakeOrder(3, Large, At(Dec31, 6, 30), At(Dec31, 10, 30), "Morning L"),
-            MakeOrder(4, Large, At(Dec31, 10, 0), At(Dec31, 14, 0), "Next L1"),
-            MakeOrder(5, Large, At(Dec31, 10, 0), At(Dec31, 14, 0), "Next L2")
+        var day = Project(date, [
+            MakeOrder(1, Belly3Kg, At(date, 8, 0), At(date, 10, 30), "B1"),
+            MakeOrder(2, Belly3Kg, At(date, 8, 15), At(date, 10, 45), "B2"),
+            MakeOrder(3, Large, At(date, 6, 30), At(date, 10, 30), "Morning L"),
+            MakeOrder(4, Large, At(date, 10, 0), At(date, 14, 0), "Next L1"),
+            MakeOrder(5, Large, At(date, 10, 0), At(date, 14, 0), "Next L2")
         ], pits: 2, bellyGroups: [pole]);
 
         var opening = Assert.Single(day.ZeroPitBellyOpenings!);
         Assert.Equal("BellyPoleRoom", opening.SourceType);
         Assert.Equal(1, opening.AvailableCount);
-        Assert.False(opening.Supports5Kg);
+        Assert.Equal(supports5Kg, opening.Supports5Kg);
     }
 
-    private sealed class TestSqliteDbContext(DbContextOptions<LechonDbContext> options) : LechonDbContext(options)
+    internal sealed class TestSqliteDbContext(DbContextOptions<LechonDbContext> options) : LechonDbContext(options)
     {
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -630,8 +633,8 @@ public class ZeroPitBellyMaximizerTests
 
         // Fill 14/14 pits across 1:30 PM - 3:30 PM (overlapping Batch 2 ending at 2:00 PM):
         // 2x unused M tips at 1:30 PM (yielding 4:00 PM dep) + 12x L hosts at 12:30 PM (ending 4:00 PM, Batch 2 @ 2 PM)
-        AddPersistedOrder("123126-101", "Host M1", medId, At(Dec31, 13, 30), At(Dec31, 17, 0), "PEAK_B3");
-        AddPersistedOrder("123126-102", "Host M2", medId, At(Dec31, 13, 30), At(Dec31, 17, 0), "PEAK_B3");
+        AddPersistedOrder("123126-101", "Host M1", medId, At(Dec31, 13, 30), At(Dec31, 16, 50), "PEAK_B3");
+        AddPersistedOrder("123126-102", "Host M2", medId, At(Dec31, 13, 30), At(Dec31, 16, 50), "PEAK_B3");
         for (var i = 0; i < 12; i++)
         {
             AddPersistedOrder($"123126-2{i:D2}", $"Big L {i}", largeId, At(Dec31, 12, 30), At(Dec31, 16, 30), "PEAK_B2");
@@ -639,7 +642,7 @@ public class ZeroPitBellyMaximizerTests
 
         // Add 6 more distinct <=M host times across the day so total unique zero-pit departure times = 7 (> 5!)
         // Start Afternoon XS at 4:00 PM (right when the 12x L hosts clear) so 1:30-3:30 PM stays at exact 14/14 cap!
-        AddPersistedOrder("123126-301", "Morning XS", xsId, At(Dec31, 6, 30), At(Dec31, 10, 0), "PEAK_B2");
+        AddPersistedOrder("123126-301", "Morning XS", xsId, At(Dec31, 6, 30), At(Dec31, 9, 45), "PEAK_B2");
         AddPersistedOrder("123126-302", "Morning M", medId, At(Dec31, 7, 0), At(Dec31, 10, 30), "PEAK_B2");
         AddPersistedOrder("123126-303", "Midday XS", xsId, At(Dec31, 9, 0), At(Dec31, 12, 30), "PEAK_B2");
         AddPersistedOrder("123126-304", "Afternoon XS", xsId, At(Dec31, 16, 0), At(Dec31, 19, 30), "PEAK_B3");
@@ -674,14 +677,15 @@ public class ZeroPitBellyMaximizerTests
         Assert.Empty(bellyEval.CrossBatchCollisions);
         // Uncapped full-day suggestions (>5) including afternoon/evening slots with safe window & slot count
         Assert.NotNull(bellyEval.ZeroPitBellySuggestions);
-        Assert.Equal(7, bellyEval.ZeroPitBellySuggestions!.Count);
+        Assert.Equal(6, bellyEval.ZeroPitBellySuggestions!.Count);
+        Assert.Contains(bellyEval.ZeroPitBellySuggestions, slot => slot.RecommendedDepartureTime == At(Dec31, 11, 30));
         var fourPmSlot = Assert.Single(bellyEval.ZeroPitBellySuggestions, s => s.RecommendedDepartureTime == At(Dec31, 16, 0));
         Assert.Equal(2, fourPmSlot.AvailableSlotCount);
         Assert.Equal(At(Dec31, 16, 30), fourPmSlot.SafeDepartureWindowEnd);
         Assert.Equal("M Tip", fourPmSlot.SourceSummary);
         Assert.Contains(bellyEval.ZeroPitBellySuggestions, s => s.RecommendedDepartureTime == At(Dec31, 20, 0));
 
-        // 2) Whole-Lechon cart overlapping Batch 2 MUST still emit CrossBatchCollisions intact
+        // A Whole-Lechon cart may exceed its own wave budget, independently of physical overlap.
         var wholeEval = await service.EvaluateAsync(new KitchenCapacityRequest
         {
             Date = Dec31,
@@ -694,6 +698,7 @@ public class ZeroPitBellyMaximizerTests
         }, CancellationToken.None);
 
         Assert.False(wholeEval.IsZeroPitBellyFit);
-        Assert.NotEmpty(wholeEval.CrossBatchCollisions);
+        Assert.True(wholeEval.RequiresOwnerOverride);
+        Assert.Empty(wholeEval.CrossBatchCollisions);
     }
 }

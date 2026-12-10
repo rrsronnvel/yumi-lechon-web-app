@@ -17,6 +17,7 @@ export interface OrderDirectoryItemDto {
 }
 
 export interface OrderDirectoryDto {
+  createdAt?: string;
   id: number;
   orderReference?: string;
   isDraft?: boolean;
@@ -73,7 +74,8 @@ export const useOrdersDirectory = (
         params: {
           searchTerm: searchTerm.trim() || undefined,
           filterTab: filterTab || undefined,
-          date: selectedDate || undefined,
+          date: filterTab === "created-date" ? undefined : selectedDate || undefined,
+          createdDate: filterTab === "created-date" ? selectedDate || undefined : undefined,
         },
       });
       return response.data;

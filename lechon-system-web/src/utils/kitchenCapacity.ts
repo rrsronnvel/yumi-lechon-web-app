@@ -15,7 +15,7 @@ export const capacityStatusText: Record<CapacityStatus, string> = {
 };
 
 export function getCapacityApproval(result: CapacityEvaluation | undefined, isOwner: boolean, approvalMatches: boolean) {
-  const requiresOverride = result?.requiresOwnerOverride === true || result?.violatesEarliestSalang === true;
+  const requiresOverride = result?.sizeCapBlocked === true || result?.requiresOwnerOverride === true || result?.violatesEarliestSalang === true;
   const approved = requiresOverride && isOwner && approvalMatches;
   return { approved, blocked: requiresOverride && !approved };
 }

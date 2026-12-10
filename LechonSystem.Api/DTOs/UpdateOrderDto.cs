@@ -5,6 +5,7 @@ namespace LechonSystem.Api.Models.DTOs
 {
     public class UpdateOrderDto
     {
+        public bool? IsNonLechonOnly { get; set; }
         // 1. The Anchor (Which order are we editing?)
         public int Id { get; set; }
         public bool IsDraft { get; set; } = false;

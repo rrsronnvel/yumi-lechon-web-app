@@ -11,6 +11,7 @@ public record OrderEditSnapshotDto(
 
 public class OrderDetailsDto
 {
+    public bool RequiresRoastItemReview { get; set; }
     public int Id { get; set; }
     public string OrderReference { get; set; } = string.Empty;
     public bool IsDraft { get; set; } = false;

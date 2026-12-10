@@ -425,7 +425,8 @@ namespace LechonSystem.Api.Services
                         savedItem.ItemCategoryId,
                         order.TargetDeliveryTime.Value,
                         order.IsTrustedCustomer,
-                        order.Downpayment
+                        order.Downpayment,
+                        savedItem.Quantity
                     );
                 }
             }
@@ -479,6 +480,8 @@ namespace LechonSystem.Api.Services
             if (capacity.ViolatesEarliestSalang)
                 Record("Owner VIP Early Salang Override",
                     FormattableString.Invariant($"Owner approved early Salang at {capacity.ComputedSalangTime:MMM dd, yyyy h:mm tt} before kitchen opening at {capacity.EarliestAllowedSalangTime:MMM dd, yyyy h:mm tt}."));
+            if (capacity.SizeCapBlocked)
+                Record("Owner Peak Size Cap Override", $"Owner approved booking above XXL: {string.Join(", ", capacity.BlockedHeavyweightSizes ?? [])}.");
             if (capacity.ProjectedPits > capacity.MaxPits)
             {
                 var result = capacity.CanFitWithOwnerSqueeze ? "belly squeeze" : "force-book";
@@ -489,10 +492,13 @@ namespace LechonSystem.Api.Services
 
         public async Task<bool> ConfirmPaymentAsync(int orderId)
         {
-            var reservation = await _context.InventoryReservations
-                .FirstOrDefaultAsync(r => r.OrderId == orderId);
+            var reservations = await _context.InventoryReservations
+                .Where(r => r.OrderId == orderId && !r.IsCancelled &&
+                    r.Status != ReservationStatus.Cancelled && r.ReservationStatus != ReservationStatus.Cancelled &&
+                    r.Status != ReservationStatus.Fulfilled && r.ReservationStatus != ReservationStatus.Fulfilled)
+                .ToListAsync();
 
-            if (reservation == null)
+            if (reservations.Count == 0)
             {
                 // Payment processing can still move an order to Settled even when
                 // the order has no reservation row (for example, a repaired legacy
@@ -502,7 +508,11 @@ namespace LechonSystem.Api.Services
                 return false;
             }
 
-            reservation.ReservationStatus = ReservationStatus.Committed;
+            foreach (var reservation in reservations)
+            {
+                reservation.Status = ReservationStatus.Committed;
+                reservation.ReservationStatus = ReservationStatus.Committed;
+            }
 
             var order = await _context.Orders.FindAsync(orderId);
             if (order == null) return false;
@@ -610,7 +620,7 @@ namespace LechonSystem.Api.Services
             return true;
         }
 
-        public async Task<List<OrderDirectoryDto>> GetOrderDirectoryAsync(string? searchTerm, string? filterTab, DateTime? date = null)
+        public async Task<List<OrderDirectoryDto>> GetOrderDirectoryAsync(string? searchTerm, string? filterTab, DateTime? date = null, DateOnly? createdDate = null)
         {
             var query = _context.Orders.AsNoTracking().AsQueryable();
 
@@ -626,8 +636,16 @@ namespace LechonSystem.Api.Services
             }
 
             var tab = (filterTab ?? "upcoming").Trim().ToLowerInvariant();
+            var byCreation = tab is "created-date" or "createdtoday";
             switch (tab)
             {
+                case "created-date":
+                case "createdtoday":
+                    var startUtc = PhilippineTime.DayStartUtc(createdDate ?? DateOnly.FromDateTime(PhilippineTime.Today));
+                    var endUtc = startUtc.AddDays(1);
+                    query = query.Where(o => !o.IsCancelled && o.CreatedAt >= startUtc && o.CreatedAt < endUtc)
+                        .OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id);
+                    break;
                 case "drafts":
                     query = query.Where(o => !o.IsCancelled && o.IsDraft);
                     query = query.OrderByDescending(o => o.UpdatedAt ?? o.CreatedAt);
@@ -680,7 +698,7 @@ namespace LechonSystem.Api.Services
                     break;
             }
 
-            if (date.HasValue)
+            if (!byCreation && date.HasValue)
             {
                 var targetDate = date.Value.Date;
                 var nextDate = targetDate.AddDays(1);
@@ -735,6 +753,7 @@ namespace LechonSystem.Api.Services
                     IsCancelled = o.IsCancelled,
                     CancellationReason = o.CancellationReason,
                     CreatedBy = o.CreatedBy,
+                    CreatedAt = DateTime.SpecifyKind(o.CreatedAt, DateTimeKind.Utc),
                     AssistedByAdmin = o.AssistedByAdmin,
                     UpdatedAt = o.UpdatedAt,
                     HasRecentEdits = o.UpdatedAt.HasValue && o.UpdatedAt.Value >= recentCutoff,
@@ -916,8 +935,29 @@ namespace LechonSystem.Api.Services
             var requestedCategories = await _context.ItemCategories
                 .Where(category => requestedCategoryIds.Contains(category.Id))
                 .ToDictionaryAsync(category => category.Id);
-            var isNonLechonOrder = request.Items.Any() && request.Items.All(item =>
-                requestedCategories.TryGetValue(item.ItemCategoryId, out var category) && category.MinimumWeightKg <= 0);
+            var existingItems = order.OrderItems.ToDictionary(item => item.Id);
+            var submittedIds = new HashSet<int>();
+            foreach (var item in request.Items)
+            {
+                var existing = existingItems.GetValueOrDefault(item.Id);
+                if (item.Id != 0 && (existing is null || !submittedIds.Add(item.Id)))
+                    throw new ArgumentException("An edited item must belong to this order and appear only once.");
+                if (item.Quantity <= 0 || !requestedCategories.TryGetValue(item.ItemCategoryId, out var booked) ||
+                    (!booked.IsActive && (existing?.ItemCategoryId != booked.Id || item.Quantity > existing.Quantity)))
+                    throw new ArgumentException("Choose a valid catalog item and quantity before saving.");
+                if (item.FulfilledItemCategoryId is int fulfilledId && fulfilledId != booked.Id &&
+                    (!requestedCategories.TryGetValue(fulfilledId, out var fulfilled) ||
+                     fulfilled.MinimumWeightKg <= 0 || booked.MinimumWeightKg <= 0 ||
+                     (!fulfilled.IsActive && existing?.FulfilledItemCategoryId != fulfilledId)))
+                    throw new ArgumentException("Choose a valid freezer stock substitution before saving.");
+            }
+            var requiresRoastItemReview = RequiresRoastItemReview(order);
+            var hasRoastItems = request.Items.Any(item => requestedCategories[item.ItemCategoryId].MinimumWeightKg > 0);
+            var isNonLechonOrder = request.Items.Count != 0 && !hasRoastItems;
+            if ((hasRoastItems && request.IsNonLechonOnly == true) ||
+                (!hasRoastItems && request.IsNonLechonOnly == false && !requestedDraft) ||
+                (!hasRoastItems && request.IsNonLechonOnly != true && requiresRoastItemReview))
+                throw new ArgumentException("Select a valid Whole / Belly Lechon item or explicitly switch to Non-Lechon / Extras Only.");
             var wasNonLechonOrder = order.OrderItems.Count > 0 &&
                 order.OrderItems.All(item => item.ItemCategory?.MinimumWeightKg <= 0);
             var timingUnchanged = !isFinalizing &&
@@ -1033,7 +1073,7 @@ namespace LechonSystem.Api.Services
                     item.ItemCategoryId, item.Quantity, item.FulfilledItemCategoryId, item.Id)).ToList();
                 var capacity = await _kitchenCapacity.EvaluateAsync(effectiveTargetDeliveryTime.Value, effectiveRiderDepartureTime,
                     request.Fulfillment, branch, batchCode, bookingItems, order.Id);
-                var sameBatch = string.Equals(order.KitchenBatchCode, capacity.BatchCode, StringComparison.OrdinalIgnoreCase) ||
+                var sameBatch = capacity.IsPeakWaveMode || string.Equals(order.KitchenBatchCode, capacity.BatchCode, StringComparison.OrdinalIgnoreCase) ||
                     (order.KitchenBatchCode is null && string.IsNullOrWhiteSpace(batchCode));
                 var previousRoasts = order.OrderItems
                     .Where(item => (item.FulfilledItemCategory ?? item.ItemCategory)?.MinimumWeightKg > 0)
@@ -1049,12 +1089,12 @@ namespace LechonSystem.Api.Services
 
                 order.KitchenBranch = capacity.BranchCode;
                 order.KitchenBatchCode = capacity.IncomingPits > 0 ? capacity.BatchCode : null;
-                if (!capacity.RequiresOwnerOverride)
+                if (!capacity.RequiresOwnerOverride && !(capacity.IsPeakWaveMode && unchangedReservation))
                 {
                     order.CapacityOverrideApproved = false;
                     order.CapacityOverrideReason = null;
                 }
-                else if (explicitlyApproved)
+                else if (capacity.RequiresOwnerOverride && explicitlyApproved)
                 {
                     order.CapacityOverrideApproved = true;
                     order.CapacityOverrideReason = NormalizeCapacityReason(request.CapacityOverrideReason);
@@ -1192,12 +1232,29 @@ namespace LechonSystem.Api.Services
             var effectiveGrandTotal = fulfillmentChanged && request.Fulfillment == FulfillmentType.Pickup && request.DeliveryFee > 0m
                 ? Math.Max(0m, request.GrandTotal - request.DeliveryFee)
                 : request.GrandTotal;
+            var effectivePrice = request.Price;
+            if (request.IsNonLechonOnly.HasValue && (wasNonLechonOrder != isNonLechonOrder || requiresRoastItemReview))
+            {
+                decimal roastSubtotal = 0, extrasSubtotal = 0;
+                foreach (var item in request.Items)
+                {
+                    var category = requestedCategories[item.ItemCategoryId];
+                    var existing = existingItems.GetValueOrDefault(item.Id);
+                    var unitPrice = existing?.ItemCategoryId == category.Id ? existing.Price : category.BasePrice;
+                    if (category.MinimumWeightKg > 0)
+                        roastSubtotal += item.Quantity * unitPrice;
+                    else
+                        extrasSubtotal += item.Quantity * unitPrice;
+                }
+                effectivePrice = isNonLechonOrder ? extrasSubtotal : roastSubtotal;
+                effectiveGrandTotal = Math.Max(0m, roastSubtotal + extrasSubtotal + effectiveDeliveryFee - request.Discount);
+            }
 
             if (order.DeliveryFee != effectiveDeliveryFee)
                 auditChanges.Add($"Delivery Fee changed from ₱{order.DeliveryFee} to ₱{effectiveDeliveryFee}");
 
-            if (order.Price != request.Price)
-                auditChanges.Add($"Lechon Subtotal changed from ₱{order.Price} to ₱{request.Price}");
+            if (order.Price != effectivePrice)
+                auditChanges.Add($"Lechon Subtotal changed from ₱{order.Price} to ₱{effectivePrice}");
 
             if (order.SupportRiderName is not null)
             {
@@ -1257,7 +1314,7 @@ namespace LechonSystem.Api.Services
             order.RiderDepartureTime = effectiveRiderDepartureTime;
             order.IsTimeTbd = request.IsTimeTbd;
             order.Fulfillment = request.Fulfillment;
-            order.Price = request.Price;
+            order.Price = effectivePrice;
             order.AddOns = newAddOns;
             order.DeliveryFee = effectiveDeliveryFee;
             order.Downpayment = request.Downpayment;
@@ -1292,11 +1349,10 @@ namespace LechonSystem.Api.Services
             order.UpdatedAt = DateTime.UtcNow;
 
             // --- Highly Detailed Item Tracking ---
-            var incomingItemIds = request.Items.Select(i => i.Id).ToList();
 
             foreach (var requestedItem in request.Items)
             {
-                var existingItem = order.OrderItems.FirstOrDefault(i => i.Id == requestedItem.Id);
+                var existingItem = requestedItem.Id == 0 ? null : existingItems[requestedItem.Id];
 
                 if (existingItem != null)
                 {
@@ -1324,10 +1380,10 @@ namespace LechonSystem.Api.Services
                     {
                         if (!order.IsDraft) requiresRescheduling = true;
 
-                        var newCat = await _context.ItemCategories.FindAsync(requestedItem.ItemCategoryId);
+                        var newCat = requestedCategories[requestedItem.ItemCategoryId];
                         requestedCategories.TryGetValue(newEffectiveCategoryId, out var fulfilledCat);
                         string oldName = existingItem.ItemCategory?.Name ?? "Unknown Size";
-                        string newName = newCat?.Name ?? "Unknown Size";
+                        string newName = newCat.Name;
 
                         if (existingItem.ItemCategoryId != requestedItem.ItemCategoryId)
                             auditChanges.Add($"Item changed from {oldName} to {newName}");
@@ -1344,7 +1400,7 @@ namespace LechonSystem.Api.Services
 
                         if (bookedCategoryChanged)
                         {
-                            existingItem.Price = newCat?.BasePrice ?? 0;
+                            existingItem.Price = newCat.BasePrice;
                         }
                         existingItem.TotalPrice = existingItem.Price * requestedItem.Quantity;
 
@@ -1357,7 +1413,7 @@ namespace LechonSystem.Api.Services
                                     !reservation.IsCancelled &&
                                     reservation.Status != ReservationStatus.Cancelled &&
                                     reservation.ReservationStatus != ReservationStatus.Cancelled);
-                            if (activeReservation != null)
+                            if (activeReservation != null && substitutionChanged && fulfilledCat?.MinimumWeightKg > 0)
                             {
                                 var isStockCommitted =
                                     activeReservation.Status == ReservationStatus.Committed ||
@@ -1397,7 +1453,7 @@ namespace LechonSystem.Api.Services
                 }
                 else if (requestedItem.Id == 0)
                 {
-                    if (!order.IsDraft) requiresRescheduling = true;
+                    requiresRescheduling = true;
 
                     var requestedFulfilledCategoryId = requestedItem.FulfilledItemCategoryId == requestedItem.ItemCategoryId
                         ? null
@@ -1407,8 +1463,8 @@ namespace LechonSystem.Api.Services
                         throw new UnauthorizedAccessException("Only an Owner can substitute freezer stock for an order item.");
                     }
 
-                    var newCat = await _context.ItemCategories.FindAsync(requestedItem.ItemCategoryId);
-                    string newName = newCat?.Name ?? "Item";
+                    var newCat = requestedCategories[requestedItem.ItemCategoryId];
+                    string newName = newCat.Name;
 
                     auditChanges.Add($"Added {requestedItem.Quantity}x {newName} to the order");
 
@@ -1417,8 +1473,8 @@ namespace LechonSystem.Api.Services
                         ItemCategoryId = requestedItem.ItemCategoryId,
                         FulfilledItemCategoryId = requestedFulfilledCategoryId,
                         Quantity = requestedItem.Quantity,
-                        Price = newCat?.BasePrice ?? 0,
-                        TotalPrice = (newCat?.BasePrice ?? 0) * requestedItem.Quantity
+                        Price = newCat.BasePrice,
+                        TotalPrice = newCat.BasePrice * requestedItem.Quantity
                     };
                     order.OrderItems.Add(newItem);
                 }
@@ -1426,7 +1482,7 @@ namespace LechonSystem.Api.Services
 
             // SCENARIO C: Handle Deletions with Detail
             var itemsToRemove = order.OrderItems
-                .Where(i => !incomingItemIds.Contains(i.Id) && i.Id != 0)
+                .Where(i => i.Id != 0 && !submittedIds.Contains(i.Id))
                 .ToList();
 
             if (itemsToRemove.Any())
@@ -1448,18 +1504,13 @@ namespace LechonSystem.Api.Services
 
             await _context.SaveChangesAsync();
 
-            if (order.IsDraft || isNonLechonOrder)
+            if (order.IsDraft || order.IsTimeTbd || isNonLechonOrder)
             {
                 var orderItemIds = order.OrderItems.Select(item => item.Id).ToList();
                 var obsoleteSchedules = await _context.OrderItemSchedules
                     .Where(schedule => orderItemIds.Contains(schedule.OrderItemId))
                     .ToListAsync();
                 _context.OrderItemSchedules.RemoveRange(obsoleteSchedules);
-
-                var obsoleteReservations = await _context.InventoryReservations
-                    .Where(reservation => reservation.OrderId == order.Id)
-                    .ToListAsync();
-                _context.InventoryReservations.RemoveRange(obsoleteReservations);
             }
 
             if (request.Downpayment > previousDownpayment)
@@ -1476,37 +1527,25 @@ namespace LechonSystem.Api.Services
                 });
             }
 
-            // Handle finalization or rescheduling
+            var missingSchedules = !order.IsDraft && !isNonLechonOrder && !order.IsTimeTbd &&
+                order.OrderItems.Any(item => requestedCategories.GetValueOrDefault(item.FulfilledItemCategoryId ??
+                    item.ItemCategoryId)?.MinimumWeightKg > 0 && item.OrderItemSchedules.Count != item.Quantity);
             if (!order.IsDraft && !isNonLechonOrder && !order.IsTimeTbd && order.TargetDeliveryTime.HasValue &&
-                (isFinalizing || requiresRescheduling))
+                (isFinalizing || requiresRescheduling || missingSchedules))
             {
                 await _schedulingService.PrepareOrderSchedulesForRescheduleAsync(order);
-                var itemCatIds = order.OrderItems.Select(i => i.FulfilledItemCategoryId ?? i.ItemCategoryId).Distinct().ToList();
-                var itemCategories = await _context.ItemCategories
-                    .Where(c => itemCatIds.Contains(c.Id))
-                    .ToDictionaryAsync(c => c.Id, c => c);
-
                 foreach (var item in order.OrderItems)
                 {
-                    var effectiveCategoryId = item.FulfilledItemCategoryId ?? item.ItemCategoryId;
-                    if (!itemCategories.TryGetValue(effectiveCategoryId, out var cat))
-                    {
-                        continue; // Exclude add-ons
-                    }
-
-                    await _schedulingService.SynchronizeItemSchedulesAsync(item, order, cat);
-                    if (isFinalizing && cat.MinimumWeightKg > 0)
-                    {
-                        await _inventoryService.CreatePendingReservationAsync(
-                            order.Id,
-                            effectiveCategoryId,
-                            order.TargetDeliveryTime.Value,
-                            order.IsTrustedCustomer,
-                            order.Downpayment);
-                    }
+                    var category = requestedCategories[item.FulfilledItemCategoryId ?? item.ItemCategoryId];
+                    await _schedulingService.SynchronizeItemSchedulesAsync(item, order, category);
                 }
                 SplitRiderService.ReconcileHeadAssignments(order, order.DeliveryTrip?.RiderName, fillSupport: true);
             }
+
+            if (!order.IsCancelled && order.RoutingStatus != DeliveryStatus.Delivered &&
+                order.SettlementCustodyStatus != "Settled" &&
+                (requiresRescheduling || isFinalizing || missingSchedules || wasDraft != order.IsDraft || wasNonLechonOrder != isNonLechonOrder))
+                await ReconcileOrderReservationsAsync(order, requestedCategories);
 
             // Save the highly-detailed Black Box record!
             if (auditChanges.Any())
@@ -1531,6 +1570,54 @@ namespace LechonSystem.Api.Services
             await _schedulingService.ReconcileOrderPiggybackLinksAsync(order.Id);
             await transaction.CommitAsync();
         }
+
+        private async Task ReconcileOrderReservationsAsync(Order order, IReadOnlyDictionary<int, ItemCategory> categories)
+        {
+            var active = await _context.InventoryReservations.Where(reservation =>
+                reservation.OrderId == order.Id && !reservation.IsCancelled &&
+                reservation.Status != ReservationStatus.Cancelled &&
+                reservation.ReservationStatus != ReservationStatus.Cancelled &&
+                reservation.Status != ReservationStatus.Fulfilled &&
+                reservation.ReservationStatus != ReservationStatus.Fulfilled)
+                .OrderBy(reservation => reservation.Id).ToListAsync();
+            var remaining = active.ToLookup(reservation => reservation.ItemCategoryId)
+                .ToDictionary(group => group.Key, group => new Queue<InventoryReservation>(group));
+            if (!order.IsDraft && !order.IsTimeTbd && order.TargetDeliveryTime is DateTime date)
+            {
+                foreach (var item in order.OrderItems)
+                {
+                    var categoryId = item.FulfilledItemCategoryId ?? item.ItemCategoryId;
+                    if (!categories.TryGetValue(categoryId, out var category) || category.MinimumWeightKg <= 0)
+                        continue;
+                    var missing = item.Quantity;
+                    if (remaining.TryGetValue(categoryId, out var reservations))
+                    {
+                        while (missing > 0 && reservations.TryDequeue(out var reservation))
+                        {
+                            reservation.ReservationDate = date;
+                            missing--;
+                        }
+                    }
+                    if (missing > 0)
+                        await _inventoryService.CreatePendingReservationAsync(
+                            order.Id, categoryId, date, order.IsTrustedCustomer, order.Downpayment, missing);
+                }
+            }
+
+            foreach (var reservation in remaining.Values.SelectMany(reservations => reservations))
+            {
+                reservation.IsCancelled = true;
+                reservation.Status = ReservationStatus.Cancelled;
+                reservation.ReservationStatus = ReservationStatus.Cancelled;
+            }
+        }
+
+        internal static bool RequiresRoastItemReview(Order order) =>
+            order.OrderItems.Any(item => item.ItemCategory is null) ||
+            (order.Price > 0 && !order.OrderItems.Any(item => item.ItemCategory?.MinimumWeightKg > 0) &&
+             (order.GrandTotal > Math.Max(0m, order.Price + order.DeliveryFee - order.Discount) ||
+              (!order.IsDraft && order.OrderItems.Count == 0) ||
+              (order.PromoPackageCode is not null && order.Price > order.OrderItems.Sum(item => item.TotalPrice))));
 
         public async Task<string?> UpdateAssistedAdminAsync(int id, string? assistedByAdmin)
         {
@@ -1650,6 +1737,7 @@ namespace LechonSystem.Api.Services
                 FreebiesConfigJson = detailConfigJson ?? order.FreebiesConfigJson,
                 PromoPackageCode = order.PromoPackageCode,
                 PromoPackageLabel = order.PromoPackageLabel ?? detailPromoPackage?.Name,
+                RequiresRoastItemReview = RequiresRoastItemReview(order),
                 EditSnapshot = new OrderEditSnapshotDto(
                     order.IsDraft, order.FreebiesSummary, order.FreebiesConfigJson, order.PromoPackageLabel),
                 Discount = order.Discount,

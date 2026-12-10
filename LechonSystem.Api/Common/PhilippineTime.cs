@@ -11,6 +11,9 @@ namespace LechonSystem.Api.Common
         public static DateTime Today => Now.Date;
         public static DateTime Tomorrow => Today.AddDays(1);
 
+        public static DateTime DayStartUtc(DateOnly date) =>
+            TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(TimeOnly.MinValue), PhtZone);
+
         public static DateTime NormalizeYear(DateTime dt, int targetYear = 0)
         {
             if (dt.Year >= 2025) return dt;

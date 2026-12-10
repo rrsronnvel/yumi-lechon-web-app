@@ -820,7 +820,7 @@ describe("Steel-Pole Belly Piggyback UI", () => {
       expect(container.textContent).toContain("↳ POLE B");
       expect(container.textContent).toContain("SAME POLE");
       expect(container.textContent).not.toContain("PULL ");
-      expect(container.querySelectorAll('[data-export-group-key="belly-pole-auto-1-20261224-1"]')).toHaveLength(3);
+      expect(container.querySelectorAll('[data-export-group-key*=":auto-1-20261224-1:"]')).toHaveLength(3);
       expect(container.querySelector('[data-pole-connector="host"]')).not.toBeNull();
       expect(container.querySelector('[data-pole-connector="middle"]')).not.toBeNull();
       expect(container.querySelector('[data-pole-connector="belly"]')).not.toBeNull();

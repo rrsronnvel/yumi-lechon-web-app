@@ -9,7 +9,7 @@ namespace LechonSystem.Api.Services;
 public interface IInventoryService
 {
     Task ReleaseReservationAsync(int orderId);
-    Task CreatePendingReservationAsync(int orderId, int itemCategoryId, DateTime reservationDate, bool isTrustedCustomer, decimal downpayment);
+    Task CreatePendingReservationAsync(int orderId, int itemCategoryId, DateTime reservationDate, bool isTrustedCustomer, decimal downpayment, int quantity = 1);
 
     // ADDED: reason parameter
     Task LogTransactionAsync(int itemCategoryId, int quantity, TransactionType type, int? referenceId = null, string? reason = null);

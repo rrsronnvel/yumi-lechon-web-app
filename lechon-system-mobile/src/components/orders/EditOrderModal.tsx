@@ -44,6 +44,7 @@ import {
 import { evaluateDuplicateOrders, formatCalendarDateLabel } from '../../utils/similarityHelper';
 import { normalizeDateInput } from '../../utils/dateNormalizer';
 import { updateEditOrderDiscount } from '../../utils/editOrderDiscount';
+import { getEditOrderItems, type EditableCartItem } from '../../utils/editOrderItems';
 import {
   fixDeliveryDateYear,
   getCurrentPhilippineYear,
@@ -66,18 +67,6 @@ import {
   parseFreebiesConfig,
   updatePigsWithFreebies,
 } from '../../utils/freebiesHelper';
-
-interface EditableCartItem {
-  id: number; // Existing OrderItem.id or 0 for newly added
-  itemCategoryId: number;
-  fulfilledItemCategoryId?: number | null;
-  name: string;
-  unitPrice: number;
-  quantity: number;
-  weightRange?: string;
-  isRoast: boolean;
-  minimumWeightKg: number;
-}
 
 const getBellyItems = (items: EditableCartItem[]) => {
   const grouped = new Map<number, number>();
@@ -443,10 +432,21 @@ export default function EditOrderModal({
       );
     }
     setFreebiesConfig(mappedFreebiesConfig);
-    setCartItems(mappedItems);
-    setIsNonLechonMode(
-      mappedItems.length > 0 && mappedItems.every((item) => item.minimumWeightKg === 0)
-    );
+    const savedAddOns = (order.addOns ?? '').split(',').flatMap((line) => {
+      const match = /^(\d+)\s*x\s*(.+)$/i.exec(line.trim());
+      if (!match) return [];
+      const name = match[2].trim().toLowerCase();
+      const category = categories.find((candidate) => candidate.minimumWeightKg <= 0 &&
+        candidate.name.trim().toLowerCase() === name);
+      if (!category || mappedItems.some((item) => item.itemCategoryId === category.id)) return [];
+      return [{ id: 0, itemCategoryId: category.id, name: category.name, unitPrice: category.basePrice,
+        quantity: Number(match[1]), isRoast: false, minimumWeightKg: 0 }];
+    });
+    const hydratedItems = [...mappedItems, ...savedAddOns];
+    setCartItems(hydratedItems);
+    setIsNonLechonMode(!order.requiresRoastItemReview &&
+      hydratedItems.length > 0 && hydratedItems.every((item) => !item.isRoast));
+
   }, [visible, order, categories, isCatalogLoading, resetCapacitySelection]);
 
   const handleApplyNudgeOffset = (offsetMinutes: number) => {
@@ -672,9 +672,12 @@ export default function EditOrderModal({
   const handleOrderTypeChange = (nonLechon: boolean) => {
     if (isNonLechonMode === nonLechon) return;
     setIsNonLechonMode(nonLechon);
-    if (!nonLechon) return;
-    markCartEdited();
     departureEdited.current = true;
+    if (!nonLechon) {
+      setActiveCategoryFilter('whole');
+      return;
+    }
+    markCartEdited();
     setCartItems((items) => items.filter((item) => item.minimumWeightKg === 0));
     setEventType('');
     setActiveCategoryFilter('addon');
@@ -905,7 +908,8 @@ export default function EditOrderModal({
   const lockedDownpayment = Number(order?.downpayment || 0);
   const effectiveDeliveryFee = Math.max(0, parseFloat(deliveryFee) || 0);
   const effectiveDiscount = Math.max(0, parseFloat(discount) || 0);
-  const grandTotal = Math.max(
+  const needsRoastSelection = Boolean(order?.requiresRoastItemReview && !isNonLechonMode && !cartItems.some(item => item.isRoast));
+  const grandTotal = needsRoastSelection ? order!.grandTotal : Math.max(
     0,
     cartSubtotal + effectiveDeliveryFee - effectiveDiscount
   );
@@ -918,13 +922,12 @@ export default function EditOrderModal({
     if (!order || capacity.isBlocked || capacity.isChecking) return;
     setValidationError(null);
 
-    const validCartItems = cartItems.filter(
-      (item) =>
-        Number.isInteger(item.itemCategoryId) &&
-        item.itemCategoryId > 0 &&
-        Number.isFinite(item.quantity) &&
-        item.quantity > 0
-    );
+    const orderItems = getEditOrderItems(cartItems, isNonLechonMode,
+      !isEffectiveDraft || Boolean(order.requiresRoastItemReview));
+    if (!orderItems) {
+      setValidationError('Select a Whole / Belly Lechon item before saving.');
+      return;
+    }
 
     const trimmedName = customerName.trim();
     const trimmedFbName = facebookName.trim();
@@ -964,7 +967,7 @@ export default function EditOrderModal({
         setValidationError('Delivery / drop-off address is required.');
         return;
       }
-      if (validCartItems.length === 0) {
+      if (orderItems.items.length === 0) {
         setValidationError('Order must contain at least one item.');
         return;
       }
@@ -1070,7 +1073,7 @@ export default function EditOrderModal({
         targetDeliveryTime: targetEdited.current ? isoTargetTime : order.targetDeliveryTime ?? null,
         riderDepartureTime: departureEdited.current ? isoDepartureTime : order.riderDepartureTime ?? null,
         fulfillment,
-        price: isNonLechonMode ? cartSubtotal : roastSubtotal > 0 ? roastSubtotal : cartSubtotal,
+        price: isNonLechonMode ? cartSubtotal : roastSubtotal,
         addOns: addOnsSummaryText || undefined,
         deliveryFee: effectiveDeliveryFee,
         downpayment: lockedDownpayment,
@@ -1098,12 +1101,7 @@ export default function EditOrderModal({
         discount: effectiveDiscount,
         grandTotal,
         assignedRiderName: assignedRiderName.trim(),
-        items: validCartItems.map((i) => ({
-          id: i.id,
-          itemCategoryId: i.itemCategoryId,
-          fulfilledItemCategoryId: i.fulfilledItemCategoryId ?? null,
-          quantity: i.quantity,
-        })),
+        ...orderItems,
       });
 
       const nextRiderName = assignedRiderName.trim();
@@ -1289,6 +1287,10 @@ export default function EditOrderModal({
               </Pressable>
             </View>
           </View>
+
+          {needsRoastSelection && <Text accessibilityRole="alert" style={styles.fieldLabel}>
+            The saved lechon subtotal is ₱{order?.price.toLocaleString()}. Select the booked size to restore the roast line.
+          </Text>}
 
           {/* Customer & Routing Section */}
           <View style={styles.card}>

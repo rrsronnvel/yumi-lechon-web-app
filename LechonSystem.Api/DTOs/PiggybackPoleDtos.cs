@@ -48,7 +48,8 @@ public sealed record PiggybackPoleLinkDto(
     DateTime? OriginalBellyTahiTime,
     DateTime? OriginalBellySalangTime,
     bool OriginalHostIsManualOverride = false,
-    bool OriginalBellyIsManualOverride = false);
+    bool OriginalBellyIsManualOverride = false,
+    string? GroupKey = null);
 
 public sealed record PiggybackCandidateDto(
     int HostOrderId,

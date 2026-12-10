@@ -328,3 +328,27 @@ test("sortAndNumberKitchenRoster keeps 3-belly and 4-belly Belly-Only Poles cont
     [1, 2, 3, 4],
   );
 });
+
+test("legacy peak waves with a repeated pole key stay separate and follow their synced clocks", () => {
+  const pole = (salang: string) => ({
+    groupKey: "auto-1-20261231-1", groupId: null, scheduleDate: "2026-12-31", branchId: 1,
+    poleLabel: "POLE A", isLocked: false, isSqueeze: false, memberCount: 2,
+    safeCapacity: 3, maxSqueezeCapacity: 4,
+    syncedTahiTime: `2026-12-31T${salang}:00`, syncedSalangTime: `2026-12-31T${salang}:00`,
+    members: [],
+  });
+  const morning = pole("02:30");
+  const afternoon = pole("16:30");
+  const belly = (id: number, group: ReturnType<typeof pole>) => makeSchedule({
+    id, orderId: id, orderItemId: id, size: "Belly 3kg", isBelly: true, bellyPoleGroup: group,
+    tahiStartTime: "2026-12-31T02:00:00", salangStartTime: "2026-12-31T02:30:00",
+  });
+  const whole = makeSchedule({
+    id: 3, orderId: 3, orderItemId: 3, size: "XXL", isBelly: false,
+    tahiStartTime: "2026-12-31T04:45:00", salangStartTime: "2026-12-31T05:45:00",
+  });
+  const rendered = sortAndNumberKitchenRoster([belly(5, afternoon), belly(2, morning), whole,
+    belly(4, afternoon), belly(1, morning)]);
+  assert.deepEqual(rendered.map(row => row.item.id), [1, 2, 3, 4, 5]);
+  assert.deepEqual(rendered.map(row => row.bellyPolePosition), ["first", "last", null, "first", "last"]);
+});

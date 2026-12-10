@@ -32,7 +32,7 @@ public sealed record KitchenCapacityLoad(
     IReadOnlyList<KitchenCapacityBreakdownItem>? LockedPoleItems = null,
     IReadOnlyList<KitchenCapacityBreakdownItem>? StandaloneBellies = null,
     IReadOnlyList<KitchenCapacityBreakdownItem>? BellyPoleItems = null,
-    KitchenNextOpenWave? NextOpenWave = null);
+    KitchenNextOpenWave? NextOpenWave = null, int ZeroPitBellySlots = 0, string? DepartureRangeLabel = null);
 
 public sealed record KitchenCapacityBreakdownItem(
     int OrderId, string OrderReference, string CustomerName, string Size, long Quantity,
@@ -42,7 +42,7 @@ public sealed record KitchenCapacityBreakdownItem(
     string? MatchType = null, int? HostShiftMinutes = null, int? BellyShiftMinutes = null,
     string? BellyPriorityLabel = null, bool IsExplicitStandalone = false,
     bool IsAutoGrouped = false, bool IsSqueeze = false, int? MemberCount = null,
-    int? SafeCapacity = null, string? GroupSummary = null, DateTime? CookFinishTime = null);
+    int? SafeCapacity = null, string? GroupSummary = null, DateTime? CookFinishTime = null, string? GroupKey = null);
 
 public sealed record SuggestedPiggybackHost(
     string PriorityLabel, string HostSize, DateTime HostSalangTime, string HostOrderReference, string HostCustomerName,
@@ -54,7 +54,7 @@ public sealed record KitchenCapacityDay(
     IReadOnlyList<KitchenCapacityLoad> TimeBlocks, long PeakConcurrentPits, long JumboCount, long SuperJumboCount,
     IReadOnlyList<KitchenHourlyLoad> HourlyLoads, IReadOnlyList<KitchenHalfHourLoad> HalfHourLoads,
     IReadOnlyList<ZeroPitBellyOpening>? ZeroPitBellyOpenings = null,
-    int TotalZeroPitBellySlots = 0);
+    int TotalZeroPitBellySlots = 0, bool IsPeakWaveMode = false);
 
 public sealed record ZeroPitBellyOpening(
     string SourceType,
@@ -77,7 +77,7 @@ public sealed record ZeroPitBellyOpening(
     IReadOnlyList<int> OverlappingHours,
     int? Priority = null,
     IReadOnlyList<int>? MemberPriorities = null,
-    bool IsLockedPole = false);
+    bool IsLockedPole = false, string? WaveBatchCode = null, string? GroupKey = null, bool Supports2To4Kg = true);
 
 public sealed record ZeroPitBellySuggestion(
     string SourceType,
@@ -109,7 +109,7 @@ public sealed record KitchenHalfHourLoad(DateTime StartTime, long ActivePits, lo
 public sealed record KitchenHourlyRoast(string OrderReference, string CustomerName, string Size, long Quantity,
     DateTime SalangTime, DateTime CookFinishTime, DateTime DepartureTime,
     bool IsBellyPoleGroup = false, string? PoleLabel = null, bool IsLockedPole = false,
-    bool IsSqueeze = false, string? MemberSummary = null);
+    bool IsSqueeze = false, string? MemberSummary = null, string? GroupKey = null);
 
 public sealed record KitchenPitClearing(DateTime CookFinishTime, long PitsCleared, IReadOnlyList<KitchenHourlyRoast> Orders);
 
@@ -136,10 +136,14 @@ public sealed record KitchenCapacityEvaluation(
     string? ZeroPitFitSourceLabel = null,
     DateTime? ZeroPitFitSalangTime = null,
     DateTime? ZeroPitFitDepartureWindowStart = null,
-    DateTime? ZeroPitFitDepartureWindowEnd = null);
+    DateTime? ZeroPitFitDepartureWindowEnd = null,
+    bool IsPeakWaveMode = false, bool SizeCapBlocked = false, string? MaxAllowedPeakSize = null,
+    IReadOnlyList<string>? BlockedHeavyweightSizes = null, string? PeakWaveLabel = null,
+    string? DepartureRangeLabel = null);
 
 public sealed record KitchenSlotRecommendation(string SlotCode, string Label, DateTime DepartureTime,
-    DateTime SuggestedDeliveryTime, string Status, long ProjectedPeakPits, int MaxPits, string Reason);
+    DateTime SuggestedDeliveryTime, string Status, long ProjectedPeakPits, int MaxPits, string Reason,
+    string? DepartureRangeLabel = null);
 
 public sealed record KitchenConflictFreeDeparture(DateTime DepartureTime, DateTime SuggestedDeliveryTime,
     DateTime SalangTime, long ProjectedPeakPits, int MaxPits, string Note);

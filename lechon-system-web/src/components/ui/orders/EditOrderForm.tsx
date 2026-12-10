@@ -135,21 +135,28 @@ export default function EditOrderForm({
     },
   });
 
+  const bookedItems = order?.orderItems;
+  const editCategories = useMemo(() => {
+    const byId = new Map(categories.map(category => [category.id, category]));
+    for (const item of bookedItems ?? []) {
+      for (const category of [item.itemCategory, item.fulfilledItemCategory]) {
+        if (category && !byId.has(category.id)) byId.set(category.id, category);
+      }
+    }
+    return [...byId.values()];
+  }, [categories, bookedItems]);
+
   // 2. Filter the live data dynamically & safely MEMORIZE them!
   const lechonOptions = useMemo(
     () =>
-      categories.filter(
-        (cat: any) => cat.maximumWeightKg > 0 || cat.minimumWeightKg > 0,
-      ),
-    [categories],
+      editCategories.filter((cat) => cat.minimumWeightKg > 0),
+    [editCategories],
   );
 
   const liveAddOns = useMemo(
     () =>
-      categories.filter(
-        (cat: any) => !cat.maximumWeightKg && !cat.minimumWeightKg,
-      ),
-    [categories],
+      editCategories.filter((cat) => cat.minimumWeightKg <= 0),
+    [editCategories],
   );
 
   const form = useForm<{
@@ -308,7 +315,6 @@ export default function EditOrderForm({
       const mappedOrderItems = normalizedOrderItems
         .filter(
           (item: any) =>
-            Number(item.category.maximumWeightKg) > 0 ||
             Number(item.category.minimumWeightKg) > 0,
         )
         .map(({ id, itemCategoryId, fulfilledItemCategoryId, quantity }: any) => ({
@@ -321,8 +327,7 @@ export default function EditOrderForm({
       const persistedAddOns: AddOnItem[] = normalizedOrderItems
         .filter(
           (item: any) =>
-            !Number(item.category.maximumWeightKg) &&
-            !Number(item.category.minimumWeightKg),
+            Number(item.category.minimumWeightKg) <= 0,
         )
         .map((item: any) => ({
           id: item.id,
@@ -396,7 +401,7 @@ export default function EditOrderForm({
         .map((phone: string) => phone.trim())
         .filter(Boolean);
       setShowSecondaryPhone(hydratedPhones.length > 1);
-      setIsNonLechonMode(mappedOrderItems.length === 0 && hydratedAddOns.length > 0);
+      setIsNonLechonMode(!order.requiresRoastItemReview && mappedOrderItems.length === 0 && hydratedAddOns.length > 0);
 
       form.reset({
         id: order.id,
@@ -658,14 +663,14 @@ export default function EditOrderForm({
   const lechonSubtotal = useMemo(() => {
     if (!watchedItems || watchedItems.length === 0) return 0;
     return watchedItems.reduce((acc: number, item: any) => {
-      const cat = categories.find(
-        (c: any) => c.id === Number(item?.itemCategoryId),
-      );
-      const unitPrice = cat?.basePrice ?? cat?.price ?? 0;
+      const cat = lechonOptions.find((c) => c.id === Number(item?.itemCategoryId));
+      const saved = bookedItems?.find((line: { id: number; itemCategoryId: number }) =>
+        line.id === Number(item.id) && line.itemCategoryId === cat?.id);
+      const unitPrice = saved?.price ?? cat?.basePrice ?? cat?.price ?? 0;
       const qty = Number(item?.quantity) || 0;
       return acc + unitPrice * qty;
     }, 0);
-  }, [watchedItems, categories]);
+  }, [watchedItems, lechonOptions, bookedItems]);
 
   // 🚀 REACTIVE ADD-ONS SUBTOTAL: Pulls live pricing directly from CMS and updates on any selection or quantity edit
   const totalAddOnCost = useMemo(() => {
@@ -814,7 +819,8 @@ export default function EditOrderForm({
   const activeDiscount = Number(discount) || 0;
   const downpaymentReceived = Number(downpayment) || 0;
 
-  const dynamicGrandTotal = Math.max(
+  const needsRoastSelection = Boolean(order?.requiresRoastItemReview && !isNonLechonMode && capacityItems.length === 0);
+  const dynamicGrandTotal = needsRoastSelection ? order.grandTotal : Math.max(
     0,
     lechonSubtotal + addOnsTotal + activeDeliveryFee - activeDiscount,
   );
@@ -826,7 +832,7 @@ export default function EditOrderForm({
     const promoEdited = form.getFieldState("promoPackageCode").isDirty ||
       form.getFieldState("promoPackageLabel").isDirty;
     const targetEdited = form.getFieldState("targetDeliveryTime").isDirty;
-    const departureEdited = targetEdited || form.getFieldState("riderDepartureTime").isDirty ||
+    const departureEdited = isNonLechonMode || order.requiresRoastItemReview || targetEdited || form.getFieldState("riderDepartureTime").isDirty ||
       form.getFieldState("fulfillment").isDirty || form.getFieldState("isTimeTbd").isDirty;
     const normalizedTargetDeliveryTime = data.targetDeliveryTime
       ? normalizeLocalDateTimeInput(data.targetDeliveryTime)
@@ -901,7 +907,11 @@ export default function EditOrderForm({
         ];
       },
     );
-    const validOrderItems = [...validLechonItems, ...validAddOnItems];
+    const validOrderItems = [...(isNonLechonMode ? [] : validLechonItems), ...validAddOnItems];
+    if (!isNonLechonMode && validLechonItems.length === 0 && (!isDraft || order.requiresRoastItemReview)) {
+      toast.error("Select a Whole / Belly Lechon item before saving.");
+      return;
+    }
 
     if (data.isTimeTbd && !data.targetDeliveryTime?.trim()) {
       toast.error("Event date required", {
@@ -1018,6 +1028,7 @@ export default function EditOrderForm({
       landmark: data.landmark?.trim() || null,
       targetDeliveryTime: targetEdited ? data.targetDeliveryTime || null : order.targetDeliveryTime ?? null,
       riderDepartureTime: effectiveRiderDeparture,
+      isNonLechonOnly: isNonLechonMode,
       price: isNonLechonMode ? addOnsTotal : lechonSubtotal,
       fulfillment: fulfillmentNum,
       deliveryAddress:
@@ -1199,6 +1210,10 @@ export default function EditOrderForm({
               🍲 Non-Lechon / Extras Only
             </button>
           </div>
+
+          {needsRoastSelection && <p role="alert" className="rounded-md bg-amber-50 p-2 text-xs text-amber-950">
+            The saved lechon subtotal is ₱{Number(order.price).toLocaleString()}. Select the booked size to restore the roast line.
+          </p>}
 
           {/* Customer & Delivery Section */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1685,7 +1700,7 @@ export default function EditOrderForm({
                   markCartEdited();
                   appendItem({
                     id: 0,
-                    itemCategoryId: lechonOptions[0]?.id || 1,
+                    itemCategoryId: categories.find(category => category.minimumWeightKg > 0 && category.isActive !== false)?.id || 0,
                     fulfilledItemCategoryId: null,
                     quantity: 1,
                   });
@@ -1762,7 +1777,7 @@ export default function EditOrderForm({
                           )}
                           className="w-full h-10 rounded-md border border-stone-300 bg-white px-3 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
                         >
-                          {lechonOptions.map((cat: any) => (
+                          {lechonOptions.filter(cat => cat.id === currentCatId || categories.some(c => c.id === cat.id && c.isActive !== false)).map((cat) => (
                             <option key={cat.id} value={cat.id}>
                               {cat.name} (₱{(cat.basePrice || cat.price || 0).toLocaleString()})
                             </option>
@@ -2061,7 +2076,7 @@ export default function EditOrderForm({
                     Lechon Subtotal
                   </span>
                   <span className="text-base font-bold text-stone-900 mt-1">
-                    ₱{lechonSubtotal.toLocaleString()}
+                    ₱{Number(needsRoastSelection ? order.price : lechonSubtotal).toLocaleString()}
                   </span>
                 </div>
                 <div className="bg-stone-50 border border-stone-200 p-3 rounded-lg text-sm font-mono text-stone-700 flex flex-col justify-between">

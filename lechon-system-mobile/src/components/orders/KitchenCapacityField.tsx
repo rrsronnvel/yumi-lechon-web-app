@@ -69,7 +69,7 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
     return <Pressable
       key={slot.slotCode}
       accessibilityRole="button"
-      accessibilityLabel={`${slot.label}, ${slot.status === 'EarlySalang' ? 'Early Salang' : slot.status}, ${slot.projectedPeakPits} of ${slot.maxPits} pits`}
+      accessibilityLabel={`${slot.label}${slot.departureRangeLabel ? `, ${slot.departureRangeLabel}` : ''}, ${slot.status === 'EarlySalang' ? 'Early Salang' : slot.status}, ${slot.projectedPeakPits} of ${slot.maxPits} pits`}
       accessibilityHint={slot.reason}
       accessibilityState={{ selected }}
       style={[
@@ -81,6 +81,7 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
       onPress={() => onPickSuggestion(getRecommendedCapacitySlot(slot, slot.label, slot.slotCode))}
     >
       <Text style={styles.label}>{slot.label} · {recommendationIcon[slot.status]} {slot.projectedPeakPits}/{slot.maxPits}</Text>
+      {slot.departureRangeLabel && <Text style={styles.chipCaption}>{slot.departureRangeLabel}</Text>}
     </Pressable>;
   };
 
@@ -104,6 +105,12 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
           </View>
         </View>
       )}
+      {projection?.sizeCapBlocked && <Text accessibilityRole="alert" style={styles.warningText}>
+        Peak dates Dec 24, 25 &amp; 31 accept up to XXL only — Owner override required for Jumbo / S. Jumbo.
+      </Text>}
+      {projection?.peakWaveLabel && projection.departureRangeLabel && (
+        <Text style={styles.chipCaption}>Departure / pickup wave · {projection.peakWaveLabel} · {projection.departureRangeLabel}</Text>
+      )}
       {day?.isHalfDayHoliday && <Text style={styles.warningText}>Dec 25 Half-Day Ops (Cooking until 12:00 NN)</Text>}
       {recommendations.length > 0 && (
         <View style={styles.group}>
@@ -125,6 +132,7 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
                 onPress={() => onPickBatch(batch)}
               >
                 <Text style={styles.label}>{day?.mode === 'PeakHoliday' ? formatBatchAnchor(batch.anchorTime) : batch.label}</Text>
+                {batch.departureRangeLabel && <Text style={styles.chipCaption}>{batch.departureRangeLabel}</Text>}
                 <Text style={styles.chipCaption}>{batch.usedPits}/{batch.maxPits} pits{batch.remainingPits ? '' : ' · Full'}</Text>
                 {!!batch.piggybackedBellies && (
                   <Text style={styles.chipCaption}>{batch.piggybackedBellies} {batch.piggybackedBellies === 1 ? 'belly' : 'bellies'} shared w/ ≤M (±30m pole)</Text>
@@ -273,7 +281,7 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
                 <Text style={styles.label}>
                   👑 Owner Override: {projection.canFitWithOwnerSqueeze
                     ? `Allow Squeeze (up to ${day?.branch.maxSqueezeBelliesPerPit ?? 4} Bellies/Pit)`
-                    : 'Force-Book'}
+                    : projection?.sizeCapBlocked ? 'Approve Jumbo / S. Jumbo' : 'Force-Book'}
                 </Text>
               </View>
               <Switch

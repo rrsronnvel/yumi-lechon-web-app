@@ -19,7 +19,7 @@ public class PoleScheduleEditingTests
     private sealed class StubInventoryService : IInventoryService
     {
         public Task ReleaseReservationAsync(int orderId) => Task.CompletedTask;
-        public Task CreatePendingReservationAsync(int orderId, int itemCategoryId, DateTime reservationDate, bool isTrustedCustomer, decimal downpayment) => Task.CompletedTask;
+        public Task CreatePendingReservationAsync(int orderId, int itemCategoryId, DateTime reservationDate, bool isTrustedCustomer, decimal downpayment, int quantity = 1) => Task.CompletedTask;
         public Task LogTransactionAsync(int itemCategoryId, int quantity, TransactionType type, int? referenceId = null, string? reason = null) => Task.CompletedTask;
         public Task<int> GetAvailableStockAsync(int itemCategoryId, DateTime date) => Task.FromResult(10);
         public Task<List<InventoryTransactionDto>> GetTransactionLedgerAsync() => Task.FromResult(new List<InventoryTransactionDto>());

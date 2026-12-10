@@ -8,6 +8,58 @@ import type { OrderDirectoryDto } from "@/hooks/useOrdersDirectory";
 import OrdersPage from "@/pages/OrdersPage";
 import apiClient from "@/services/apiClient";
 import { TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from "@/services/authSession";
+import { getPhilippineDateString } from "@/utils/dateNormalizer";
+
+it("requests the PH created date and shows the booking clock and admin tally for future deliveries", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const originalAdapter = apiClient.defaults.adapter;
+  const directoryRequests = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).replace(/=+$/, "");
+  localStorage.setItem(TOKEN_STORAGE_KEY, `eyJhbGciOiJIUzI1NiJ9.${jwt}.dGVzdA`);
+  localStorage.setItem(USER_STORAGE_KEY, JSON.stringify({ username: "cashier", fullName: "Cashier", role: "Cashier" }));
+  apiClient.defaults.adapter = async config => {
+    const params = config.params;
+    if (config.url === "/orders/directory") directoryRequests(params);
+    const data = params?.filterTab === "created-date" ? [{
+      id: 51, customerName: "Future pickup", orderReference: "booking-51", contactNumber: "09123456789",
+      createdAt: "2026-12-10T06:15:00Z", targetDeliveryTime: "2026-12-31T17:00:00",
+      assistedByAdmin: "Cristel", isDraft: true, fulfillment: 0, grandTotal: 12700, balanceDue: 12700,
+      items: [{ categoryName: "M", quantity: 1, minimumWeightKg: 22, isRoastItem: true },
+        { categoryName: "Belly 3kg", quantity: 2, minimumWeightKg: 3, isRoastItem: true }],
+    }] : [];
+    return { config, data, status: 200, statusText: "OK", headers: {} };
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <AuthProvider><MemoryRouter><OrdersPage /></MemoryRouter></AuthProvider>
+    </QueryClientProvider>));
+    await act(async () => [...container.querySelectorAll<HTMLElement>('[role="tab"]')]
+      .find(tab => tab.textContent?.includes("Created Today"))!.click());
+    await act(async () => vi.waitFor(() => expect(container.textContent).toContain("Booked 2:15 PM PH")));
+    expect(container.textContent).toContain("Future pickup");
+    expect(container.textContent).toContain("Dec 31");
+    expect(container.textContent).toContain("Total 1 · Whole 1 · Bellies 2");
+    expect(container.textContent).toContain("Cristel · 1");
+    expect(directoryRequests).toHaveBeenCalledWith(expect.objectContaining({
+      filterTab: "created-date", createdDate: getPhilippineDateString(), date: undefined,
+    }));
+    await act(async () => [...container.querySelectorAll("button")]
+      .find(button => button.textContent === "Yesterday")!.click());
+    await vi.waitFor(() => expect(directoryRequests).toHaveBeenCalledWith(expect.objectContaining({
+      filterTab: "created-date", createdDate: getPhilippineDateString(new Date(Date.now() - 86_400_000)),
+    })));
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    container.remove();
+    localStorage.clear();
+    apiClient.defaults.adapter = originalAdapter;
+    vi.unstubAllGlobals();
+  }
+});
 
 it("renders orders in batches of 30 and resets pagination when filters change", async () => {
   const originalAdapter = apiClient.defaults.adapter;
