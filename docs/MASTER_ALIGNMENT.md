@@ -8,9 +8,16 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### Peak departure waves, order repair, and encoding tally
+
+- Dec 24 and Dec 31 use 7 AM, 10 AM, 2 PM, 5 PM and 8 PM waves. Dec 25 uses the first four and keeps its half-day notice. Use the Philippine departure or pickup clock (`RiderDepartureTime ?? TargetDeliveryTime`). The 7 AM wave covers departures before 10 AM, including pre-3 AM edge cases. The next boundaries are 10 AM, 2 PM, 5 PM and 8 PM, inclusive at the start of each wave. The last wave runs through midnight, beginning at 5 PM on Dec 25 and at 8 PM on Dec 24 and 31. Each wave has Carmona's own 14-pit budget. Automatic belly sharing stays within each range. A manual pole spanning a boundary keeps its members together and uses one pit in each represented wave. The Fire Timeline shows physical overlaps for planning. Standard and Weekend bookings use the continuous fire interval.
+- The POS accepts custom departure times. It keeps the 30-minute packaging buffer and the 3 AM Salang approval floor. An Owner must explicitly approve new Jumbo or S. Jumbo on a peak date. An unchanged existing booking keeps its size and approval.
+- For NCM Marketing Corp #110726-008, select Whole / Belly Lechon and book one M at ₱12,700, 22–24 kg. Verify Dec 11 at 6 PM with 5 PM departure, ₱1,940 add-ons and discount, ₱250 delivery, ₱12,950 total, and ₱11,950 balance on the ₱1,000 deposit. Verify the Kitchen View roast and M freezer hold after saving.
+- Master Orders **Created Today** on Web and **Created** on Mobile show orders encoded on the selected PH day, including drafts. The tally counts whole heads, bellies, and orders per assisted admin. Cancelled orders remain available in the Cancelled tab.
+
 ### Continuous Pit Release, Peak Freebies, and Order Calendar — December 9, 2026
 
-- Roasts occupy pits from Salang until CookFinish. The 30-minute packaging allowance before departure stays in scheduling. A whole-and-belly pole clears with the host. A belly-only pole clears when its longest-cooking member finishes.
+- On Standard and Weekend days, capacity counts roasts from Salang until CookFinish. The 30-minute packaging allowance before departure stays in scheduling. A whole-and-belly pole clears with the host. A belly-only pole clears when its longest-cooking member finishes.
 - Daily Sheets shows hourly and half-hourly fire load. Busy hours show drops, and each popover leads with pit clearances, two checkpoints, and departures that fit if a new roast starts in the open window. Limited and full booking anchors show the next usable wave. Web and Mobile POS use the same fire intervals.
 - December 25 joins December 24 and 31 for peak freebies and CMS promo opt-ins. December 25 keeps the half-day kitchen notice and four standard anchors.
 - The Dashboard header opens a monthly Order Calendar for Owners and Cashiers. The calendar shows committed whole heads, bellies, Jumbo/S. Jumbo heads, and orders by Philippine delivery date, with additive `wholeSizeBreakdown` (descending `S. Jumbo → XXS`) and `bellySizeBreakdown` (ascending `2kg → 5kg`) attributed to effective fulfilled categories (`FulfilledItemCategoryId ?? ItemCategoryId`). Dated drafts and Time TBD bookings have separate counts and are excluded from committed size breakdowns. Clicking any date selects it in place to show the Whole Lechon & Belly size breakdown card with an explicit **`Open Daily Sheets →`** button to `/daily-sheets?date=YYYY-MM-DD`.

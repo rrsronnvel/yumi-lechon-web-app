@@ -76,6 +76,7 @@ export interface UpdateOrderItemPayload {
 }
 
 export interface UpdateOrderPayload {
+  isNonLechonOnly?: boolean;
   id: number;
   isDraft?: boolean;
   isTimeTbd?: boolean;

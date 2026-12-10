@@ -38,8 +38,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     {
         public long TotalBellies => PiggybackedBellies + BellyPoleBellies + StandaloneBellies;
 
-        public long Pits(KitchenBranch branch, bool squeeze = false) =>
-            Whole + BellyPolePits + StandaloneBellies;
+        public long PitsUsed => Whole + BellyPolePits + StandaloneBellies;
+
+        public long Pits(KitchenBranch branch, bool squeeze = false) => PitsUsed;
 
         public static RoastLoad operator +(RoastLoad left, RoastLoad right) =>
             new(left.Whole + right.Whole,
@@ -82,7 +83,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         BellyPoleGroup? LockedBellyGroup = null,
         bool IsAutoGroupOptedOut = false,
         bool HasEarlyApproval = false,
-        bool IsIncoming = false)
+        bool IsIncoming = false,
+        DateTime? WaveDeparture = null)
     {
         public DateTime CookFinish => CookFinishAt(Start);
 
@@ -106,7 +108,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                 ComputedStart = computed,
                 Departure = departure,
                 ScheduleDate = newScheduleDate,
-                KitchenDate = departure.Date
+                KitchenDate = departure.Date,
+                WaveDeparture = departure
             };
         }
     }
@@ -125,7 +128,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         string? PoleLabel = null,
         bool IsLockedPole = false,
         bool IsSqueeze = false,
-        string? MemberSummary = null);
+        string? MemberSummary = null,
+        string? GroupKey = null);
 
     private sealed record BookedOrder(
         int Id,
@@ -136,7 +140,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         DateTime Departure,
         IReadOnlyList<RoastUnit> Units);
 
-    private sealed record LockedPolePair(RoastUnit Host, RoastUnit Belly, PiggybackPoleLink Link);
+    private sealed record LockedPolePair(RoastUnit Host, RoastUnit Belly, PiggybackPoleLink Link,
+        string? GroupKey = null, string? DisplayLabel = null);
     private sealed record AutoPolePair(RoastUnit Host, RoastUnit Belly, SteelPoleSyncResult Sync);
 
     private sealed record ResolvedBellyPole(
@@ -146,7 +151,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         DateTime SyncedTahiTime,
         DateTime SyncedSalangTime,
         DateTime PitEnd,
-        IReadOnlyList<RoastUnit> Members);
+        IReadOnlyList<RoastUnit> Members,
+        string? GroupKey = null);
 
     private sealed record PairingResolution(
         IReadOnlyList<ResolvedRoast> Timeline,
@@ -191,6 +197,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         public IReadOnlyList<RoastUnit> Units { get; } = allUnits;
         public PairingResolution Pairing { get; } = pairing;
         public IReadOnlyList<ResolvedRoast> Timeline { get; } = pairing.Timeline;
+
+        public long PeakWavePits(DateTime day, string code) => PeakWavePitCount(
+            Units.Where(unit => unit.KitchenDate == day && UnitWaveCode(unit) == code).ToList(), Pairing);
 
         public Dictionary<int, int> SchedulePriorities()
         {
@@ -245,20 +254,21 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             return priorities;
         }
 
-        public List<KitchenBatchPreset> Batches(DateTime date) => Presets
-            .Where(batch => batch.ScheduleType == (ModeFor(date) == PeakHoliday ? PeakHoliday : Weekend))
-            .OrderBy(batch => batch.AnchorTime).ToList();
+        public List<KitchenBatchPreset> Batches(DateTime date, KitchenBranch branch) =>
+            IsPeakWaveDay(date) ? PeakWaves(date, branch) : Presets
+                .Where(batch => batch.ScheduleType == Weekend).OrderBy(batch => batch.AnchorTime).ToList();
 
         public List<BatchWindow> BatchWindows(DateTime day, IReadOnlyList<KitchenBatchPreset> batches)
         {
             var bookings = Orders.Where(order => order.Date == day)
-                .Select(order => (Order: order, Batch: FindBatch(batches, order.BatchCode, order.Departure, allowClosest: true)))
-                .ToLookup(booking => booking.Batch?.Id, booking => booking.Order);
+                .Select(order => (Order: order, Batch: FindBatch(batches, order.BatchCode,
+                    order.Units[0].WaveDeparture ?? order.Departure, allowClosest: true)))
+                .ToLookup(booking => booking.Batch?.BatchCode, booking => booking.Order);
             var start = day;
             var windows = new List<BatchWindow>();
             foreach (var batch in batches)
             {
-                var direct = bookings[batch.Id].ToList();
+                var direct = bookings[batch.BatchCode].ToList();
                 var anchor = day.Add(batch.AnchorTime);
                 var end = direct.Select(order => order.Departure).DefaultIfEmpty(anchor).Max();
                 windows.Add(new(batch, start, end, direct));
@@ -276,6 +286,25 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var workload = await LoadWorkloadAsync(branch, day, day, null, cancellationToken);
         var sizeCatalog = await LoadSizeCatalogAsync(cancellationToken);
         return BuildDaySummary(date, branch, activeBranches, workload, sizeCatalog);
+    }
+
+    internal sealed record PeakKitchenRoster(
+        IReadOnlyDictionary<int, KitchenPiggybackMatcher.PeakPole> PolesBySchedule,
+        IReadOnlyDictionary<int, int> Priorities);
+
+    internal async Task<PeakKitchenRoster> GetPeakKitchenRosterAsync(KitchenBranch branch, DateTime from, DateTime through,
+        CancellationToken cancellationToken)
+    {
+        var workload = await LoadWorkloadAsync(branch, from, through, null, cancellationToken);
+        var poles = workload.Pairing.BellyPoles.Where(pole => pole.GroupKey != null)
+            .Select(pole => new KitchenPiggybackMatcher.PeakPole(pole.GroupKey!, pole.Members[0].KitchenDate,
+                pole.SyncedSalangTime, pole.SyncedTahiTime, pole.Members.Select(member => member.ScheduleId).ToList(), pole.PoleLabel))
+            .Concat(workload.Pairing.LockedPairs.Where(pair => pair.GroupKey != null)
+                .Select(pair => new KitchenPiggybackMatcher.PeakPole(pair.GroupKey!, pair.Host.KitchenDate,
+                    pair.Link.SyncedSalangTime, pair.Link.SyncedTahiTime,
+                    [pair.Host.ScheduleId, pair.Belly.ScheduleId], pair.DisplayLabel!)));
+        return new(poles.SelectMany(pole => pole.ScheduleIds.Select(id => (id, pole)))
+            .ToDictionary(entry => entry.id, entry => entry.pole), workload.SchedulePriorities());
     }
 
     public static KitchenCapacityDay ProjectDayFromMemory(
@@ -321,19 +350,25 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         IReadOnlyList<AvailableSize> sizeCatalog)
     {
         var day = ValidateDate(date);
-        var windows = workload.BatchWindows(day, workload.Batches(day));
+        var peakMode = IsPeakWaveDay(day);
+        if (peakMode)
+            sizeCatalog = PeakSizeCatalog(sizeCatalog);
+        var windows = workload.BatchWindows(day, workload.Batches(day, branch));
         var priorities = workload.SchedulePriorities();
         var clearings = BuildPitClearings(workload.Timeline, day, branch);
-        var openings = clearings
+        var openings = peakMode ? [] : clearings
             .Select(clearing => BuildOpenWindow(clearing.CookFinishTime, day, branch, workload, sizeCatalog))
             .OfType<KitchenOpenWindow>().ToList();
+        var zeroPitBellyOpenings = ComputeZeroPitBellyOpenings(day, branch, workload, priorities, sizeCatalog);
         var loads = windows.Select((window, index) =>
         {
             var availability = GetSlotAvailability(day, window.Preset, branch, workload, sizeCatalog);
-            var next = availability.Status == "Open" ? null : openings.FirstOrDefault(opening =>
+            var next = peakMode || availability.Status == "Open" ? null : openings.FirstOrDefault(opening =>
                 opening.SalangTime > availability.PeakTime && opening.FreePits > availability.PitsFree);
             var nextWave = next is null ? null : new KitchenNextOpenWave(next.SalangTime, next.FreePits);
-            return MakeLoad(window, windows.Skip(index + 1), branch, workload, priorities, availability, nextWave);
+            var load = MakeLoad(day, window, peakMode ? [] : windows.Skip(index + 1), branch, workload, priorities, availability, nextWave);
+            return peakMode ? load with { ZeroPitBellySlots = zeroPitBellyOpenings
+                .Where(opening => opening.WaveBatchCode == load.BatchCode).Sum(opening => opening.AvailableCount) } : load;
         }).ToList();
         var (hourlyLoads, halfHourLoads) = BuildFireLoads(day, branch, workload, sizeCatalog, clearings, openings);
         var peak = PeakLoad(workload.Timeline, day, day.AddDays(1), branch).Pits(branch);
@@ -341,10 +376,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             .SelectMany(order => order.Units.Where(unit => !unit.IsBelly)).ToList();
         var jumbo = wholeUnits.Count(unit => SizeIs(unit.Size, "Jumbo"));
         var superJumbo = wholeUnits.Count(unit => SizeIs(unit.Size, "S. Jumbo"));
-        var zeroPitBellyOpenings = ComputeZeroPitBellyOpenings(day, branch, workload, priorities);
         var totalZeroPitBellySlots = zeroPitBellyOpenings.Sum(opening => opening.AvailableCount);
         return new(date, ModeFor(day), IsHalfDay(day), branch, activeBranches, loads, [], peak, jumbo, superJumbo,
-            hourlyLoads, halfHourLoads, zeroPitBellyOpenings, totalZeroPitBellySlots);
+            hourlyLoads, halfHourLoads, zeroPitBellyOpenings, totalZeroPitBellySlots, peakMode);
     }
 
     internal async Task AddPiggybackSuggestionsAsync(DateTime targetDate, IReadOnlyList<DailySheetItemDto> rows,
@@ -362,7 +396,15 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
         foreach (var branch in branches)
         {
-            var sheetRows = activeRows[branch.Code].ToList();
+            foreach (var wave in activeRows[branch.Code].GroupBy(row => PeakWaveFor(
+                row.TargetDeliveryTime, row.RiderDepartureTime, (FulfillmentType)row.Fulfillment)))
+            {
+                AddSuggestionsForSheet(wave.ToList(), branch);
+            }
+        }
+
+        static void AddSuggestionsForSheet(List<DailySheetItemDto> sheetRows, KitchenBranch branch)
+        {
             var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
             var bellies = sheetRows.Where(row => row.IsBelly && row.PiggybackLink == null && !row.IsStandaloneBelly).ToList();
             var hosts = sheetRows.Where(row => !row.IsBelly && row.PiggybackLink == null
@@ -375,7 +417,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             }
 
             if (bellies.Count == 0 || hosts.Count == 0)
-                continue;
+                return;
 
             var bellyWindows = bellies.Select(row => new KitchenPiggybackMatcher.Window(
                 row.TahiStartTime!.Value,
@@ -467,15 +509,20 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         CancellationToken cancellationToken = default, bool includeRecommendations = false)
     {
         var departure = OrderService.ResolveDepartureTime(target, requestedDeparture, fulfillment);
-        var day = KitchenDate(target, departure, fulfillment);
+        var day = BookingKitchenDate(target, requestedDeparture, departure, fulfillment);
         var (branch, _) = await GetBranchAsync(branchCode, cancellationToken);
-        var products = await LoadProductsAsync(items.Select(CategoryId), cancellationToken);
+        var peakMode = IsPeakWaveDay(day);
+        var waveDeparture = requestedDeparture ?? target;
+        var products = await LoadProductsAsync(items.SelectMany(item => new[] { item.ItemCategoryId, CategoryId(item) }), cancellationToken);
         var (previousOrder, previousPoleManualScheduleIds, previousBellyOriginalSalangs) = await LoadPreviousOrderAsync(excludeOrderId, cancellationToken);
         var incoming = BuildIncomingUnits(items, products, previousOrder, previousPoleManualScheduleIds, previousBellyOriginalSalangs, target, departure);
+        if (peakMode)
+            incoming = incoming.Select(unit => unit with { KitchenDate = day, WaveDeparture = waveDeparture }).ToList();
+        var blockedSizes = peakMode ? GetBlockedPeakSizes(items, products, previousOrder, branch.Code, day) : [];
         var workload = await LoadWorkloadAsync(branch, day, day, excludeOrderId, cancellationToken);
-        var batches = workload.Batches(day);
-        var batch = FindBatch(batches, batchCode, departure, allowClosest: true);
-        if (incoming.Count > 0 && !string.IsNullOrWhiteSpace(batchCode)
+        var batches = workload.Batches(day, branch);
+        var batch = FindBatch(batches, batchCode, peakMode ? waveDeparture : departure, allowClosest: true);
+        if (!peakMode && incoming.Count > 0 && !string.IsNullOrWhiteSpace(batchCode)
             && !string.Equals(batch?.BatchCode, batchCode.Trim(), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("The selected kitchen batch is unavailable for this date and branch.");
 
@@ -484,12 +531,14 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var (current, added, projected, squeezed, combined) = ProjectTimeline(workload.Units, incoming, branch);
         var floor = EarliestSalang(branch, departure);
         var salang = EarliestStart(incoming);
-        var violatesFloor = salang < floor;
+        var unchangedPeakBooking = peakMode && IsSameRoastBooking(previousOrder, target, departure, fulfillment,
+            branch.Code, items, products);
+        var violatesFloor = salang < floor && !unchangedPeakBooking;
         var suggestedEarliest = violatesFloor
             ? (fulfillment == FulfillmentType.Pickup ? departure : target) + (floor - salang!.Value)
             : (DateTime?)null;
         var zeroPitFit = ResolveZeroPitBellyFit(incoming, workload, branch, departure, current, projected, max, violatesFloor);
-        var collisions = batch is not null && incoming.Count > 0 && !zeroPitFit.IsFit
+        var collisions = !peakMode && batch is not null && incoming.Count > 0 && !zeroPitFit.IsFit
             ? await CrossBatchCollisionsAsync(windows, batch, incoming, departure, branch, workload, cancellationToken)
             : [];
         var isPeakDay = IsPeakRecommenderDay(day);
@@ -504,7 +553,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             if (violatesFloor || projected > max)
             {
                 var catalog = await LoadSizeCatalogAsync(cancellationToken);
-                smallerSizes = EvaluateSizes(departure, DateOnly.FromDateTime(target.Date), workload, branch, max, catalog)
+                smallerSizes = EvaluateSizes(departure, DateOnly.FromDateTime(target.Date), workload, branch, max,
+                        peakMode ? PeakSizeCatalog(catalog) : catalog, peakMode ? (day, waveDeparture) : null)
                     .Where(size => size.Fits && size.Label != "S. Jumbo").Select(size => size.Label).ToList();
             }
             earliestConflictFree = FindEarliestConflictFree(day, target, departure, fulfillment, incoming, workload, batches, branch);
@@ -512,7 +562,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
         if (includeRecommendations && incoming.Count > 0 && incoming.All(unit => unit.IsBelly))
         {
-            zeroPitBellySuggestions = BuildZeroPitBellySuggestions(day, target, departure, fulfillment, incoming, workload, batches, branch);
+            var sizeCatalog = await LoadSizeCatalogAsync(cancellationToken);
+            zeroPitBellySuggestions = BuildZeroPitBellySuggestions(day, target, departure, fulfillment, incoming, workload, batches, branch, sizeCatalog);
         }
 
         SuggestedKitchenSlot? suggestion = null;
@@ -527,13 +578,63 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         }
         return new(branch.Code, batch?.BatchCode, current, added, projected, max, Math.Max(0, max - projected),
             Status(projected, max), projected > max && squeezed <= max, squeezed, suggestion,
-            violatesFloor || (incoming.Count > 0 && projected > max), combined.PiggybackedBellies,
+            blockedSizes.Count > 0 || violatesFloor || (!unchangedPeakBooking && incoming.Count > 0 && projected > max), combined.PiggybackedBellies,
             combined.BellyPoleBellies + combined.StandaloneBellies,
             violatesFloor, salang, floor, suggestedEarliest, collisions, isPeakDay, recommendations, smallerSizes,
             earliestConflictFree, zeroPitBellySuggestions,
             zeroPitFit.IsFit, zeroPitFit.SourceLabel, zeroPitFit.SalangTime,
-            zeroPitFit.DepartureWindowStart, zeroPitFit.DepartureWindowEnd);
+            zeroPitFit.DepartureWindowStart, zeroPitFit.DepartureWindowEnd,
+            peakMode, blockedSizes.Count > 0, peakMode ? "XXL" : null, blockedSizes,
+            peakMode ? batch?.Label : null, PeakDepartureRangeLabel(day, batch));
     }
+
+    private static bool IsSameRoastBooking(Order? previous, DateTime target, DateTime departure,
+        FulfillmentType fulfillment, string branch, IReadOnlyList<KitchenCapacityItem> items,
+        IReadOnlyDictionary<int, (ItemCategory Category, ProductCookingProfile? Profile)> products)
+    {
+        if (previous is null || previous.TargetDeliveryTime != target || previous.Fulfillment != fulfillment ||
+            previous.IsTimeTbd || !string.Equals(previous.KitchenBranch, branch, StringComparison.OrdinalIgnoreCase) ||
+            OrderService.ResolveDepartureTime(target, previous.RiderDepartureTime, fulfillment) != departure)
+            return false;
+
+        var saved = previous.OrderItems.Where(item => (item.FulfilledItemCategory ?? item.ItemCategory)?.MinimumWeightKg > 0)
+            .Select(item => (Id: (int?)item.Id, item.ItemCategoryId,
+                EffectiveId: item.FulfilledItemCategoryId ?? item.ItemCategoryId, item.Quantity)).OrderBy(item => item.Id);
+        var requested = items.Where(item => products.GetValueOrDefault(CategoryId(item)).Category?.MinimumWeightKg > 0)
+            .Select(item => (Id: item.OrderItemId, item.ItemCategoryId, EffectiveId: CategoryId(item), item.Quantity))
+            .OrderBy(item => item.Id);
+        return saved.SequenceEqual(requested);
+    }
+
+    private static IReadOnlyList<string> GetBlockedPeakSizes(
+        IReadOnlyList<KitchenCapacityItem> items,
+        IReadOnlyDictionary<int, (ItemCategory Category, ProductCookingProfile? Profile)> products,
+        Order? previousOrder, string branch, DateTime day)
+    {
+        var existing = previousOrder is { TargetDeliveryTime: DateTime target } &&
+            string.Equals(previousOrder.KitchenBranch, branch, StringComparison.OrdinalIgnoreCase) &&
+            BookingKitchenDate(target, previousOrder.RiderDepartureTime, OrderService.ResolveDepartureTime(target, previousOrder.RiderDepartureTime,
+                previousOrder.Fulfillment), previousOrder.Fulfillment) == day
+                ? previousOrder.OrderItems.ToDictionary(item => item.Id)
+                : [];
+        return items.Where(item => item.Quantity > 0)
+            .GroupBy(item => (item.OrderItemId, item.ItemCategoryId, EffectiveId: CategoryId(item)))
+            .Where(group => group.Key.OrderItemId is not int id ||
+                !existing.TryGetValue(id, out var item) || item.ItemCategoryId != group.Key.ItemCategoryId ||
+                (item.FulfilledItemCategoryId ?? item.ItemCategoryId) != group.Key.EffectiveId ||
+                group.Sum(entry => entry.Quantity) > item.Quantity)
+            .SelectMany(group => new[] { group.Key.ItemCategoryId, group.Key.EffectiveId })
+            .Select(id => products.GetValueOrDefault(id).Category)
+            .Where(category => category is not null && IsAbovePeakCap(category))
+            .Select(category => category.Name).Distinct(StringComparer.OrdinalIgnoreCase).Order().ToList();
+    }
+
+    private static bool IsAbovePeakCap(ItemCategory category) =>
+        category.MaximumWeightKg > 35 || SizeRank(category.Name) >= 7;
+
+    private static IReadOnlyList<AvailableSize> PeakSizeCatalog(IReadOnlyList<AvailableSize> catalog) => catalog
+        .Select(size => size with { Variants = size.Variants.Where(category => !IsAbovePeakCap(category)).ToList() })
+        .Where(size => size.Variants.Count > 0).ToList();
 
     internal async Task<KitchenBranch> ResolveBranchAsync(string? code) =>
         (await GetBranchAsync(code, CancellationToken.None)).Branch;
@@ -668,7 +769,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             var departure = OrderService.ResolveDepartureTime(target, order.RiderDepartureTime, order.Fulfillment);
             var effectiveDeparture = order.RiderDepartureTime ?? departure;
             var scheduleDate = DateOnly.FromDateTime(target.Date);
-            var kitchenDate = KitchenDate(target, departure, order.Fulfillment);
+            var kitchenDate = BookingKitchenDate(target, order.RiderDepartureTime, departure, order.Fulfillment);
             if (kitchenDate < from.Date || kitchenDate > through.Date)
                 continue;
 
@@ -807,7 +908,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                         isExplicitStandalone,
                         activeBellyGroup,
                         isOptedOut,
-                        order.CapacityOverrideApproved || (savedSchedule?.IsManualOverride ?? false));
+                        order.CapacityOverrideApproved || (savedSchedule?.IsManualOverride ?? false),
+                        WaveDeparture: IsPeakWaveDay(kitchenDate) ? order.RiderDepartureTime ?? target : null);
 
                     orderUnits.Add(unit);
                     allUnits.Add(unit);
@@ -819,14 +921,44 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     kitchenDate, order.KitchenBatchCode, effectiveDeparture, orderUnits));
         }
 
-        var pairing = ResolvePairings(allUnits, branch);
+        var pairing = LabelPeakPoles(ResolvePairings(allUnits, branch));
         return new(presets, booked, profiles, allUnits, pairing);
     }
 
+    private static string? PeakPoleKey(KitchenBranch branch, RoastUnit first, IEnumerable<int> schedules) =>
+        IsPeakWaveDay(first.KitchenDate)
+            ? KitchenPiggybackMatcher.PeakPoleKey(branch.Id, first.KitchenDate,
+                WaveIndex(first.KitchenDate, first.WaveDeparture ?? first.Departure), schedules)
+            : null;
+
+    private static PairingResolution LabelPeakPoles(PairingResolution pairing)
+    {
+        var poles = pairing.BellyPoles.Where(pole => pole.GroupKey != null)
+            .Select(pole => new KitchenPiggybackMatcher.PeakPole(pole.GroupKey!, pole.Members[0].KitchenDate,
+                pole.SyncedSalangTime, pole.SyncedTahiTime, pole.Members.Select(member => member.ScheduleId).ToList()))
+            .Concat(pairing.LockedPairs.Where(pair => pair.GroupKey != null)
+                .Select(pair => new KitchenPiggybackMatcher.PeakPole(pair.GroupKey!, pair.Host.KitchenDate,
+                    pair.Link.SyncedSalangTime, pair.Link.SyncedTahiTime, [pair.Host.ScheduleId, pair.Belly.ScheduleId])));
+        var identities = KitchenPiggybackMatcher.LabelPeakPoles(poles);
+        if (identities.Count == 0)
+            return pairing;
+
+        return pairing with
+        {
+            LockedPairs = pairing.LockedPairs.Select(pair => pair.GroupKey is { } key
+                ? pair with { DisplayLabel = identities[key].Label } : pair).ToList(),
+            BellyPoles = pairing.BellyPoles.Select(pole => pole.GroupKey is { } key
+                ? pole with { PoleLabel = identities[key].Label } : pole).ToList(),
+            Timeline = pairing.Timeline.Select(roast => roast.GroupKey is { } key
+                ? roast with { PoleLabel = identities[key].Label } : roast).ToList()
+        };
+    }
+
+    private static (DateOnly ScheduleDate, (DateTime Day, int Index)? Wave) AutomaticPairingBucket(RoastUnit unit) =>
+        (unit.ScheduleDate, UnitWave(unit));
+
     private static PairingResolution ResolvePairings(
-        IReadOnlyList<RoastUnit> units,
-        KitchenBranch branch,
-        bool allowAutoSqueeze = false)
+        IReadOnlyList<RoastUnit> units, KitchenBranch branch, bool allowAutoSqueeze = false)
     {
         var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
         var resolved = new List<ResolvedRoast>(units.Count);
@@ -860,7 +992,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             var link = host.LockedLink!;
             consumedHosts.Add(host.ScheduleId);
             pairedBellies.Add(belly.ScheduleId);
-            lockedPairs.Add(new(host, belly, link));
+            lockedPairs.Add(new(host, belly, link, PeakPoleKey(branch, host, [host.ScheduleId, belly.ScheduleId])));
 
             var hostFinish = FinishRoasting(link.SyncedSalangTime, host.CookMinutes);
             var bellyFinish = link.BellyPullOffTime > link.SyncedSalangTime
@@ -897,10 +1029,10 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             }
 
             // During POS capacity projection, allow incoming bellies to project into open slots on locked Belly Poles
-            if (members.Count < effectiveMaxPerBellyPole)
+            if (members.Count < effectiveMaxPerBellyPole && members.Select(UnitWave).Distinct().Count() == 1)
             {
                 var incomingCandidates = units
-                    .Where(u => u.IsBelly && u.IsIncoming && u.ScheduleDate == dbGroup.ScheduleDate
+                    .Where(u => u.IsBelly && u.IsIncoming && u.ScheduleDate == dbGroup.ScheduleDate && UnitWave(u) == UnitWave(members[0])
                                 && !pairedBellies.Contains(u.ScheduleId) && !bellyPoleBellies.Contains(u.ScheduleId))
                     .OrderBy(u => u.Start)
                     .ToList();
@@ -940,7 +1072,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                         && !u.IsAutoGroupOptedOut)
             .ToList();
 
-        foreach (var dayGroup in autoEligibleBellies.GroupBy(b => b.ScheduleDate))
+        foreach (var dayGroup in autoEligibleBellies.GroupBy(AutomaticPairingBucket))
         {
             var dayBellies = dayGroup
                 .OrderBy(b => b.Start)
@@ -956,10 +1088,10 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     b.Tahi, b.Start, b.Departure, idx, b.HasEarlyApproval))
                 .ToList();
             var clusters = KitchenPiggybackMatcher.AutoClusterBellies(windows, earliestTime, effectiveMaxPerBellyPole);
-            var labelOffset = lockedPoleCountByDate.GetValueOrDefault(dayGroup.Key);
+            var labelOffset = lockedPoleCountByDate.GetValueOrDefault(dayGroup.Key.ScheduleDate);
             var reservedIncomingHostIds = new HashSet<int>();
             var freeDayHosts = branch.AllowBellyPiggybackOnSmallMedium
-                ? units.Where(u => !u.IsBelly && u.IsEligibleHost && u.ScheduleDate == dayGroup.Key
+                ? units.Where(u => !u.IsBelly && u.IsEligibleHost && AutomaticPairingBucket(u) == dayGroup.Key
                     && !consumedHosts.Contains(u.ScheduleId))
                     .OrderBy(h => h.Start).ThenBy(h => h.OrderItemId).ThenBy(h => h.UnitIndex).ToList()
                 : [];
@@ -1013,8 +1145,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
         if (branch.AllowBellyPiggybackOnSmallMedium && unlinkedBellies.Count > 0 && unusedEligibleHosts.Count > 0)
         {
-            var hostsByDate = unusedEligibleHosts.ToLookup(h => h.ScheduleDate);
-            foreach (var bellyDateGroup in unlinkedBellies.GroupBy(b => b.ScheduleDate))
+            var hostsByDate = unusedEligibleHosts.ToLookup(AutomaticPairingBucket);
+            foreach (var bellyDateGroup in unlinkedBellies.GroupBy(AutomaticPairingBucket))
             {
                 var dayBellies = bellyDateGroup.OrderBy(b => b.Start).ThenBy(b => b.OrderItemId).ThenBy(b => b.UnitIndex).ToList();
                 var dayHosts = hostsByDate[bellyDateGroup.Key].OrderBy(h => h.Start).ThenBy(h => h.OrderItemId).ThenBy(h => h.UnitIndex).ToList();
@@ -1068,7 +1200,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             bool isLocked, bool isSqueeze)
         {
             var finish = FinishRoasting(salang, members.Max(member => member.CookMinutes));
-            bellyPoles.Add(new(label, isLocked, isSqueeze, tahi, salang, finish, members));
+            var groupKey = PeakPoleKey(branch, members[0], members.Select(member => member.ScheduleId));
+            bellyPoles.Add(new(label, isLocked, isSqueeze, tahi, salang, finish, members, groupKey));
             var memberSummary = string.Join(" · ", members.Select(member =>
                 string.IsNullOrWhiteSpace(member.OrderReference)
                     ? member.Size : $"#{member.OrderReference} {member.CustomerName} ({member.Size})"));
@@ -1077,7 +1210,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             resolved.Add(new(salang, finish, members.Max(member => member.Departure), new(0, 0, 1, members.Count, 0),
                 members[0].OrderId, orderReferences, $"{members.Count} Bellies", "Belly Pole",
                 members.Any(member => member.IsIncoming), IsBellyPoleGroup: true, PoleLabel: label,
-                IsLockedPole: isLocked, IsSqueeze: isSqueeze, MemberSummary: memberSummary));
+                IsLockedPole: isLocked, IsSqueeze: isSqueeze, MemberSummary: memberSummary, GroupKey: groupKey));
         }
     }
 
@@ -1113,12 +1246,14 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         DateTime day,
         KitchenBranch branch,
         KitchenWorkload workload,
-        Dictionary<int, int> priorities)
+        Dictionary<int, int> priorities,
+        IReadOnlyList<AvailableSize> sizeCatalog)
     {
         var openings = new List<ZeroPitBellyOpening>();
         var floor = EarliestSalang(branch, day);
         var safeCapacity = Math.Max(1, branch.SafeBelliesPerPit);
-        var halfDayCutoff = day.AddHours(12);
+        bool HasRoomAfter(DateTime start, DateTime end) => IsPeakWaveDay(day) ||
+            PeakLoad(workload.Timeline, start, end, branch).Pits(branch) < branch.TotalPits;
 
         // Source A: Unused <=M Whole Lechon Tips (strict HostExact: 0m host shift)
         if (branch.AllowBellyPiggybackOnSmallMedium)
@@ -1135,13 +1270,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     continue;
 
                 var finish2To4 = FinishRoasting(salang, Belly2To4CookMinutes);
-                if (IsHalfDay(day) && finish2To4 > halfDayCutoff)
-                    continue;
-
                 var finish5Kg = FinishRoasting(salang, Belly5KgCookMinutes);
                 var hostFinish = host.CookFinishAt(salang);
-                var supports5Kg = (!IsHalfDay(day) || finish5Kg <= halfDayCutoff)
-                    && (finish5Kg <= hostFinish || PeakLoad(workload.Timeline, hostFinish, finish5Kg, branch).Pits(branch) < branch.TotalPits);
+                var supports5Kg = finish5Kg <= hostFinish || HasRoomAfter(hostFinish, finish5Kg);
 
                 var priority = priorities.GetValueOrDefault(host.ScheduleId);
                 openings.Add(new ZeroPitBellyOpening(
@@ -1165,7 +1296,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     OverlappingHours: ComputeOverlappingHours(day, salang, finish2To4),
                     Priority: priority > 0 ? priority : null,
                     MemberPriorities: priority > 0 ? [priority] : [],
-                    IsLockedPole: false));
+                    IsLockedPole: false, WaveBatchCode: UnitWaveCode(host)));
             }
         }
 
@@ -1176,7 +1307,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             {
                 if (pole.Members.Count == 0 || pole.Members[0].KitchenDate != day)
                     continue;
-                if (pole.Members.Count >= safeCapacity)
+                if (pole.Members.Count >= safeCapacity || pole.Members.Select(UnitWave).Distinct().Count() > 1)
                     continue;
 
                 var salang = pole.SyncedSalangTime;
@@ -1188,12 +1319,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     continue;
 
                 var finish2To4 = FinishRoasting(salang, Belly2To4CookMinutes);
-                if (IsHalfDay(day) && finish2To4 > halfDayCutoff)
-                    continue;
-
                 var finish5Kg = FinishRoasting(salang, Belly5KgCookMinutes);
-                var supports5Kg = (!IsHalfDay(day) || finish5Kg <= halfDayCutoff)
-                    && (finish5Kg <= pole.PitEnd || PeakLoad(workload.Timeline, pole.PitEnd, finish5Kg, branch).Pits(branch) < branch.TotalPits);
+                var supports5Kg = finish5Kg <= pole.PitEnd || HasRoomAfter(pole.PitEnd, finish5Kg);
 
                 var memberPriorities = pole.Members
                     .Select(m => priorities.GetValueOrDefault(m.ScheduleId))
@@ -1231,7 +1358,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     OverlappingHours: ComputeOverlappingHours(day, salang, finish2To4),
                     Priority: memberPriorities.Count > 0 ? memberPriorities[0] : null,
                     MemberPriorities: memberPriorities,
-                    IsLockedPole: pole.IsLocked));
+                    IsLockedPole: pole.IsLocked, WaveBatchCode: UnitWaveCode(pole.Members[0]), GroupKey: pole.GroupKey));
             }
 
             // Source B2: Ungrouped single bellies not opted out of auto-grouping (SafeBelliesPerPit - 1 open safe slots)
@@ -1245,13 +1372,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     continue;
 
                 var finish2To4 = FinishRoasting(salang, Belly2To4CookMinutes);
-                if (IsHalfDay(day) && finish2To4 > halfDayCutoff)
-                    continue;
-
                 var finish5Kg = FinishRoasting(salang, Belly5KgCookMinutes);
                 var bellyFinish = belly.CookFinish;
-                var supports5Kg = (!IsHalfDay(day) || finish5Kg <= halfDayCutoff)
-                    && (finish5Kg <= bellyFinish || PeakLoad(workload.Timeline, bellyFinish, finish5Kg, branch).Pits(branch) < branch.TotalPits);
+                var supports5Kg = finish5Kg <= bellyFinish || HasRoomAfter(bellyFinish, finish5Kg);
 
                 var priority = priorities.GetValueOrDefault(belly.ScheduleId);
                 openings.Add(new ZeroPitBellyOpening(
@@ -1275,10 +1398,25 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     OverlappingHours: ComputeOverlappingHours(day, salang, finish2To4),
                     Priority: priority > 0 ? priority : null,
                     MemberPriorities: priority > 0 ? [priority] : [],
-                    IsLockedPole: false));
+                    IsLockedPole: false, WaveBatchCode: UnitWaveCode(belly)));
             }
         }
 
+        if (IsPeakWaveDay(day))
+        {
+            var openWaves = PeakWaves(day, branch).Where(wave => workload.PeakWavePits(day, wave.BatchCode) <= wave.MaxPits)
+                .ToDictionary(wave => wave.BatchCode);
+            var variants = sizeCatalog.SelectMany(size => size.Variants)
+                .Where(category => SchedulingService.IsBellyCategory(category.Name)).ToList();
+            var smallerBellies = variants.Where(category => category.MinimumWeightKg < 5).ToList();
+            var largerBellies = variants.Where(category => category.MinimumWeightKg == 5).ToList();
+            var fitCache = new Dictionary<(DateTime Departure, int CategoryId, int Quantity), bool>();
+            openings = openings.Where(opening => openWaves.ContainsKey(opening.WaveBatchCode!))
+                .Select(opening => ValidatePeakOpening(
+                    LimitOpeningToWave(day, opening, openWaves[opening.WaveBatchCode!]), day, branch, workload,
+                    smallerBellies, largerBellies, fitCache))
+                .OfType<ZeroPitBellyOpening>().ToList();
+        }
         return openings
             .OrderBy(o => o.HostSalangTime)
             .ThenBy(o => o.SourceType == "WholeHostTip" ? 0 : 1)
@@ -1286,6 +1424,84 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             .ThenBy(o => o.OrderId)
             .ThenBy(o => o.UnitIndex)
             .ToList();
+    }
+
+    private static ZeroPitBellyOpening LimitOpeningToWave(DateTime day, ZeroPitBellyOpening opening, KitchenBatchPreset wave)
+    {
+        var start = CeilingMinute(day.Add(wave.StartTime));
+        var end = day.Add(wave.EndTime);
+        return opening with
+        {
+            DepartureStart2To4Kg = opening.DepartureStart2To4Kg < start ? start : opening.DepartureStart2To4Kg,
+            DepartureEnd2To4Kg = opening.DepartureEnd2To4Kg > end ? end : opening.DepartureEnd2To4Kg,
+            DepartureStart5Kg = opening.DepartureStart5Kg < start ? start : opening.DepartureStart5Kg,
+            DepartureEnd5Kg = opening.DepartureEnd5Kg > end ? end : opening.DepartureEnd5Kg,
+            Supports5Kg = opening.Supports5Kg && opening.DepartureStart5Kg <= end && opening.DepartureEnd5Kg >= start
+        };
+    }
+
+    private static ZeroPitBellyOpening? ValidatePeakOpening(ZeroPitBellyOpening opening, DateTime day,
+        KitchenBranch branch, KitchenWorkload workload, IReadOnlyList<ItemCategory> small, IReadOnlyList<ItemCategory> large,
+        Dictionary<(DateTime Departure, int CategoryId, int Quantity), bool> cache)
+    {
+        for (var count = opening.AvailableCount; count > 0; count--)
+        {
+            var smaller = FindWindow(opening.DepartureStart2To4Kg, opening.DepartureEnd2To4Kg, small, count);
+            var larger = opening.Supports5Kg
+                ? FindWindow(opening.DepartureStart5Kg, opening.DepartureEnd5Kg, large, count)
+                : null;
+            if (smaller is null && larger is null)
+                continue;
+
+            return opening with
+            {
+                AvailableCount = count,
+                Supports2To4Kg = smaller.HasValue,
+                Supports5Kg = larger.HasValue,
+                DepartureStart2To4Kg = smaller?.Start ?? opening.DepartureStart2To4Kg,
+                DepartureEnd2To4Kg = smaller?.End ?? opening.DepartureEnd2To4Kg,
+                DepartureStart5Kg = larger?.Start ?? opening.DepartureStart5Kg,
+                DepartureEnd5Kg = larger?.End ?? opening.DepartureEnd5Kg
+            };
+        }
+        return null;
+
+        (DateTime Start, DateTime End)? FindWindow(DateTime start, DateTime end, IReadOnlyList<ItemCategory> sizes, int count)
+        {
+            if (sizes.Count == 0)
+                return null;
+
+            DateTime? validStart = null;
+            for (var time = CeilingMinute(start); time <= end; time = time.AddMinutes(1))
+            {
+                if (sizes.All(category => Fits(time, category, 1) && Fits(time, category, count)))
+                    validStart ??= time;
+                else if (validStart.HasValue)
+                    return (validStart.Value, time.AddMinutes(-1));
+            }
+
+            return validStart.HasValue ? (validStart.Value, new DateTime(end.Ticks - end.Ticks % TimeSpan.TicksPerMinute)) : null;
+        }
+
+        bool Fits(DateTime departure, ItemCategory category, int count)
+        {
+            var key = (departure, category.Id, count);
+            if (cache.TryGetValue(key, out var result))
+                return result;
+
+            var incoming = BuildUnitsFromQuantity(count, category, workload.Profiles.GetValueOrDefault(category.Id),
+                departure, DateOnly.FromDateTime(day), int.MinValue + 1000);
+            var floor = EarliestSalang(branch, departure);
+            if (EarliestStart(incoming) < floor)
+                return cache[key] = false;
+
+            var existing = UnitsInIncomingWave(workload.Units, incoming[0]);
+            var current = PeakWavePitCount(existing, workload.Pairing);
+            var combined = ResolvePairings(IncludeLockedPartners(workload.Units, existing).Concat(incoming).ToList(), branch);
+            var projected = PeakWavePitCount(existing.Concat(incoming).ToList(), combined);
+            return cache[key] = ResolveZeroPitBellyFit(incoming, workload, branch, departure, current, projected,
+                branch.TotalPits, false, combined).IsFit;
+        }
     }
 
     private static List<int> ComputeOverlappingHours(DateTime day, DateTime salang, DateTime cookFinish)
@@ -1309,13 +1525,13 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         IReadOnlyList<RoastUnit> incoming,
         KitchenWorkload workload,
         IReadOnlyList<KitchenBatchPreset> batches,
-        KitchenBranch branch)
+        KitchenBranch branch, IReadOnlyList<AvailableSize> sizeCatalog)
     {
         if (incoming.Count == 0 || incoming.Any(u => !u.IsBelly))
             return [];
 
         var priorities = workload.SchedulePriorities();
-        var allOpenings = ComputeZeroPitBellyOpenings(day, branch, workload, priorities);
+        var allOpenings = ComputeZeroPitBellyOpenings(day, branch, workload, priorities, sizeCatalog);
         if (allOpenings.Count == 0)
             return [];
 
@@ -1324,38 +1540,39 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var requires5Kg = maxCookMinutes > Belly2To4CookMinutes;
         var travelOffset = target - departure;
         var floor = EarliestSalang(branch, day);
-        var halfDayCutoff = day.AddHours(12);
 
+        var peakMode = IsPeakWaveDay(day);
         var eligibleOpenings = allOpenings
-            .Where(o => (!requires5Kg || o.Supports5Kg) && o.HostSalangTime >= floor)
+            .Where(o => (requires5Kg ? o.Supports5Kg : o.Supports2To4Kg) && (peakMode || o.HostSalangTime >= floor))
             .ToList();
         if (eligibleOpenings.Count == 0)
             return [];
 
-        var candidateSalangs = eligibleOpenings
-            .Select(o => o.HostSalangTime)
-            .Distinct()
-            .Order()
-            .ToList();
+        DateTime WindowStart(ZeroPitBellyOpening opening) => requires5Kg ? opening.DepartureStart5Kg : opening.DepartureStart2To4Kg;
+        DateTime WindowEnd(ZeroPitBellyOpening opening) => requires5Kg ? opening.DepartureEnd5Kg : opening.DepartureEnd2To4Kg;
+        var candidates = eligibleOpenings
+            .Where(opening => !peakMode || WindowStart(opening) <= WindowEnd(opening))
+            .Select(opening => (Salang: opening.HostSalangTime, Departure: peakMode ? WindowStart(opening)
+                : opening.HostSalangTime.AddMinutes(maxCookMinutes + PackagingMinutes)))
+            .Distinct().OrderBy(candidate => candidate.Departure).ThenBy(candidate => candidate.Salang);
 
         var suggestions = new List<ZeroPitBellySuggestion>();
         var seenDepartures = new HashSet<DateTime>();
 
-        foreach (var salang in candidateSalangs)
+        foreach (var (salang, recommendedDeparture) in candidates)
         {
-            if (IsHalfDay(day) && salang.AddMinutes(maxCookMinutes) > halfDayCutoff)
-                continue;
-
-            var recommendedDeparture = salang.AddMinutes(maxCookMinutes + PackagingMinutes);
             var recommendedDelivery = recommendedDeparture + travelOffset;
             if (KitchenDate(recommendedDelivery, recommendedDeparture, fulfillment) != day)
                 continue;
-            if (!seenDepartures.Add(recommendedDeparture))
+            if (seenDepartures.Contains(recommendedDeparture))
                 continue;
 
-            var matching = bellyCount == 1
-                ? eligibleOpenings.Where(o => o.HostSalangTime == salang).ToList()
-                : eligibleOpenings.Where(o => o.HostSalangTime <= salang && salang <= o.HostSalangTime.AddMinutes(MaxEarlyBellySpreadMinutes)).ToList();
+            var batch = FindBatch(batches, null, recommendedDeparture, allowClosest: true);
+            var matching = eligibleOpenings.Where(o => o.WaveBatchCode is null || o.WaveBatchCode == batch?.BatchCode)
+                .Where(o => peakMode ? WindowStart(o) <= recommendedDeparture && recommendedDeparture <= WindowEnd(o)
+                    : o.HostSalangTime <= salang && (bellyCount == 1 ? o.HostSalangTime == salang
+                        : salang <= o.HostSalangTime.AddMinutes(MaxEarlyBellySpreadMinutes)))
+                .ToList();
 
             var totalAvailableAtAnchor = matching.Sum(o => o.AvailableCount);
             if (totalAvailableAtAnchor < bellyCount)
@@ -1365,14 +1582,25 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             if (EarliestStart(moved) < floor)
                 continue;
 
-            var batch = FindBatch(batches, null, recommendedDeparture, allowClosest: true);
             var limit = batch is null ? branch.TotalPits : BatchLimit(branch, batch);
             var (current, _, projected, _, _) = ProjectTimeline(workload.Units, moved, branch);
-            if (projected > limit || projected > current)
+            if (projected > limit || projected > current || (peakMode &&
+                !ResolveZeroPitBellyFit(moved, workload, branch, recommendedDeparture, current, projected, limit, false).IsFit))
                 continue;
 
-            var exactAtAnchor = matching.Where(o => o.HostSalangTime == salang).ToList();
+            var exactAtAnchor = matching.Where(o => peakMode ? WindowStart(o) == recommendedDeparture : o.HostSalangTime == salang).ToList();
             var safeDepartureWindowEnd = recommendedDeparture.AddMinutes(MaxEarlyBellySpreadMinutes);
+            if (peakMode)
+            {
+                var available = 0;
+                foreach (var opening in matching.OrderByDescending(WindowEnd))
+                {
+                    available += opening.AvailableCount;
+                    if (available < bellyCount) continue;
+                    safeDepartureWindowEnd = WindowEnd(opening);
+                    break;
+                }
+            }
             ZeroPitBellySuggestion suggestion;
 
             if (bellyCount == 1)
@@ -1468,6 +1696,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             }
 
             suggestions.Add(suggestion);
+            seenDepartures.Add(recommendedDeparture);
         }
 
         return suggestions
@@ -1516,15 +1745,16 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         long currentPits,
         long projectedPits,
         int maxPits,
-        bool violatesFloor)
+        bool violatesFloor,
+        PairingResolution? combinedResolution = null)
     {
         if (incoming.Count == 0 || incoming.Any(u => !u.IsBelly) || violatesFloor)
             return default;
         if (projectedPits > maxPits || projectedPits > currentPits)
             return default;
 
-        var combinedUnits = workload.Units.Concat(incoming).ToList();
-        var combinedResolution = ResolvePairings(combinedUnits, branch, allowAutoSqueeze: false);
+        combinedResolution ??= ResolvePairings(IncludeLockedPartners(workload.Units, UnitsInIncomingWave(workload.Units, incoming[0])).Concat(incoming).ToList(),
+            branch, allowAutoSqueeze: false);
         var incomingIds = incoming.Select(u => u.ScheduleId).ToHashSet();
         var maxCookMinutes = incoming.Max(u => u.CookMinutes);
 
@@ -1610,6 +1840,14 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var fitSalang = salangTimes.Min();
         var windowStart = windowStarts.Max();
         var windowEnd = windowEnds.Min();
+        if (IsPeakWaveDay(incoming[0].KitchenDate))
+        {
+            var day = incoming[0].KitchenDate;
+            var wave = PeakWaves(day, branch)[WaveIndex(day, incoming[0].WaveDeparture ?? departure)];
+            var floorDeparture = EarliestSalang(branch, departure).AddMinutes(maxCookMinutes + PackagingMinutes);
+            windowStart = new[] { windowStart, CeilingMinute(day.Add(wave.StartTime)), floorDeparture }.Max();
+            windowEnd = new[] { windowEnd, day.Add(wave.EndTime) }.Min();
+        }
         if (windowEnd < windowStart)
         {
             windowStart = departure;
@@ -1662,7 +1900,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     }
 
     private static List<SizeFit> EvaluateSizes(DateTime departure, DateOnly scheduleDate, KitchenWorkload workload, KitchenBranch branch,
-        int limit, IReadOnlyList<AvailableSize> catalog)
+        int limit, IReadOnlyList<AvailableSize> catalog, (DateTime Day, DateTime Departure)? peakWave = null)
     {
         var floor = EarliestSalang(branch, departure);
         var earliestTime = KitchenPiggybackMatcher.ParseEarliestSalangTime(branch.EarliestSalangTime);
@@ -1679,13 +1917,15 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             {
                 var probeUnits = BuildUnitsFromQuantity(1, variant, workload.Profiles.GetValueOrDefault(variant.Id),
                     departure, scheduleDate, -10000);
+                if (peakWave is { } wave)
+                    probeUnits[0] = probeUnits[0] with { KitchenDate = wave.Day, WaveDeparture = wave.Departure };
                 var tooEarly = probeUnits.Any(unit => unit.Start < floor);
                 var canFit = !tooEarly && ProjectTimeline(workload.Units, probeUnits, branch).Projected <= limit;
                 long spareHosts = 0;
                 if (canFit && probeUnits[0].IsBelly && branch.AllowBellyPiggybackOnSmallMedium)
                 {
                     var probe = probeUnits[0];
-                    spareHosts = unusedHostsOnDate.Count(host =>
+                    spareHosts = UnitsInIncomingWave(unusedHostsOnDate, probe).Count(host =>
                         KitchenPiggybackMatcher.EvaluateSteelPoleSync(host.Tahi, host.Start, probe.Start, probe.CookMinutes, earliestTime).IsValid);
                 }
                 variantFits.Add((canFit, tooEarly, spareHosts));
@@ -1711,6 +1951,14 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var legalWhole = fits.Where(size => SizeRank(size.Label) >= 0 && !size.IsEarly).ToList();
         var bookingStatus = available.Count == 0 ? "Full"
             : legalWhole.Count > 0 && legalWhole.All(size => size.Fits) ? "Open" : "Limited";
+        var piggybackSlots = fits.Select(size => size.UnusedBellyHosts).DefaultIfEmpty(0).Max();
+        if (IsPeakWaveDay(day))
+        {
+            var used = workload.PeakWavePits(day, batch.BatchCode);
+            return new(bookingStatus, Math.Max(0, limit - used), used, departure,
+                SummarizeFits(fits, available), available, piggybackSlots);
+        }
+
         var legalStarts = catalog.SelectMany(size => size.Variants)
             .Select(category => SalangFor(departure, workload.Profiles.GetValueOrDefault(category.Id)))
             .Where(start => start >= floor);
@@ -1722,7 +1970,6 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             .Where(start => start >= floor).ToList();
         var freeForStandard = standardStarts.Count == 0 ? 0 : Math.Max(0,
             limit - PeakLoad(workload.Timeline, standardStarts.Min(), cookFinish, branch).Pits(branch));
-        var piggybackSlots = fits.Select(size => size.UnusedBellyHosts).DefaultIfEmpty(0).Max();
         return new(bookingStatus, bookingStatus == "Full" ? 0 : freeForStandard, peakLoad.Pits(branch),
             peakTime, SummarizeFits(fits, available), available, piggybackSlots);
     }
@@ -1753,7 +2000,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         if (free <= 0 || salang < EarliestSalang(branch, day))
             return null;
 
-        var batches = workload.Batches(day);
+        var batches = workload.Batches(day, branch);
         var departuresBySize = new Dictionary<string, List<DateTime>>();
         foreach (var size in catalog)
         {
@@ -1875,7 +2122,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var bellyGroups = list
             .Where(entry => entry.IsBellyPoleGroup)
             .GroupBy(entry => (entry.PoleLabel, entry.OrderReference, entry.CustomerName, entry.Size,
-                entry.PitStart, entry.PitEnd, entry.Departure, entry.IsLockedPole, entry.IsSqueeze, entry.MemberSummary))
+                entry.PitStart, entry.PitEnd, entry.Departure, entry.IsLockedPole, entry.IsSqueeze, entry.MemberSummary, entry.GroupKey))
             .Select(group => new KitchenHourlyRoast(
                 group.Key.OrderReference,
                 group.Key.CustomerName,
@@ -1888,7 +2135,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                 PoleLabel: group.Key.PoleLabel,
                 IsLockedPole: group.Key.IsLockedPole,
                 IsSqueeze: group.Key.IsSqueeze,
-                MemberSummary: group.Key.MemberSummary));
+                MemberSummary: group.Key.MemberSummary, GroupKey: group.Key.GroupKey));
 
         var individual = list
             .Where(entry => !entry.IsBellyPoleGroup)
@@ -2101,12 +2348,82 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     private static bool IsPeakRecommenderDay(DateTime date) =>
         ModeFor(date) == PeakHoliday || date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
 
-    private static string ModeFor(DateTime date) => date.Month == 12 && date.Day is 24 or 31
-        ? PeakHoliday : !IsHalfDay(date) && date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? Weekend : Standard;
+    internal static bool IsPeakWaveDay(DateTime date) => KitchenPiggybackMatcher.IsPeakWaveDay(date);
+
+    private static DateTime BookingKitchenDate(DateTime target, DateTime? requestedDeparture, DateTime departure,
+        FulfillmentType fulfillment)
+    {
+        var day = KitchenDate(target, departure, fulfillment);
+        return !requestedDeparture.HasValue && (IsPeakWaveDay(target) || IsPeakWaveDay(day)) ? target.Date : day;
+    }
+
+    private static string ModeFor(DateTime date) => IsPeakWaveDay(date)
+        ? PeakHoliday : date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? Weekend : Standard;
+
+    internal static (DateTime Day, int Index)? PeakWaveFor(DateTime? target, DateTime? departure, FulfillmentType fulfillment)
+    {
+        if (!target.HasValue) return null;
+        var day = BookingKitchenDate(target.Value, departure, OrderService.ResolveDepartureTime(target.Value, departure, fulfillment), fulfillment);
+        return IsPeakWaveDay(day) ? (day, WaveIndex(day, departure ?? target.Value)) : null;
+    }
+
+    private static int WaveIndex(DateTime day, DateTime departure) =>
+        KitchenPiggybackMatcher.ResolvePeakWave(departure.TimeOfDay, IsHalfDay(day)).Index;
+
+    private static (DateTime Day, int Index)? UnitWave(RoastUnit unit) => IsPeakWaveDay(unit.KitchenDate)
+        ? (unit.KitchenDate, WaveIndex(unit.KitchenDate, unit.WaveDeparture ?? unit.Departure)) : null;
+
+    private static string? UnitWaveCode(RoastUnit unit) => IsPeakWaveDay(unit.KitchenDate)
+        ? KitchenPiggybackMatcher.ResolvePeakWave((unit.WaveDeparture ?? unit.Departure).TimeOfDay, IsHalfDay(unit.KitchenDate)).Code
+        : null;
+
+    private static List<KitchenBatchPreset> PeakWaves(DateTime day, KitchenBranch branch) =>
+        KitchenPiggybackMatcher.PeakDepartureWaves(IsHalfDay(day)).Select(wave => new KitchenBatchPreset
+        {
+            BranchCode = branch.Code,
+            ScheduleType = PeakHoliday,
+            BatchCode = wave.Code,
+            AnchorTime = TimeSpan.FromHours(wave.AnchorHour),
+            Label = ShortClock(day.AddHours(wave.AnchorHour)),
+            StartTime = TimeSpan.FromHours(wave.StartHour),
+            EndTime = TimeSpan.FromHours(wave.EndHour).Subtract(TimeSpan.FromTicks(1)),
+            MaxPits = branch.TotalPits,
+            SortOrder = wave.Index + 1
+        }).ToList();
+
+    private static string? PeakDepartureRangeLabel(DateTime day, KitchenBatchPreset? batch) =>
+        batch?.ScheduleType == PeakHoliday
+            ? KitchenPiggybackMatcher.PeakDepartureWaves(IsHalfDay(day))[batch.SortOrder - 1].RangeLabel
+            : null;
+
+    private static IReadOnlyList<RoastUnit> UnitsInIncomingWave(IReadOnlyList<RoastUnit> units, RoastUnit incoming)
+    {
+        var wave = UnitWave(incoming);
+        return wave.HasValue ? units.Where(unit => UnitWave(unit) == wave).ToList() : units;
+    }
+
+    private static IReadOnlyList<RoastUnit> IncludeLockedPartners(IReadOnlyList<RoastUnit> all, IReadOnlyList<RoastUnit> selected)
+    {
+        if (ReferenceEquals(all, selected))
+            return all;
+
+        var links = selected.Where(unit => unit.LockedLink != null).Select(unit => unit.LockedLink!.Id).ToHashSet();
+        var groups = selected.Where(unit => unit.LockedBellyGroup != null).Select(unit => unit.LockedBellyGroup!.Id).ToHashSet();
+        if (links.Count == 0 && groups.Count == 0)
+            return selected;
+
+        var selectedIds = selected.Select(unit => unit.ScheduleId).ToHashSet();
+        return all.Where(unit => selectedIds.Contains(unit.ScheduleId) ||
+            (unit.LockedLink != null && links.Contains(unit.LockedLink.Id)) ||
+            (unit.LockedBellyGroup != null && groups.Contains(unit.LockedBellyGroup.Id))).ToList();
+    }
 
     private static KitchenBatchPreset? FindBatch(IReadOnlyList<KitchenBatchPreset> batches, string? code, DateTime departure,
         bool allowClosest = false)
     {
+        if (batches.Count > 0 && batches[0].ScheduleType == PeakHoliday)
+            return batches[KitchenPiggybackMatcher.ResolvePeakWave(departure.TimeOfDay, batches.Count == 4).Index];
+
         var minute = new TimeSpan(departure.Hour, departure.Minute, 0);
         return batches.FirstOrDefault(batch => string.Equals(batch.BatchCode, code?.Trim(), StringComparison.OrdinalIgnoreCase))
                ?? batches.FirstOrDefault(batch => batch.StartTime <= minute && minute <= batch.EndTime)
@@ -2118,7 +2435,24 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     private static RoastLoad CombinedLoad(IEnumerable<ResolvedRoast> roasts) =>
         roasts.Aggregate(new RoastLoad(), (total, roast) => total + roast.Load);
 
-    private static KitchenCapacityLoad MakeLoad(BatchWindow window, IEnumerable<BatchWindow> laterBatches,
+    private static RoastLoad PeakWaveLoad(IReadOnlyList<RoastUnit> units, PairingResolution pairing)
+    {
+        var ids = units.Select(unit => unit.ScheduleId).ToHashSet();
+        // A locked pole still needs capacity in each bucket that contains one of its departures.
+        var sharedPits = pairing.LockedPairs.LongCount(pair =>
+            ids.Contains(pair.Belly.ScheduleId) && !ids.Contains(pair.Host.ScheduleId));
+        return new(
+            units.LongCount(unit => !unit.IsBelly),
+            units.LongCount(unit => pairing.PairedBellyScheduleIds.Contains(unit.ScheduleId)),
+            sharedPits + pairing.BellyPoles.LongCount(pole => pole.Members.Any(member => ids.Contains(member.ScheduleId))),
+            units.LongCount(unit => pairing.BellyPoleBellyScheduleIds.Contains(unit.ScheduleId)),
+            pairing.StandaloneBellies.LongCount(unit => ids.Contains(unit.ScheduleId)));
+    }
+
+    private static long PeakWavePitCount(IReadOnlyList<RoastUnit> units, PairingResolution pairing) =>
+        PeakWaveLoad(units, pairing).PitsUsed;
+
+    private static KitchenCapacityLoad MakeLoad(DateTime day, BatchWindow window, IEnumerable<BatchWindow> laterBatches,
         KitchenBranch branch, KitchenWorkload workload, Dictionary<int, int> priorities, SlotAvailability availability,
         KitchenNextOpenWave? nextOpenWave)
     {
@@ -2133,7 +2467,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var standaloneIds = workload.Pairing.StandaloneBellies.Select(b => b.ScheduleId).ToHashSet();
         var batchBellyPoleCount = workload.Pairing.BellyPoles.LongCount(pole => batchOrderIds.Contains(pole.Members[0].OrderId));
         var batchStandaloneCount = window.Units.LongCount(u => u.IsBelly && standaloneIds.Contains(u.ScheduleId));
-        var used = wholeCount + batchBellyPoleCount + batchStandaloneCount;
+        var used = batch.ScheduleType == PeakHoliday ? PeakWavePitCount(window.Units, workload.Pairing)
+            : wholeCount + batchBellyPoleCount + batchStandaloneCount;
 
         var direct = Breakdown(window, _ => true);
 
@@ -2164,7 +2499,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                         pair.Link.SyncedSalangTime,
                         pair.Link.BellyPullOffTime),
                     IsLocked: true,
-                    PoleLabel: pair.Link.PoleLabel,
+                    PoleLabel: pair.DisplayLabel ?? pair.Link.PoleLabel,
+                    GroupKey: pair.GroupKey,
                     BellyPullOffTime: pair.Link.BellyPullOffTime,
                     MatchType: pair.Link.MatchType,
                     HostShiftMinutes: pair.Link.HostShiftMinutes,
@@ -2250,7 +2586,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                     MemberCount: pole.Members.Count,
                     SafeCapacity: branch.SafeBelliesPerPit,
                     GroupSummary: memberSummary,
-                    CookFinishTime: pole.PitEnd);
+                    CookFinishTime: pole.PitEnd, GroupKey: pole.GroupKey);
             })
             .ToList();
 
@@ -2268,7 +2604,8 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             piggybackedBellies, overflowBellies, spilloverPeak, direct, suggestedItems, spillover,
             availability.Status, availability.PitsFree, availability.PeakPits, ShortClock(availability.PeakTime),
             availability.FitsSummary, availability.FittingSizes, availability.PiggybackBellySlotsFree,
-            lockedPoleItems, standaloneItems, bellyPoleItems, nextOpenWave);
+            lockedPoleItems, standaloneItems, bellyPoleItems, nextOpenWave,
+            DepartureRangeLabel: PeakDepartureRangeLabel(day, batch));
     }
 
     private static List<KitchenCapacityBreakdownItem> Breakdown(BatchWindow window, Func<RoastUnit, bool> include) =>
@@ -2362,13 +2699,28 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         if (incomingUnits.Count == 0)
             return (0, 0, 0, 0, default);
 
-        var existingResolved = ResolvePairings(existingUnits, branch).Timeline;
-        var incomingResolved = ResolvePairings(incomingUnits, branch).Timeline;
-        var combinedUnits = existingUnits.Concat(incomingUnits).ToList();
-        var combinedResolved = ResolvePairings(combinedUnits, branch, allowAutoSqueeze: false).Timeline;
-        var squeezedResolved = branch.MaxSqueezeBelliesPerPit > branch.SafeBelliesPerPit
-            ? ResolvePairings(combinedUnits, branch, allowAutoSqueeze: true).Timeline
-            : combinedResolved;
+        var waveUnits = UnitsInIncomingWave(existingUnits, incomingUnits[0]);
+        var existingWithLocks = IncludeLockedPartners(existingUnits, waveUnits);
+        var existingPairing = ResolvePairings(existingWithLocks, branch);
+        var incomingPairing = ResolvePairings(incomingUnits, branch);
+        var combinedUnits = existingWithLocks.Concat(incomingUnits).ToList();
+        var combinedPairing = ResolvePairings(combinedUnits, branch);
+        var squeezedPairing = branch.MaxSqueezeBelliesPerPit > branch.SafeBelliesPerPit
+            ? ResolvePairings(combinedUnits, branch, allowAutoSqueeze: true)
+            : combinedPairing;
+        if (UnitWave(incomingUnits[0]).HasValue)
+        {
+            var projectedUnits = waveUnits.Concat(incomingUnits).ToList();
+            var waveLoad = PeakWaveLoad(projectedUnits, combinedPairing);
+            return (PeakWavePitCount(waveUnits, existingPairing), PeakWavePitCount(incomingUnits, incomingPairing),
+                waveLoad.PitsUsed, PeakWavePitCount(projectedUnits, squeezedPairing), waveLoad);
+        }
+
+        var existingResolved = existingPairing.Timeline;
+        var incomingResolved = incomingPairing.Timeline;
+        var combinedResolved = combinedPairing.Timeline;
+        var squeezedResolved = squeezedPairing.Timeline;
+
         var incomingFireWindows = incomingResolved.Concat(combinedResolved.Where(roast => roast.IncludesIncoming))
             .Concat(squeezedResolved.Where(roast => roast.IncludesIncoming)).ToList();
         var start = windowStart ?? incomingFireWindows.Min(roast => roast.PitStart);
@@ -2454,14 +2806,15 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             "Limited" => $"{peak - projected} pits remain at peak.",
             _ => "The cart fits throughout its roasting window."
         };
-        return new(batch.BatchCode, batch.Label, anchor, anchor + targetOffset, status, projected, peak, reason);
+        return new(batch.BatchCode, batch.Label, anchor, anchor + targetOffset, status, projected, peak, reason,
+            PeakDepartureRangeLabel(day, batch));
     }
 
     private static KitchenConflictFreeDeparture? FindEarliestConflictFree(DateTime day, DateTime target,
         DateTime departure, FulfillmentType fulfillment, IReadOnlyList<RoastUnit> incoming, KitchenWorkload workload,
         IReadOnlyList<KitchenBatchPreset> batches, KitchenBranch branch)
     {
-        var end = day.AddHours(IsHalfDay(day) ? 12 : 20);
+        var end = day.AddHours(IsPeakWaveDay(day) ? 24 : 20).AddTicks(IsPeakWaveDay(day) ? -1 : 0);
         var floor = EarliestSalang(branch, day);
         var firstOpen = floor + (departure - incoming.Min(unit => unit.ComputedStart));
         var releases = workload.Timeline.Where(roast => roast.Load.Pits(branch) > 0).Select(roast => roast.PitEnd)
@@ -2489,7 +2842,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
             var starts = moved.Select(unit => unit.Start).ToHashSet();
             var clearsAt = releases.FirstOrDefault(time => starts.Contains(CeilingMinute(time)) &&
                 PitsClearedAt(workload.Timeline, time, branch) > 0);
-            var note = clearsAt == default ? "Fits throughout the roasting window."
+            var note = IsPeakWaveDay(day) ? "Fits in the departure wave." : clearsAt == default ? "Fits throughout the roasting window."
                 : $"Reuses pit capacity clearing at {ClockLabel(clearsAt)}.";
             return new(candidate, newTarget, salang, projected, max, note);
         }
@@ -2535,11 +2888,11 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
         for (var candidateDay = day; candidateDay <= through; candidateDay = candidateDay.AddDays(1))
         {
-            var batches = workload.Batches(candidateDay);
+            var batches = workload.Batches(candidateDay, branch);
             var floor = EarliestSalang(branch, candidateDay);
             var firstOpenDeparture = floor + minDepartureLead;
             var candidateStart = candidateDay == day ? departure.AddMinutes(1) : candidateDay;
-            var candidateEnd = candidateDay.AddHours(IsHalfDay(candidateDay) ? 12 : 24);
+            var candidateEnd = candidateDay.AddDays(1);
             var candidates = releases.Concat(batches.Select(batch => candidateDay.Add(batch.AnchorTime)))
                 .Append(candidateStart).Append(firstOpenDeparture).Distinct()
                 .Where(time => time >= candidateStart && time < candidateEnd).Order();
@@ -2589,7 +2942,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 public sealed class KitchenCapacityExceededException(KitchenCapacityEvaluation capacity) : Exception(
     capacity.ViolatesEarliestSalang
         ? FormattableString.Invariant($"⚠️ Earliest Salang is {capacity.ComputedSalangTime:h:mm tt} (before {capacity.EarliestAllowedSalangTime:h:mm tt} kitchen open). Adjust delivery/departure time, offer a faster-cooking size, or ask Owner for a VIP override.")
-        : $"Slot full ({capacity.MaxPits}/{capacity.MaxPits} pits). Choose another batch/time or ask the Owner to approve a squeeze/override.")
+        : capacity.SizeCapBlocked
+            ? "Peak dates Dec 24, 25 & 31 accept up to XXL only — Owner override required for Jumbo / S. Jumbo."
+            : $"Slot full ({capacity.MaxPits}/{capacity.MaxPits} pits). Choose another batch/time or ask the Owner to approve a squeeze/override.")
 {
     public KitchenCapacityEvaluation Capacity { get; } = capacity;
 }

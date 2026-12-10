@@ -225,13 +225,13 @@ function useCapacityPopoverNavigation(navigation: CapacityNavigation) {
   };
 }
 
-function CapacitySlotCard({ block, label, forExport, navigation }: {
-  block: CapacityBlock; label: string; forExport: boolean; navigation: CapacityNavigation;
+function CapacitySlotCard({ block, label, forExport, navigation, peakMode = false }: {
+  block: CapacityBlock; label: string; forExport: boolean; navigation: CapacityNavigation; peakMode?: boolean;
 }) {
   const popover = useCapacityPopoverNavigation(navigation);
   const status = block.bookingStatus ?? (block.status === "Open" ? "Open" : block.status === "LastSlot" ? "Limited" : "Full");
-  const pitsFree = block.pitsFreeForSlot ?? block.remainingPits;
-  const peak = block.peakPitsDuringSlot ?? block.usedPits;
+  const pitsFree = peakMode ? block.remainingPits : block.pitsFreeForSlot ?? block.remainingPits;
+  const peak = peakMode ? block.usedPits : block.peakPitsDuringSlot ?? block.usedPits;
   const statusBadge: Record<BookingStatus, string> = { Open: "🟢 OPEN", Limited: "🟡 LIMITED", Full: "🔴 FULL" };
   const tones: Record<BookingStatus, string> = {
     Open: "border-emerald-200 bg-emerald-50 text-emerald-900",
@@ -244,14 +244,16 @@ function CapacitySlotCard({ block, label, forExport, navigation }: {
         <span>{label}</span>
         <span className="whitespace-nowrap font-black">{statusBadge[status]}</span>
       </span>
+      {block.departureRangeLabel && <span className="mt-0.5 block text-[11px] font-medium">{block.departureRangeLabel}</span>}
       <span className="mt-0.5 block tabular-nums" title={block.piggybackBellySlotsFree ? `${block.piggybackBellySlotsFree} piggyback belly slots available` : undefined}>
-        {pitsFree} {pitsFree === 1 ? "pit" : "pits"} free ({peak > block.maxPits && block.peakHourLabel ? `${peak}/${block.maxPits} @ ${block.peakHourLabel}` : `max ${peak}/${block.maxPits}`})
+        {pitsFree} {pitsFree === 1 ? "pit" : "pits"} free ({peakMode ? `${peak}/${block.maxPits} used` : peak > block.maxPits && block.peakHourLabel ? `${peak}/${block.maxPits} @ ${block.peakHourLabel}` : `max ${peak}/${block.maxPits}`})
       </span>
       <span className="mt-1 flex flex-wrap items-center gap-1.5">
         {block.fitsSummary && <span className="font-semibold">Fits: {block.fitsSummary}</span>}
         {block.spilloverPits > 0 && (
           <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 font-black text-amber-950">⚡ +{block.spilloverPits} spillover</span>
         )}
+        {peakMode && <span className="font-semibold text-teal-900">{block.zeroPitBellySlots ?? 0} zero-pit belly {block.zeroPitBellySlots === 1 ? "slot" : "slots"}</span>}
         {!forExport && <ChevronDown aria-hidden className="ml-auto size-3.5 shrink-0 opacity-70" />}
       </span>
       {status !== "Open" && block.nextOpenWave && (
@@ -423,6 +425,7 @@ function getZeroPitOpeningLookup(opening: ZeroPitBellyOpening): KitchenRosterLoo
     salangTime: opening.hostSalangTime,
     quantity: opening.memberCount || 1,
     poleLabel: opening.poleLabel,
+    groupKey: opening.groupKey,
     isBellyPole: opening.sourceType === "BellyPoleRoom" && opening.memberCount >= 2,
   };
 }
@@ -493,9 +496,9 @@ function ZeroPitOpeningRow({ opening, navigation }: {
               <>{opening.sizeLabel} ({opening.memberCount}/{opening.safeCapacity}) · #{opening.orderReference} {opening.customerName}</>
             )}
           </span>
-          <span className="ml-1 font-black text-teal-900">— Dep {dep2To4}</span>
+          <span className="ml-1 font-black text-teal-900">— Dep {opening.supports2To4Kg === false ? dep5Kg : dep2To4}</span>
           <span className="mt-0.5 block text-[11px] text-stone-600">
-            ({sourceBadge}){opening.supports5Kg ? ` · 5kg Dep ${dep5Kg}` : " · 2–4kg only"}
+            ({sourceBadge}){opening.supports2To4Kg === false ? " · 5kg only" : opening.supports5Kg ? ` · 5kg Dep ${dep5Kg}` : " · 2–4kg only"}
           </span>
         </>
       )}
@@ -515,7 +518,7 @@ function ZeroPitBellyHeaderPill({ totalSlots, openings, navigation }: {
         type="button"
         className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-teal-300 bg-teal-50 px-2.5 py-0.5 text-xs font-black text-teal-900 hover:bg-teal-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700"
       >
-        🥩 +{totalSlots} Zero-Pit Belly Slots
+        🥩 +{totalSlots} Zero-Pit Belly {totalSlots === 1 ? "Slot" : "Slots"}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner sideOffset={6} align="start" className="z-50">
@@ -552,11 +555,11 @@ function ZeroPitBellyHeaderPill({ totalSlots, openings, navigation }: {
   );
 }
 
-function FireLoadPill({ load, halfHour, forExport, navigation, sharedBellyStarts, date, timeline, pitLimit, isOwner, zeroPitOpenings }: {
+function FireLoadPill({ load, halfHour, forExport, navigation, sharedBellyStarts, date, timeline, pitLimit, isOwner, zeroPitOpenings, peakMode = false }: {
   load: HourlyLoad; halfHour?: HalfHourLoad; forExport: boolean; navigation: CapacityNavigation;
   sharedBellyStarts: ReadonlyMap<string, number>;
   date: string; timeline?: LevelingTimeline; pitLimit: number; isOwner: boolean;
-  zeroPitOpenings: readonly ZeroPitBellyOpening[];
+  zeroPitOpenings: readonly ZeroPitBellyOpening[]; peakMode?: boolean;
 }) {
   const popover = useCapacityPopoverNavigation(navigation);
   const label = halfHour ? formatCapacityTime(halfHour.startTime, true) : load.label;
@@ -566,20 +569,20 @@ function FireLoadPill({ load, halfHour, forExport, navigation, sharedBellyStarts
   const used = overcap ? inspection.peak : halfHour?.activePits ?? load.peakPitsUsed;
   const status = overcap ? "over" : halfHour?.status ?? load.status;
   const drop = !halfHour && load.clearsMidHour ? load.midHourLowPits ?? load.endOfHourPits : undefined;
-  const style = cn("shrink-0 whitespace-nowrap rounded-full border px-2 tabular-nums", hourlyTone[status],
+  const style = cn("shrink-0 whitespace-nowrap rounded-full border px-2 tabular-nums", peakMode ? "border-stone-300 bg-white text-stone-800" : hourlyTone[status],
     forExport ? "py-1" : "min-h-9 py-1",
     !forExport && !halfHour && "lg:min-h-0 lg:px-1 lg:py-0.5 lg:text-[10px] 2xl:px-1.5 2xl:text-[11px]");
   const contents = <>{label} · <strong>{used}{drop !== undefined && `→${drop}`}</strong></>;
   if (forExport) return <span className={style}>{contents}</span>;
 
   const microSpike = halfHour ? undefined : findMidHourPeak(load, sharedBellyStarts);
-  const openWindow = halfHour ? halfHour.openWindow : load.openWindow;
+  const openWindow = peakMode ? undefined : halfHour?.openWindow ?? load.openWindow;
   const roasts = halfHour?.roasts ?? load.activeRoasts;
   const clearings = load.clearingPits.map((clearing) => ({
     ...clearing,
     time: clearing.cookFinishTime ?? clearing.departureTime,
   })).filter(({ time }) => !halfHour || (time.slice(14, 16) >= "30") === (halfHour.startTime.slice(14, 16) >= "30"));
-  const fullHourZeroPitOpenings = used >= load.maxPits
+  const fullHourZeroPitOpenings = !peakMode && used >= load.maxPits
     ? getZeroPitOpeningsForWindow(zeroPitOpenings, load.hour, halfHour)
     : [];
   const fullHourZeroPitSlots = fullHourZeroPitOpenings.reduce((sum, opening) => sum + opening.availableCount, 0);
@@ -614,7 +617,7 @@ function FireLoadPill({ load, halfHour, forExport, navigation, sharedBellyStarts
                     <div key={time} className={cn("rounded border px-1.5 py-1 tabular-nums",
                       activePits >= load.maxPits ? "border-orange-300 bg-orange-50 text-orange-950" : "border-emerald-200 bg-white")}>
                       <span className="font-bold">{formatCapacityTime(time, true)} · {activePits}/{load.maxPits}</span>
-                      <span className="block">{activePits > load.maxPits ? "OVER CAP" : freePits > 0 ? `${freePits} ${freePits === 1 ? "pit" : "pits"} free` : "FULL"}</span>
+                      <span className="block">{peakMode ? "roasting" : activePits > load.maxPits ? "OVER CAP" : freePits > 0 ? `${freePits} ${freePits === 1 ? "pit" : "pits"} free` : "FULL"}</span>
                     </div>
                   ))}
                 </div>
@@ -716,7 +719,7 @@ export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onB
   const navigation = { kitchenRows, onJumpToKitchen };
   const sharedBellyStarts = useMemo(() => getSharedBellyStarts(forExport ? [] : day?.batches ?? []), [day?.batches, forExport]);
   const timeline = useMemo(() => {
-    if (!forExport && day?.hourlyLoads?.some((load) => load.peakPitsUsed > day.branch.totalPits))
+    if (!forExport && !day?.isPeakWaveMode && day?.hourlyLoads?.some((load) => load.peakPitsUsed > day.branch.totalPits))
       return buildLevelingTimeline(day, kitchenRows ?? [], cookingProfiles);
   }, [day, forExport, kitchenRows, cookingProfiles]);
   const hasHalfHours = !forExport && Boolean(day?.halfHourLoads?.length);
@@ -725,11 +728,22 @@ export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onB
     day?.jumboCount ? `${day.jumboCount} Jumbo` : "",
     day?.superJumboCount ? `${day.superJumboCount} S. Jumbo` : "",
   ].filter(Boolean).join(" · ");
-  const zeroPitOpenings = forExport ? [] : day?.zeroPitBellyOpenings ?? [];
-  const totalZeroPitSlots = forExport ? 0 : (day?.totalZeroPitBellySlots ?? zeroPitOpenings.reduce((sum, opening) => sum + opening.availableCount, 0));
+  const peakWavesByCode = day?.isPeakWaveMode ? new Map(day.batches.map(wave => [wave.batchCode, wave])) : undefined;
+  const zeroPitOpenings = (day?.zeroPitBellyOpenings ?? []).filter(opening => {
+    if (!peakWavesByCode) return !forExport;
+    const wave = peakWavesByCode.get(opening.waveBatchCode ?? "");
+    return wave && wave.usedPits <= wave.maxPits;
+  });
+  const waveOpeningCounts = new Map<string, number>();
+  for (const opening of zeroPitOpenings) {
+    if (opening.waveBatchCode)
+      waveOpeningCounts.set(opening.waveBatchCode, (waveOpeningCounts.get(opening.waveBatchCode) ?? 0) + opening.availableCount);
+  }
+  const openingTotal = zeroPitOpenings.reduce((sum, opening) => sum + opening.availableCount, 0);
+  const totalZeroPitSlots = forExport ? 0 : peakWavesByCode ? openingTotal : day?.totalZeroPitBellySlots ?? openingTotal;
   const isTightOrBusyDay = Boolean(
     day && (
-      day.hourlyLoads?.some((load) => load.peakPitsUsed >= day.branch.totalPits - 1) ||
+      (!day.isPeakWaveMode && day.hourlyLoads?.some((load) => load.peakPitsUsed >= day.branch.totalPits - 1)) ||
       day.batches.some((block) =>
         block.bookingStatus === "Limited" || block.bookingStatus === "Full" ||
         block.status === "LastSlot" || block.status === "Full" || block.status === "Overbooked",
@@ -738,11 +752,25 @@ export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onB
   );
   const showZeroPitHeaderPill = !forExport && totalZeroPitSlots > 0 && zeroPitOpenings.length > 0 && isTightOrBusyDay;
 
+  const waves = day && day.batches.length > 0 && (
+    <div aria-label={day.isPeakWaveMode ? "Departure waves" : undefined}
+      className={cn("grid grid-cols-2 gap-2", day.mode === "PeakHoliday" ? "sm:grid-cols-5" : "sm:grid-cols-4")}
+      style={forExport ? { gridTemplateColumns: `repeat(${day.batches.length}, minmax(0, 1fr))` } : undefined}>
+      {day.batches.map(block => (
+        <CapacitySlotCard key={block.batchCode} label={block.label}
+          block={peakWavesByCode && day.zeroPitBellyOpenings != null
+            ? { ...block, zeroPitBellySlots: waveOpeningCounts.get(block.batchCode) ?? 0 } : block}
+          forExport={forExport} navigation={navigation} peakMode={day.isPeakWaveMode} />
+      ))}
+    </div>
+  );
+
   return (
-    <section aria-label="Kitchen capacity" className="mb-3 space-y-2 rounded-lg border border-stone-200 bg-stone-50 p-3 print:hidden">
+    <section aria-label="Kitchen capacity" className={cn("mb-3 space-y-2 rounded-lg border border-stone-200 bg-stone-50 p-3", !forExport && "print:hidden")}>
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-black text-stone-900">🔥 {day ? `${day.branch.totalPits}-Pit` : "Kitchen"} Capacity {day && `· ${day.branch.name}`}</h2>
+          {day?.isPeakWaveMode && <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-950">🎄 Peak Wave Mode · {day.branch.totalPits} Pits / Wave (Max XXL)</span>}
           {heavyweightSummary && <span className="rounded-full border border-rose-900 bg-[#65152f] px-2.5 py-0.5 text-xs font-black text-white">🔥 Big Pigs: {heavyweightSummary}</span>}
           {showZeroPitHeaderPill && (
             <ZeroPitBellyHeaderPill totalSlots={totalZeroPitSlots} openings={zeroPitOpenings} navigation={navigation} />
@@ -759,6 +787,8 @@ export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onB
       </div>
       {!day && <p className="text-xs text-stone-600">{isError ? "Could not load live pit capacity." : "Loading pit capacity…"}</p>}
       {day?.isHalfDayHoliday && <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs font-bold text-amber-950">Dec 25 Half-Day Ops (Cooking until 12:00 NN)</p>}
+      {day?.isPeakWaveMode && waves}
+      {day?.isPeakWaveMode && <p className="text-xs font-semibold text-stone-700">Fire Timeline (Reference)</p>}
       {!!day?.hourlyLoads?.length && (
         <div className="flex items-start gap-2 text-xs">
           {hasHalfHours && (
@@ -781,29 +811,14 @@ export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onB
               const load = day.hourlyLoads?.find((candidate) => candidate.hour === hour);
               return load && <FireLoadPill key={halfHour.startTime} load={load} halfHour={halfHour} forExport={false} navigation={navigation}
                 sharedBellyStarts={sharedBellyStarts} date={day.date} timeline={timeline} pitLimit={day.branch.totalPits} isOwner={isOwner}
-                zeroPitOpenings={zeroPitOpenings} />;
+                zeroPitOpenings={zeroPitOpenings} peakMode={day.isPeakWaveMode} />;
             }) : day.hourlyLoads.map((load) => <FireLoadPill key={load.hour} load={load} forExport={forExport} navigation={navigation}
               sharedBellyStarts={sharedBellyStarts} date={day.date} timeline={timeline} pitLimit={day.branch.totalPits} isOwner={isOwner}
-              zeroPitOpenings={zeroPitOpenings} />)}
+              zeroPitOpenings={zeroPitOpenings} peakMode={day.isPeakWaveMode} />)}
           </div>
         </div>
       )}
-      {day && day.batches.length > 0 && (
-        <div
-          className={cn("grid grid-cols-2 gap-2", day.mode === "PeakHoliday" ? "sm:grid-cols-5" : "sm:grid-cols-4")}
-          style={forExport ? { gridTemplateColumns: `repeat(${day.batches.length}, minmax(0, 1fr))` } : undefined}
-        >
-          {day.batches.map((block) => (
-            <CapacitySlotCard
-              key={block.batchCode}
-              block={block}
-              label={block.label}
-              forExport={forExport}
-              navigation={navigation}
-            />
-          ))}
-        </div>
-      )}
+      {!day?.isPeakWaveMode && waves}
     </section>
   );
 }

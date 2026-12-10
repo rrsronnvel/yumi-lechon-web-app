@@ -67,7 +67,7 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
     ),
   );
   const visibleCollisions = isZeroPitBellyFit ? [] : result?.crossBatchCollisions ?? [];
-  const overrideLabel = result?.canFitWithOwnerSqueeze
+  const overrideLabel = result?.sizeCapBlocked ? "Approve Jumbo / S. Jumbo" : result?.canFitWithOwnerSqueeze
     ? `Allow Squeeze (up to ${day?.branch.maxSqueezeBelliesPerPit ?? 4} bellies/pit, ${result.squeezedProjectedPits}/${result.maxPits} pits)`
     : "Force-Book";
   const chooseSlot = (targetTime: string, riderDepartureTime: string, code?: string | null) => {
@@ -83,12 +83,13 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
       key={slot.slotCode}
       type="button"
       title={slot.reason}
-      aria-label={`${slot.label}, ${slot.status === "EarlySalang" ? "Early Salang" : slot.status}, ${slot.projectedPeakPits} of ${slot.maxPits} pits`}
+      aria-label={`${slot.label}${slot.departureRangeLabel ? `, ${slot.departureRangeLabel}` : ""}, ${slot.status === "EarlySalang" ? "Early Salang" : slot.status}, ${slot.projectedPeakPits} of ${slot.maxPits} pits`}
       aria-pressed={capacity.riderDepartureTime === toCapacityFormTime(date, slot.departureTime)}
       className={cn("rounded-md border px-2 py-1.5 text-left font-semibold aria-pressed:ring-2 aria-pressed:ring-stone-800 aria-pressed:ring-offset-1", slotStyle[slot.status].tone)}
       onClick={() => chooseRecommendation(slot, slot.slotCode)}
     >
       {slot.label} · {slotStyle[slot.status].icon} {slot.projectedPeakPits}/{slot.maxPits}
+      {slot.departureRangeLabel && <span className="block text-[11px] font-medium">{slot.departureRangeLabel}</span>}
     </button>
   );
 
@@ -110,6 +111,9 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
         <div className="flex flex-wrap gap-1.5" aria-label="Departure recommendations for this cart">
           {recommendations.map(renderSlot)}
         </div>
+      )}
+      {result?.peakWaveLabel && result.departureRangeLabel && (
+        <p className="font-semibold text-stone-700">Departure / pickup wave · {result.peakWaveLabel} · {result.departureRangeLabel}</p>
       )}
       {day?.isHalfDayHoliday && <p className="font-semibold text-amber-900">Dec 25 Half-Day Ops (Cooking until 12:00 NN)</p>}
       <div aria-live="polite">
@@ -151,6 +155,9 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
           <p className="font-semibold text-amber-900">Live pit capacity is unavailable. Capacity will be checked when you save.</p>
         ) : null}
       </div>
+      {result?.sizeCapBlocked && <p role="alert" className="rounded-md border border-amber-300 bg-amber-50 p-2 font-bold text-amber-950">
+        Peak dates Dec 24, 25 &amp; 31 accept up to XXL only — Owner override required for Jumbo / S. Jumbo.
+      </p>}
       {Boolean(result?.piggybackedBellies) && !isZeroPitBellyFit && (
         <p className="font-medium text-stone-700">{result?.piggybackedBellies} {result?.piggybackedBellies === 1 ? "belly shares" : "bellies share"} pits with ≤M whole lechons.</p>
       )}
@@ -251,7 +258,7 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
             <input type="checkbox" checked={capacity.approved} onChange={(event) => capacity.setApproved(event.target.checked)} />
             {earlySalang ? `👑 Owner VIP Override: Approve Early Salang (${earlySalang})` : `👑 Owner Override: ${overrideLabel}`}
           </label>
-          {earlySalang && fullCapacity && <p className="font-medium text-stone-700">This approval also authorizes {overrideLabel}.</p>}
+          {earlySalang && (fullCapacity || result?.sizeCapBlocked) && <p className="font-medium text-stone-700">This approval also authorizes {overrideLabel}.</p>}
           {capacity.approved && <Input aria-label="Override note" placeholder="Override note (optional)" maxLength={250} value={capacity.reason} onChange={(event) => capacity.setReason(event.target.value)} />}
         </div>
       )}

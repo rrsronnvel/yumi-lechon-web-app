@@ -5,6 +5,7 @@ import type { SplitMotoAssignment } from '@/utils/splitMoto';
 import type { SuggestedPiggybackHost } from './useKitchenCapacity';
 
 export interface PiggybackPoleLink {
+  groupKey?: string | null;
   id: number;
   scheduleDate: string;
   branchId: number;

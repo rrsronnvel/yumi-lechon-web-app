@@ -1,3 +1,4 @@
+import { formatCreatedTime, getCreatedOrderTally, matchesCreatedOrderSearch } from '../utils/createdOrders';
 import React, { useCallback, useMemo, useState } from 'react';
 import {
   StyleSheet,
@@ -26,8 +27,46 @@ import WalkInBadge from '../components/orders/WalkInBadge';
 import { getHeavyweightSize } from '../utils/kitchenCapacity';
 import { getVisibleOrders, ORDER_PAGE_SIZE } from '../utils/orderListWindow';
 
+function CreatedDateCalendar({ month, selected, onMonthChange, onSelect }: {
+  month: string;
+  selected: string;
+  onMonthChange: (month: string) => void;
+  onSelect: (date: string) => void;
+}) {
+  const first = new Date(`${month}-01T00:00:00Z`);
+  const year = first.getUTCFullYear();
+  const monthIndex = first.getUTCMonth();
+  const offset = first.getUTCDay();
+  const days = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+  const moveMonth = (offset: number) =>
+    onMonthChange(new Date(Date.UTC(year, monthIndex + offset, 1)).toISOString().slice(0, 7));
+  return <View>
+    <View style={styles.createdControls}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Previous month"
+        style={styles.dateQuickButton} onPress={() => moveMonth(-1)}><Text>‹</Text></Pressable>
+      <Text style={styles.dateQuickButtonText}>{first.toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' })}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Next month"
+        style={styles.dateQuickButton} onPress={() => moveMonth(1)}><Text>›</Text></Pressable>
+    </View>
+    <View style={styles.calendarGrid}>
+      {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(label => (
+        <Text key={label} style={[styles.calendarCell, styles.dateQuickButtonText, { textAlign: 'center' }]}>{label}</Text>
+      ))}
+      {Array.from({ length: offset }, (_, index) => <View key={`blank-${index}`} style={styles.calendarCell} />)}
+      {Array.from({ length: days }, (_, index) => {
+        const date = `${month}-${String(index + 1).padStart(2, '0')}`;
+        return <Pressable key={date} style={styles.calendarCell} accessibilityRole="button"
+          accessibilityLabel={date} accessibilityState={{ selected: date === selected }} onPress={() => onSelect(date)}>
+          <Text style={date === selected ? styles.bookedTime : styles.dateQuickButtonText}>{index + 1}</Text>
+        </Pressable>;
+      })}
+    </View>
+  </View>;
+}
+
 type SmartPillKey =
   | 'upcoming'
+  | 'created-date'
   | 'today'
   | 'tomorrow'
   | 'balance-due'
@@ -55,6 +94,7 @@ const EMPTY_BALANCE_GROUPS: Record<BalanceSubFilter, OrderDirectoryDto[]> = {
 
 const FILTER_PILLS: FilterPillConfig[] = [
   { key: 'upcoming', label: '📅 Upcoming', serverTab: 'upcoming' },
+  { key: 'created-date', label: '🆕 Created', serverTab: 'created-date' },
   { key: 'today', label: '🔥 Today Only', serverTab: 'upcoming' },
   { key: 'tomorrow', label: '☀️ Tomorrow', serverTab: 'upcoming' },
   { key: 'balance-due', label: '💵 Balance Due', serverTab: 'balance-due' },
@@ -264,12 +304,15 @@ const renderCustodyPill = (order: OrderDirectoryDto) => {
 const OrderListCard = React.memo(function OrderListCard({
   item,
   onSelect,
+  showCreatedTime,
 }: {
   item: OrderDirectoryDto;
+  showCreatedTime: boolean;
   onSelect: (order: OrderDirectoryDto) => void;
 }) {
   const handlePress = useCallback(() => onSelect(item), [item, onSelect]);
   const schedule = formatCardSchedule(item.targetDeliveryTime);
+  const bookedTime = showCreatedTime && formatCreatedTime(item.createdAt);
   const balanceDue = Number(item.balanceDue || 0);
   const isPaid = balanceDue <= 0;
   const isDraft = Boolean(item.isDraft);
@@ -421,6 +464,7 @@ const OrderListCard = React.memo(function OrderListCard({
               </View>
             )}
           </View>
+          {bookedTime && <Text style={styles.bookedTime}>Booked {bookedTime} PH</Text>}
           {item.isTimeTbd && item.targetDeliveryTime ? (
             <View style={styles.timeTbdPill}>
               <Text style={styles.timeTbdPillText}>🕒 Time TBD</Text>
@@ -476,6 +520,7 @@ const OrderListCard = React.memo(function OrderListCard({
 });
 
 interface OrderDirectoryListProps {
+  showCreatedTime: boolean;
   orders: OrderDirectoryDto[];
   isRefreshing: boolean;
   onRefresh: () => void;
@@ -486,6 +531,7 @@ const orderKey = (order: OrderDirectoryDto) => String(order.id);
 
 const OrderDirectoryList = React.memo(function OrderDirectoryList({
   orders,
+  showCreatedTime,
   isRefreshing,
   onRefresh,
   onSelect,
@@ -495,9 +541,9 @@ const OrderDirectoryList = React.memo(function OrderDirectoryList({
   const loadMore = useCallback(() => setPage((current) => current + 1), []);
   const renderOrder = useCallback(
     ({ item }: ListRenderItemInfo<OrderDirectoryDto>) => (
-      <OrderListCard item={item} onSelect={onSelect} />
+      <OrderListCard item={item} onSelect={onSelect} showCreatedTime={showCreatedTime} />
     ),
-    [onSelect],
+    [onSelect, showCreatedTime],
   );
 
   return (
@@ -561,6 +607,10 @@ export default function OrdersScreen({
   const [activePill, setActivePill] = useState<SmartPillKey>('upcoming');
   const [heavyweightsOnly, setHeavyweightsOnly] = useState(false);
   const [selectedDate, setSelectedDate] = useState('');
+  const [createdDate, setCreatedDate] = useState('');
+  const [calendarMonth, setCalendarMonth] = useState('');
+  const isCreatedView = activePill === 'created-date';
+  const creationDay = createdDate || philippineDateFromNow();
   const [balanceSubFilter, setBalanceSubFilter] = useState<BalanceSubFilter>('due-today');
   const [selection, setSelection] = useState<{
     id: number;
@@ -589,18 +639,17 @@ export default function OrdersScreen({
     isError,
     refetch,
   } = useOrdersDirectory(
-    debouncedSearch,
+    isCreatedView ? '' : debouncedSearch,
     currentServerTab,
-    activeDateFilter,
+    isCreatedView ? creationDay : activeDateFilter,
     isActive && activeView === 'directory',
   );
+  const createdTally = useMemo(() => getCreatedOrderTally(isCreatedView ? directoryOrders ?? [] : []), [isCreatedView, directoryOrders]);
   const rawOrders = useMemo(() => {
     if (activeView !== 'directory' || !directoryOrders) return EMPTY_ORDERS;
-    if (!heavyweightsOnly) return directoryOrders;
-
-    return directoryOrders.filter((order) => order.items?.some((item) =>
-      getHeavyweightSize(item.fulfilledCategoryName?.trim() || item.categoryName)));
-  }, [activeView, directoryOrders, heavyweightsOnly]);
+    return directoryOrders.filter(order => (!isCreatedView || matchesCreatedOrderSearch(order, debouncedSearch)) &&
+      (!heavyweightsOnly || order.items?.some(item => getHeavyweightSize(item.fulfilledCategoryName?.trim() || item.categoryName))));
+  }, [activeView, directoryOrders, heavyweightsOnly, isCreatedView, debouncedSearch]);
 
   const balanceGroups = useMemo(() => {
     if (activePill !== 'balance-due' || rawOrders.length === 0) return EMPTY_BALANCE_GROUPS;
@@ -736,7 +785,7 @@ export default function OrdersScreen({
             </View>
           </View>
 
-          <View style={styles.dateFilterBar}>
+          {!isCreatedView && <View style={styles.dateFilterBar}>
             <Pressable style={styles.dateNavButton} onPress={() => setSelectedDate(shiftDate(selectedDate, -1))}>
               <Text style={styles.dateNavButtonText}>&lt;</Text>
             </Pressable>
@@ -766,7 +815,7 @@ export default function OrdersScreen({
                 <Text style={styles.dateClearButtonText}>✕ Clear</Text>
               </Pressable>
             ) : null}
-          </View>
+          </View>}
 
           {/* Horizontal Scrollable Filter Pills */}
           <View style={styles.pillsWrapper}>
@@ -806,6 +855,31 @@ export default function OrdersScreen({
               })}
             </ScrollView>
           </View>
+
+          {isCreatedView && <View style={styles.createdBar}>
+            <View style={styles.createdControls}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Choose created date (PH)"
+                style={styles.dateQuickButton} onPress={() => setCalendarMonth(current => current ? '' : creationDay.slice(0, 7))}>
+                <Text style={styles.dateQuickButtonText}>📅 {creationDay} PH</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.dateQuickButton}
+                onPress={() => { setCreatedDate(''); setCalendarMonth(''); }}>
+                <Text style={styles.dateQuickButtonText}>Today</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.dateQuickButton}
+                onPress={() => { setCreatedDate(philippineDateFromNow(-1)); setCalendarMonth(''); }}>
+                <Text style={styles.dateQuickButtonText}>Yesterday</Text>
+              </Pressable>
+            </View>
+            {calendarMonth !== '' && <CreatedDateCalendar month={calendarMonth} selected={creationDay}
+              onMonthChange={setCalendarMonth} onSelect={day => { setCreatedDate(day); setCalendarMonth(''); }} />}
+            {!isLoading && <View style={styles.createdControls} accessibilityLabel="Daily encoding tally">
+              <Text style={styles.dateQuickButtonText}>Total {createdTally.total} · Whole {createdTally.whole} · Bellies {createdTally.bellies}</Text>
+              {createdTally.admins.map(([admin, count]) => (
+                <Text key={admin} style={styles.bookedTime}>{admin} · {count}</Text>
+              ))}
+            </View>}
+          </View>}
 
           {/* Secondary Horizontal Scrollable Sub-Pills for Balance Due */}
           {activePill === 'balance-due' && (
@@ -917,7 +991,8 @@ export default function OrdersScreen({
             </View>
           ) : (
             <OrderDirectoryList
-              key={JSON.stringify([debouncedSearch, activePill, activeDateFilter, heavyweightsOnly, balanceSubFilter])}
+              key={JSON.stringify([debouncedSearch, activePill, isCreatedView ? creationDay : activeDateFilter, heavyweightsOnly, balanceSubFilter])}
+              showCreatedTime={isCreatedView}
               orders={filteredOrders}
               isRefreshing={isRefetching}
               onRefresh={refreshDirectory}
@@ -1022,6 +1097,11 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#44403C',
   },
+  createdBar: { backgroundColor: '#F0F9FF', padding: 8, borderRadius: 8, marginBottom: 8, gap: 6 },
+  createdControls: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  bookedTime: { alignSelf: 'flex-start', color: '#075985', backgroundColor: '#E0F2FE', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, fontSize: 11, fontWeight: '700' },
+  calendarCell: { width: '14.28%', paddingVertical: 6, alignItems: 'center' },
+  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap' },
   dateFilterBar: {
     flexDirection: 'row',
     alignItems: 'center',

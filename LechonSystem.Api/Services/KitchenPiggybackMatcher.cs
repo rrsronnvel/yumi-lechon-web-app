@@ -60,6 +60,44 @@ internal static class KitchenPiggybackMatcher
             ? parsed.ToTimeSpan()
             : TimeSpan.FromHours(3);
 
+    internal sealed record PeakDepartureWave(int Index, int AnchorHour, int StartHour, int EndHour, string RangeLabel)
+    {
+        public string Code => $"PEAK_B{Index + 1}";
+    }
+
+    private static readonly PeakDepartureWave[] FullPeakDay =
+    [
+        new(0, 7, 0, 10, "3:00–9:59 AM"),
+        new(1, 10, 10, 14, "10:00–1:59 PM"),
+        new(2, 14, 14, 17, "2:00–4:59 PM"),
+        new(3, 17, 17, 20, "5:00–7:59 PM"),
+        new(4, 20, 20, 24, "8:00 PM+")
+    ];
+
+    private static readonly PeakDepartureWave[] ChristmasDay =
+        [.. FullPeakDay.Take(3), new(3, 17, 17, 24, "5:00 PM+")];
+
+    internal static bool IsPeakWaveDay(DateTime day) => day.Month == 12 && day.Day is 24 or 25 or 31;
+
+    internal static IReadOnlyList<PeakDepartureWave> PeakDepartureWaves(bool halfDay) =>
+        halfDay ? ChristmasDay : FullPeakDay;
+
+    internal static PeakDepartureWave ResolvePeakWave(TimeSpan departureClock, bool halfDay) =>
+        PeakDepartureWaves(halfDay).First(wave => departureClock < TimeSpan.FromHours(wave.EndHour));
+
+    internal sealed record PeakPole(string GroupKey, DateTime KitchenDate, DateTime Salang, DateTime Tahi,
+        IReadOnlyList<int> ScheduleIds, string Label = "");
+
+    internal static string PeakPoleKey(int branchId, DateTime day, int wave, IEnumerable<int> scheduleIds) =>
+        $"peak-{branchId}-{day:yyyyMMdd}-{wave + 1}-{string.Join("-", scheduleIds.Order())}";
+
+    internal static Dictionary<string, PeakPole> LabelPeakPoles(IEnumerable<PeakPole> poles) => poles
+        .GroupBy(pole => pole.KitchenDate)
+        .SelectMany(day => day.OrderBy(pole => pole.Salang).ThenBy(pole => pole.Tahi)
+            .ThenBy(pole => pole.ScheduleIds.Min()).ThenBy(pole => pole.GroupKey, StringComparer.Ordinal)
+            .Select((pole, index) => pole with { Label = FormatPoleLabel(index) }))
+        .ToDictionary(pole => pole.GroupKey);
+
     internal static string FormatPoleLabel(int zeroBasedIndex)
     {
         if (zeroBasedIndex < 0) zeroBasedIndex = 0;

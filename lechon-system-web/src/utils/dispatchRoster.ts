@@ -38,10 +38,19 @@ const timeValue = (value?: string | null): number => {
   return Number.isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
 };
 
+export function kitchenBellyPoleKey(item: RoastingScheduleItem): string | undefined {
+  const pole = item.bellyPoleGroup;
+  return pole?.groupKey
+    ? `${item.kitchenBranch ?? "CARMONA"}:${pole.groupKey}:${pole.syncedSalangTime}:${pole.syncedTahiTime}`
+    : undefined;
+}
+
 function compareRoastRows(a: RoastingScheduleItem, b: RoastingScheduleItem): number {
-  const salangDiff = timeValue(a.salangStartTime ?? a.tahiStartTime) - timeValue(b.salangStartTime ?? b.tahiStartTime);
+  const salang = (row: RoastingScheduleItem) => row.piggybackLink?.syncedSalangTime ?? row.bellyPoleGroup?.syncedSalangTime ?? row.salangStartTime ?? row.tahiStartTime;
+  const tahi = (row: RoastingScheduleItem) => row.piggybackLink?.syncedTahiTime ?? row.bellyPoleGroup?.syncedTahiTime ?? row.tahiStartTime;
+  const salangDiff = timeValue(salang(a)) - timeValue(salang(b));
   if (salangDiff !== 0) return salangDiff;
-  const tahiDiff = timeValue(a.tahiStartTime) - timeValue(b.tahiStartTime);
+  const tahiDiff = timeValue(tahi(a)) - timeValue(tahi(b));
   if (tahiDiff !== 0) return tahiDiff;
   const itemDiff = (a.orderItemId ?? a.id) - (b.orderItemId ?? b.id);
   if (itemDiff !== 0) return itemDiff;
@@ -106,7 +115,7 @@ export function sortAndNumberKitchenRoster(items: RoastingScheduleItem[]): Rende
   const bellyGroupRowsByKey = new Map<string, RoastingScheduleItem[]>();
   for (const row of roastRows) {
     if (pairedBellies.has(row) || bellyByHostItem.has(row)) continue;
-    const groupKey = row.bellyPoleGroup?.groupKey;
+    const groupKey = kitchenBellyPoleKey(row);
     if (!groupKey) continue;
     const list = bellyGroupRowsByKey.get(groupKey) ?? [];
     list.push(row);
@@ -229,15 +238,16 @@ export interface KitchenRosterLookup {
   quantity: number;
   poleLabel?: string | null;
   isBellyPole?: boolean;
+  groupKey?: string | null;
 }
 
 const normalizeReference = (value?: string) => value?.trim().replace(/^#/, "").toUpperCase();
 const sameClock = (left?: string | null, right?: string | null) =>
   Boolean(left && right && left.slice(0, 16) === right.slice(0, 16));
 
-function kitchenPoleKey(row: RenderedKitchenRow) {
-  if (row.isLockedHost || row.isLockedBelly) return `whole-${row.item.piggybackLink?.id}`;
-  if (row.bellyPolePosition) return `belly-${row.item.bellyPoleGroup?.groupKey}`;
+export function kitchenPoleKey(row: RenderedKitchenRow) {
+  if (row.isLockedHost || row.isLockedBelly) return `pole-${row.item.piggybackLink?.groupKey ?? row.item.piggybackLink?.id}`;
+  if (row.bellyPolePosition) return `belly-pole-${kitchenBellyPoleKey(row.item)}`;
 }
 
 export function findKitchenRosterTarget(rows: RenderedKitchenRow[], lookup: KitchenRosterLookup): KitchenRosterTarget | undefined {
@@ -250,7 +260,11 @@ export function findKitchenRosterTarget(rows: RenderedKitchenRow[], lookup: Kitc
   if (candidates.length === 0) return;
 
   let matches: RenderedKitchenRow[];
-  if (lookup.isBellyPole || lookup.poleLabel) {
+  const keyedPole = lookup.groupKey ? candidates.find(({ item }) =>
+    (item.bellyPoleGroup?.groupKey ?? item.piggybackLink?.groupKey) === lookup.groupKey) : undefined;
+  if (keyedPole) {
+    matches = [keyedPole];
+  } else if (lookup.isBellyPole || lookup.poleLabel) {
     // Match the member orders too, since Auto pole lettering can differ between the board and roster.
     const groupCandidates = candidates.filter((row) => {
       if (!lookup.isBellyPole) return row.isLockedBelly || row.isLockedHost;

@@ -53,7 +53,7 @@ export function useKitchenCapacityBooking({
   const evaluation = useKitchenCapacityEvaluation(request);
   const result = evaluation.data;
   const approvalKey = JSON.stringify([
-    request, result?.projectedPits, result?.maxPits,
+    request, result?.batchCode, result?.projectedPits, result?.maxPits, result?.blockedHeavyweightSizes,
     result?.violatesEarliestSalang, result?.computedSalangTime, result?.earliestAllowedSalangTime,
   ]);
   const { approved, blocked } = getCapacityApproval(result, isOwner, approval === approvalKey);
@@ -90,7 +90,7 @@ export function useKitchenCapacityBooking({
     },
     orderFields: {
       kitchenBranch: branch,
-      kitchenBatchCode: enabled ? activeBatch ?? null : null,
+      kitchenBatchCode: enabled ? (result?.isPeakWaveMode ? result.batchCode : activeBatch ?? null) : null,
       capacityOverrideApproved: enabled && approved,
       capacityOverrideReason: enabled && approved ? reason.trim() || null : null,
     },

@@ -20,6 +20,7 @@ export interface CapacitySlot extends CapacityTiming {
 export type RecommendationStatus = 'Open' | 'Limited' | 'Full' | 'EarlySalang';
 
 interface SlotRecommendation {
+  departureRangeLabel?: string | null;
   slotCode: string;
   label: string;
   departureTime: string;
@@ -252,6 +253,12 @@ interface CrossBatchCollision {
 }
 
 export interface CapacityEvaluation {
+  peakWaveLabel?: string | null;
+  departureRangeLabel?: string | null;
+  isPeakWaveMode?: boolean;
+  sizeCapBlocked?: boolean;
+  maxAllowedPeakSize?: string | null;
+  blockedHeavyweightSizes?: string[] | null;
   branchCode: string;
   batchCode: string | null;
   currentPits: number;
@@ -341,7 +348,7 @@ export function getKitchenBatchSlot(
 }
 
 export const needsCapacityApproval = (evaluation: CapacityEvaluation | undefined): boolean =>
-  Boolean(evaluation?.requiresOwnerOverride || evaluation?.violatesEarliestSalang);
+  Boolean(evaluation?.sizeCapBlocked || evaluation?.requiresOwnerOverride || evaluation?.violatesEarliestSalang);
 
 export const isCapacityBlocked = (
   evaluation: CapacityEvaluation | undefined,

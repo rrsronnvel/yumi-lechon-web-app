@@ -26,7 +26,7 @@ namespace LechonSystem.Api.Services
         }
 
         // --- Your existing Reservation State Machine Logic ---
-        public async Task CreatePendingReservationAsync(int orderId, int itemCategoryId, DateTime reservationDate, bool isTrustedCustomer, decimal downpayment)
+        public async Task CreatePendingReservationAsync(int orderId, int itemCategoryId, DateTime reservationDate, bool isTrustedCustomer, decimal downpayment, int quantity = 1)
         {
             // 1. Default to Pending (Normal Reservation waiting for GCash)
             ReservationStatus initialStatus = ReservationStatus.Pending; // (Or PendingPayment if that is your exact Enum name)
@@ -38,16 +38,16 @@ namespace LechonSystem.Api.Services
             }
 
             // 3. Create the reservation using our calculated status
-            var reservation = new InventoryReservation
+            var reservations = Enumerable.Range(0, quantity).Select(_ => new InventoryReservation
             {
                 OrderId = orderId,
                 ItemCategoryId = itemCategoryId,
                 ReservationDate = reservationDate,
                 Status = initialStatus,
                 ReservationStatus = initialStatus
-            };
+            });
 
-            _context.InventoryReservations.Add(reservation);
+            _context.InventoryReservations.AddRange(reservations);
             await _context.SaveChangesAsync();
         }
 

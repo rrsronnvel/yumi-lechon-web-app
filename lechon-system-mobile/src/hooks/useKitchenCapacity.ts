@@ -11,6 +11,7 @@ interface KitchenBranch {
 }
 
 export interface KitchenBatch {
+  departureRangeLabel?: string | null;
   batchCode: string;
   label: string;
   anchorTime: string;
@@ -132,10 +133,15 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
     retry: 1,
   });
   const projection = request ? evaluation.data : undefined;
+  const activeBatchCode = projection?.isPeakWaveMode ? projection.batchCode : batchCode;
   const requestKey = JSON.stringify([
     request,
     projection?.branchCode,
     projection?.batchCode,
+    projection?.blockedHeavyweightSizes,
+    projection?.requiresOwnerOverride,
+    projection?.projectedPits,
+    projection?.maxPits,
     projection?.violatesEarliestSalang ? projection.computedSalangTime : null,
     projection?.violatesEarliestSalang ? projection.earliestAllowedSalangTime : null,
   ]);
@@ -160,10 +166,10 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
     approved,
     reason: approved ? approval?.reason ?? '' : '',
     branchCode: branchCode ?? day.data?.branch.code,
-    batchCode,
+    batchCode: activeBatchCode,
     orderFields: {
       kitchenBranch: branchCode ?? day.data?.branch.code,
-      kitchenBatchCode: enabled ? batchCode : null,
+      kitchenBatchCode: enabled ? activeBatchCode : null,
       capacityOverrideApproved: approved,
       capacityOverrideReason: approved ? approval?.reason.trim() || null : null,
     },

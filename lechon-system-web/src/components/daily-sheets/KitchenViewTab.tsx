@@ -16,7 +16,7 @@ import {
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
-import { countKitchenRoster, getKitchenRosterRows, groupRiderRoster, kitchenRowKey, rosterNeedsDownpayment, type RenderedKitchenRow } from "@/utils/dispatchRoster";
+import { countKitchenRoster, getKitchenRosterRows, groupRiderRoster, kitchenPoleKey, kitchenRowKey, rosterNeedsDownpayment, type RenderedKitchenRow } from "@/utils/dispatchRoster";
 import { formatDispatchLocation } from "@/utils/fulfillmentAddress";
 import { getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
 import { formatCapacityTime } from "@/utils/kitchenCapacity";
@@ -243,13 +243,7 @@ export function KitchenViewTab({
         data-kitchen-row={jumpTarget ? rowKey : undefined}
         data-capacity-spotlight={spotlight ? "" : undefined}
         data-export-row-index={globalRowIndex}
-        data-export-group-key={
-          isLockedPoleRow && item.piggybackLink
-            ? `pole-${item.piggybackLink.id}`
-            : isBellyPoleRow && item.bellyPoleGroup
-            ? `belly-pole-${item.bellyPoleGroup.groupKey}`
-            : undefined
-        }
+        data-export-group-key={kitchenPoleKey(row)}
         style={polePalette ? { backgroundColor: polePalette.tintBgHex } : undefined}
         className={`${
           polePalette

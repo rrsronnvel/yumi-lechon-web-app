@@ -14,6 +14,7 @@ public class OrderDirectoryItemDto
 public class OrderDirectoryDto
 {
     public int Id { get; set; }
+    public DateTime CreatedAt { get; set; }
     public string OrderReference { get; set; } = string.Empty;
     public bool IsDraft { get; set; } = false;
     public bool IsTimeTbd { get; set; } = false;
