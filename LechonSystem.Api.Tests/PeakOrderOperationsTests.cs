@@ -106,12 +106,150 @@ public class PeakOrderOperationsTests
         Assert.Equal(2, sheet.Items.Count(row => row.PiggybackLink?.GroupKey == lockedKey));
         Assert.Equal(2, sheet.Items.Count(row => row.BellyPoleGroup?.GroupKey == bellyKey));
         Assert.Equal(3, summary.Batches[0].UsedPits);
-        Assert.Equal(3, summary.Batches[1].UsedPits);
+        Assert.Equal(1, summary.Batches[1].UsedPits);
         Assert.Equal(4, summary.PeakConcurrentPits);
         var evaluation = await fixture.Capacity.EvaluateAsync(cutoff, cutoff, FulfillmentType.Pickup,
             "CARMONA", null, [new(7, 1)], null);
-        Assert.Equal(3, evaluation.CurrentPits);
-        Assert.Equal(4, evaluation.ProjectedPits);
+        Assert.Equal(1, evaluation.CurrentPits);
+        Assert.Equal(2, evaluation.ProjectedPits);
+    }
+
+    [Fact]
+    public async Task PeakCrossWaveManualPairingPairsBatch3BellyOntoBatch4HostWithoutDoubleCounting()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var day = new DateTime(2026, 12, 31);
+        var date = DateOnly.FromDateTime(day);
+        var salang = day.AddHours(13.5); // 01:30 PM
+        var batch3Belly = PeakRoast(day.AddHours(16), 12, 1, salang); // 4:00 PM Dep (Batch 3), Belly 4kg
+        batch3Belly.OrderReference = "120326-001";
+        batch3Belly.CustomerName = "Angel Vallescas";
+        var batch4Host = PeakRoast(day.AddHours(17), 4, 1, salang); // 5:00 PM Dep (Batch 4), M Whole
+        batch4Host.OrderReference = "110526-011";
+        batch4Host.CustomerName = "Jeffrey Silvela";
+        fixture.Db.Orders.AddRange(batch3Belly, batch4Host);
+        await fixture.Db.SaveChangesAsync();
+
+        var beforeSheet = await fixture.Scheduling.GetDailySheetsAsync(day);
+        var bellyRow = Assert.Single(beforeSheet.Items, row => row.IsBelly && row.OrderId == batch3Belly.Id);
+        var hostRow = Assert.Single(beforeSheet.Items, row => !row.IsBelly && row.OrderId == batch4Host.Id);
+        var candidate = Assert.Single(bellyRow.PiggybackCandidates!);
+        Assert.Equal(batch4Host.Id, candidate.HostOrderId);
+        Assert.Equal("HostExact", candidate.MatchType);
+        Assert.Equal(0, candidate.HostShiftMinutes);
+        Assert.Equal(0, candidate.BellyShiftMinutes);
+
+        var created = await fixture.Scheduling.CreatePiggybackPoleLinkAsync(new CreatePiggybackPoleLinkRequest(
+            date,
+            batch4Host.Id,
+            1,
+            batch3Belly.Id,
+            1,
+            hostRow.Id,
+            bellyRow.Id));
+        Assert.Equal("HostExact", created.MatchType);
+        Assert.Equal(0, created.HostShiftMinutes);
+        Assert.Equal(0, created.BellyShiftMinutes);
+        Assert.Equal(salang, created.SyncedSalangTime);
+
+        var summary = await fixture.Capacity.GetDayAsync(date, "CARMONA", default);
+        var afterSheet = await fixture.Scheduling.GetDailySheetsAsync(day);
+        var lockedBatch3 = Assert.Single(summary.Batches[2].LockedPoleItems!);
+        var lockedBatch4 = Assert.Single(summary.Batches[3].LockedPoleItems!);
+        Assert.NotNull(lockedBatch3.GroupKey);
+        Assert.Equal(lockedBatch3.GroupKey, lockedBatch4.GroupKey);
+        Assert.Equal("POLE A", lockedBatch3.PoleLabel);
+        Assert.Equal(lockedBatch3.PoleLabel, lockedBatch4.PoleLabel);
+        Assert.Equal(2, afterSheet.Items.Count(row => row.PiggybackLink?.GroupKey == lockedBatch3.GroupKey));
+        Assert.All(afterSheet.Items, row => Assert.Equal("POLE A", row.PiggybackLink?.PoleLabel));
+
+        // 0 extra pits in Batch 3 (Belly's wave), 1 shared pit in Batch 4 (Host's wave)
+        Assert.Equal(0, summary.Batches[2].UsedPits);
+        Assert.Equal(1, summary.Batches[2].PiggybackedBellies);
+        Assert.Equal(1, summary.Batches[3].UsedPits);
+        Assert.Equal(summary.TotalZeroPitBellySlots, summary.Batches.Sum(wave => wave.ZeroPitBellySlots));
+
+        var evalBatch3 = await fixture.Capacity.EvaluateAsync(day.AddHours(16), day.AddHours(16),
+            FulfillmentType.Pickup, "CARMONA", null, [new(4, 1)], null);
+        Assert.Equal("PEAK_B3", evalBatch3.BatchCode);
+        Assert.Equal(0, evalBatch3.CurrentPits);
+        Assert.Equal(1, evalBatch3.ProjectedPits);
+
+        var evalBatch4 = await fixture.Capacity.EvaluateAsync(day.AddHours(17), day.AddHours(17),
+            FulfillmentType.Pickup, "CARMONA", null, [new(4, 1)], null);
+        Assert.Equal("PEAK_B4", evalBatch4.BatchCode);
+        Assert.Equal(1, evalBatch4.CurrentPits);
+        Assert.Equal(2, evalBatch4.ProjectedPits);
+    }
+
+    [Fact]
+    public async Task PeakMultiBellySameOrderKeepsSecondBellyPairableWhenFirstIsLockedOrOptedOut()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var day = new DateTime(2026, 12, 31);
+        var date = DateOnly.FromDateTime(day);
+        var multiBelly = PeakRoast(day.AddHours(16), 12, 2, day.AddHours(13.5)); // 2x Belly 4kg, 4:00 PM Dep (Batch 3)
+        multiBelly.OrderReference = "120326-001";
+        multiBelly.CustomerName = "Angel Vallescas";
+        var batch3Host = PeakRoast(day.AddHours(16.75), 4, 1, day.AddHours(13.25)); // 4:45 PM Dep (Batch 3), 1:15 PM Salang
+        batch3Host.OrderReference = "112526-004";
+        batch3Host.CustomerName = "Junalyn A Vallina";
+        var batch4Host = PeakRoast(day.AddHours(17), 4, 1, day.AddHours(13.5)); // 5:00 PM Dep (Batch 4), 1:30 PM Salang
+        batch4Host.OrderReference = "110526-011";
+        batch4Host.CustomerName = "Jeffrey Silvela";
+        fixture.Db.Orders.AddRange(multiBelly, batch3Host, batch4Host);
+        await fixture.Db.SaveChangesAsync();
+
+        var initialSheet = await fixture.Scheduling.GetDailySheetsAsync(day);
+        var belly1 = initialSheet.Items.Single(row => row.OrderId == multiBelly.Id && row.OrderUnitIndex == 1);
+        var belly2 = initialSheet.Items.Single(row => row.OrderId == multiBelly.Id && row.OrderUnitIndex == 2);
+        var host3 = initialSheet.Items.Single(row => row.OrderId == batch3Host.Id);
+        var host4 = initialSheet.Items.Single(row => row.OrderId == batch4Host.Id);
+
+        // Lock Belly 1/2 onto Batch 3 Host
+        await fixture.Scheduling.CreatePiggybackPoleLinkAsync(new CreatePiggybackPoleLinkRequest(
+            date,
+            batch3Host.Id,
+            1,
+            multiBelly.Id,
+            1,
+            host3.Id,
+            belly1.Id));
+
+        // Opt Belly 2/2 out of auto-grouping too — it must still expose Batch 4 Host
+        await fixture.Scheduling.SetBellyAutoGroupOptOutAsync(new SetBellyAutoGroupOptOutRequest(
+            date,
+            multiBelly.Id,
+            2,
+            true,
+            belly2.Id));
+
+        var midSheet = await fixture.Scheduling.GetDailySheetsAsync(day);
+        var belly1After = midSheet.Items.Single(row => row.OrderId == multiBelly.Id && row.OrderUnitIndex == 1);
+        var belly2After = midSheet.Items.Single(row => row.OrderId == multiBelly.Id && row.OrderUnitIndex == 2);
+        Assert.NotNull(belly1After.PiggybackLink);
+        Assert.Null(belly2After.PiggybackLink);
+        Assert.True(belly2After.IsBellyAutoGroupOptedOut);
+        var host4Candidate = Assert.Single(belly2After.PiggybackCandidates!);
+        Assert.Equal(batch4Host.Id, host4Candidate.HostOrderId);
+        Assert.Equal("HostExact", host4Candidate.MatchType);
+
+        // Lock Belly 2/2 onto Batch 4 Host
+        await fixture.Scheduling.CreatePiggybackPoleLinkAsync(new CreatePiggybackPoleLinkRequest(
+            date,
+            batch4Host.Id,
+            1,
+            multiBelly.Id,
+            2,
+            host4.Id,
+            belly2.Id));
+
+        var finalSummary = await fixture.Capacity.GetDayAsync(date, "CARMONA", default);
+        var finalSheet = await fixture.Scheduling.GetDailySheetsAsync(day);
+        var poleLabels = finalSheet.Items.Select(row => row.PiggybackLink?.PoleLabel).Where(label => label != null).Distinct().Order().ToList();
+        Assert.Equal(new[] { "POLE A", "POLE B" }, poleLabels);
+        Assert.Equal(1, finalSummary.Batches[2].UsedPits);
+        Assert.Equal(1, finalSummary.Batches[3].UsedPits);
     }
 
     [Fact]

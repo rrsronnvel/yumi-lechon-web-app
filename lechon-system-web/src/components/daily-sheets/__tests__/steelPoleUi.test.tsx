@@ -1018,4 +1018,195 @@ describe("Steel-Pole Belly Piggyback UI", () => {
       expect(document.body.textContent).toContain("4/4 Squeeze");
     });
   });
+
+  it("exposes cross-wave ≤M Whole hosts in PolePairingControls on Dec 31 Peak-Day Wave Mode when Belly 1/2 is locked", async () => {
+    const batch3Host: RoastingScheduleItem = {
+      ...baseHost,
+      id: 401,
+      orderId: 1001,
+      orderItemId: 601,
+      orderReference: "112526-004",
+      customerName: "Junalyn A Vallina",
+      size: "M",
+      minimumWeightKg: 22,
+      targetDeliveryTime: "2026-12-31T17:15:00",
+      riderDepartureTime: "2026-12-31T16:45:00",
+      tahiStartTime: "2026-12-31T12:15:00",
+      salangStartTime: "2026-12-31T13:15:00",
+      packagingStartTime: "2026-12-31T16:15:00",
+      piggybackLink: {
+        id: 77,
+        scheduleDate: "2026-12-31",
+        branchId: 1,
+        poleLabel: "POLE F",
+        matchType: "HostExact",
+        hostOrderId: 1001,
+        hostHeadIndex: 1,
+        hostScheduleId: 401,
+        hostOrderReference: "112526-004",
+        hostCustomerName: "Junalyn A Vallina",
+        hostSize: "M",
+        hostPriority: 1,
+        bellyOrderId: 1002,
+        bellyUnitIndex: 1,
+        bellyScheduleId: 402,
+        bellyOrderReference: "120326-001",
+        bellyCustomerName: "Angel Vallescas",
+        bellySize: "Belly 4kg",
+        bellyPriority: 2,
+        syncedTahiTime: "2026-12-31T12:15:00",
+        syncedSalangTime: "2026-12-31T13:15:00",
+        hostShiftMinutes: 0,
+        bellyShiftMinutes: -15,
+        bellyPullOffTime: "2026-12-31T15:15:00",
+      },
+    };
+    const belly1Locked: RoastingScheduleItem = {
+      ...baseHost,
+      id: 402,
+      orderId: 1002,
+      orderItemId: 602,
+      orderReference: "120326-001",
+      customerName: "Angel Vallescas",
+      isBelly: true,
+      size: "Belly 4kg",
+      minimumWeightKg: 4,
+      quantity: 2,
+      unitIndex: 1,
+      unitTotal: 2,
+      orderUnitIndex: 1,
+      targetDeliveryTime: "2026-12-31T16:30:00",
+      riderDepartureTime: "2026-12-31T16:00:00",
+      tahiStartTime: "2026-12-31T12:15:00",
+      salangStartTime: "2026-12-31T13:15:00",
+      packagingStartTime: "2026-12-31T15:30:00",
+      piggybackLink: batch3Host.piggybackLink,
+    };
+    const batch4HostJeffrey: RoastingScheduleItem = {
+      ...baseHost,
+      id: 403,
+      orderId: 1003,
+      orderItemId: 603,
+      orderReference: "110526-011",
+      customerName: "Jeffrey Silvela",
+      size: "M",
+      minimumWeightKg: 22,
+      targetDeliveryTime: "2026-12-31T17:30:00",
+      riderDepartureTime: "2026-12-31T17:00:00",
+      tahiStartTime: "2026-12-31T12:30:00",
+      salangStartTime: "2026-12-31T13:30:00",
+      packagingStartTime: "2026-12-31T16:30:00",
+    };
+    const batch4HostJay: RoastingScheduleItem = {
+      ...batch4HostJeffrey,
+      id: 404,
+      orderId: 1004,
+      orderItemId: 604,
+      orderReference: "120426-001",
+      customerName: "Jay Villapuz",
+    };
+    const belly2CrossWave: RoastingScheduleItem = {
+      ...belly1Locked,
+      id: 405,
+      unitIndex: 2,
+      orderUnitIndex: 2,
+      tahiStartTime: "2026-12-31T13:00:00",
+      salangStartTime: "2026-12-31T13:30:00",
+      piggybackLink: null,
+      piggybackCandidates: [
+        {
+          hostOrderId: 1003,
+          hostHeadIndex: 1,
+          hostScheduleId: 403,
+          hostOrderReference: "110526-011",
+          hostCustomerName: "Jeffrey Silvela",
+          hostSize: "M",
+          hostPriority: 3,
+          matchType: "HostExact",
+          hostBaseTahiTime: "2026-12-31T12:30:00",
+          hostBaseSalangTime: "2026-12-31T13:30:00",
+          syncedTahiTime: "2026-12-31T12:30:00",
+          syncedSalangTime: "2026-12-31T13:30:00",
+          diffMinutes: 0,
+          hostShiftMinutes: 0,
+          bellyShiftMinutes: 0,
+          bellyPullOffTime: "2026-12-31T15:30:00",
+        },
+        {
+          hostOrderId: 1004,
+          hostHeadIndex: 1,
+          hostScheduleId: 404,
+          hostOrderReference: "120426-001",
+          hostCustomerName: "Jay Villapuz",
+          hostSize: "M",
+          hostPriority: 4,
+          matchType: "HostExact",
+          hostBaseTahiTime: "2026-12-31T12:30:00",
+          hostBaseSalangTime: "2026-12-31T13:30:00",
+          syncedTahiTime: "2026-12-31T12:30:00",
+          syncedSalangTime: "2026-12-31T13:30:00",
+          diffMinutes: 0,
+          hostShiftMinutes: 0,
+          bellyShiftMinutes: 0,
+          bellyPullOffTime: "2026-12-31T15:30:00",
+        },
+      ],
+    };
+
+    rows = [batch3Host, belly1Locked, batch4HostJeffrey, batch4HostJay, belly2CrossWave];
+
+    await act(async () => {
+      root.render(
+        <AuthProvider>
+          <QueryClientProvider client={queryClient}>
+            <KitchenViewTab selectedDate="2026-12-31" mode="edit" canEdit />
+          </QueryClientProvider>
+        </AuthProvider>,
+      );
+    });
+
+    await waitFor(() => {
+      expect(container.textContent).toContain("POLE F");
+      expect(container.textContent).toContain("Belly 2/2");
+      expect(container.textContent).toContain("💡 Pair Pole (P3 · Host Exact)");
+    });
+
+    const pairTrigger = [...container.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("💡 Pair Pole (P3 · Host Exact)"),
+    );
+    expect(pairTrigger).toBeTruthy();
+
+    await act(async () => {
+      pairTrigger!.click();
+    });
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("#110526-011 · Jeffrey Silvela");
+      expect(document.body.textContent).toContain("#120426-001 · Jay Villapuz");
+      expect(document.body.textContent).toContain("Exact 0m match");
+    });
+
+    const jeffreyBtn = [...document.body.querySelectorAll("button")].find((btn) =>
+      btn.textContent?.includes("Jeffrey Silvela"),
+    );
+    expect(jeffreyBtn).toBeTruthy();
+    await act(async () => {
+      jeffreyBtn!.click();
+    });
+
+    await waitFor(() => {
+      expect(writes).toContainEqual({
+        method: "POST",
+        url: "/schedules/piggyback-links",
+        body: expect.objectContaining({
+          scheduleDate: "2026-12-31",
+          hostOrderId: 1003,
+          hostScheduleId: 403,
+          bellyOrderId: 1002,
+          bellyUnitIndex: 2,
+          bellyScheduleId: 405,
+        }),
+      });
+    });
+  });
 });

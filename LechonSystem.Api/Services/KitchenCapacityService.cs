@@ -396,10 +396,10 @@ public sealed class KitchenCapacityService(LechonDbContext context)
 
         foreach (var branch in branches)
         {
-            foreach (var wave in activeRows[branch.Code].GroupBy(row => PeakWaveFor(
-                row.TargetDeliveryTime, row.RiderDepartureTime, (FulfillmentType)row.Fulfillment)))
+            foreach (var dayGroup in activeRows[branch.Code].GroupBy(row => PeakWaveFor(
+                row.TargetDeliveryTime, row.RiderDepartureTime, (FulfillmentType)row.Fulfillment)?.Day))
             {
-                AddSuggestionsForSheet(wave.ToList(), branch);
+                AddSuggestionsForSheet(dayGroup.ToList(), branch);
             }
         }
 
@@ -2438,13 +2438,11 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     private static RoastLoad PeakWaveLoad(IReadOnlyList<RoastUnit> units, PairingResolution pairing)
     {
         var ids = units.Select(unit => unit.ScheduleId).ToHashSet();
-        // A locked pole still needs capacity in each bucket that contains one of its departures.
-        var sharedPits = pairing.LockedPairs.LongCount(pair =>
-            ids.Contains(pair.Belly.ScheduleId) && !ids.Contains(pair.Host.ScheduleId));
+        // Cross-wave locked poles count 1 pit in the Host's (or lead member's) wave and 0 extra pits in the partner's wave.
         return new(
             units.LongCount(unit => !unit.IsBelly),
             units.LongCount(unit => pairing.PairedBellyScheduleIds.Contains(unit.ScheduleId)),
-            sharedPits + pairing.BellyPoles.LongCount(pole => pole.Members.Any(member => ids.Contains(member.ScheduleId))),
+            pairing.BellyPoles.LongCount(pole => pole.Members.Count > 0 && ids.Contains(pole.Members[0].ScheduleId)),
             units.LongCount(unit => pairing.BellyPoleBellyScheduleIds.Contains(unit.ScheduleId)),
             pairing.StandaloneBellies.LongCount(unit => ids.Contains(unit.ScheduleId)));
     }
