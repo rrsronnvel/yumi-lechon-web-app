@@ -820,14 +820,6 @@ namespace LechonSystem.Api.Services
                     idx,
                     m.ScheduleId.HasValue && earlyApprovalByScheduleId.GetValueOrDefault(m.ScheduleId.Value));
 
-                var waveBySchedule = sheetRows.ToDictionary(row => row.Id, PeakWave);
-                bool SharesWave(DailySheetItemDto first, DailySheetItemDto second) =>
-                    waveBySchedule[first.Id] == waveBySchedule[second.Id];
-
-                bool EntirePoleSharesWave(DailySheetItemDto row, BellyPoleGroupDto pole) =>
-                    pole.Members.All(member => member.ScheduleId.HasValue &&
-                        waveBySchedule.GetValueOrDefault(member.ScheduleId.Value) == waveBySchedule[row.Id]);
-
                 foreach (var row in orderedBranch)
                 {
                     if (!row.IsBelly || row.PiggybackLink != null)
@@ -836,7 +828,7 @@ namespace LechonSystem.Api.Services
                     var rowBaseSalang = baseSalangById.GetValueOrDefault(row.Id);
                     var rowBaseTahi = baseTahiById.GetValueOrDefault(row.Id);
 
-                    // 1. <=M Whole Host candidates (works even from inside an Auto or Locked Belly Pole!)
+                    // 1. <=M Whole Host candidates (works even from inside an Auto or Locked Belly Pole, including cross-wave on peak dates!)
                     if (allowPiggyback && rowBaseSalang.HasValue && unusedHosts.Count > 0)
                     {
                         var effectiveBellyCatId = row.FulfilledItemCategoryId ?? row.BookedItemCategoryId;
@@ -844,7 +836,7 @@ namespace LechonSystem.Api.Services
                             ? bellyProfile.SalangDurationMinutes
                             : (row.MinimumWeightKg >= 5m ? 135 : 120);
 
-                        var candidates = unusedHosts.Where(host => SharesWave(row, host))
+                        var candidates = unusedHosts
                             .Select(host => new
                             {
                                 Host = host,
@@ -890,9 +882,9 @@ namespace LechonSystem.Api.Services
                     if (row.BellyPoleGroup != null)
                     {
                         // Inside an existing Belly-Only Pole: suggest nearby ungrouped bellies to add (up to 4/4 squeeze)
-                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap && EntirePoleSharesWave(row, row.BellyPoleGroup))
+                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap)
                         {
-                            foreach (var other in singleUngroupedBellies.Where(other => SharesWave(row, other)))
+                            foreach (var other in singleUngroupedBellies)
                             {
                                 var combinedMembers = row.BellyPoleGroup.Members
                                     .Concat([ToBaselineMemberDto(other)])
@@ -928,7 +920,7 @@ namespace LechonSystem.Api.Services
                     {
                         // Ungrouped / opted-out belly: suggest nearby Belly-Only Poles with room OR combining with another single belly
                         var selfMember = ToBaselineMemberDto(row);
-                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap && EntirePoleSharesWave(row, p)))
+                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap))
                         {
                             var combinedMembers = pole.Members
                                 .Concat([selfMember])
@@ -959,7 +951,7 @@ namespace LechonSystem.Api.Services
                                 PreviewMembers: previewMembers));
                         }
 
-                        foreach (var other in singleUngroupedBellies.Where(o => o.Id != row.Id && SharesWave(row, o)))
+                        foreach (var other in singleUngroupedBellies.Where(o => o.Id != row.Id))
                         {
                             var combinedMembers = new[] { selfMember, ToBaselineMemberDto(other) }
                                 .OrderBy(m => m.BaseSalangTime)
@@ -2718,8 +2710,8 @@ namespace LechonSystem.Api.Services
 
             ValidateOrderForScheduleDate(hostOrder, request.ScheduleDate, "Host");
             ValidateOrderForScheduleDate(bellyOrder, request.ScheduleDate, "Belly");
-            if (PeakWave(hostOrder) != PeakWave(bellyOrder))
-                throw new ArgumentException("Host and Belly must belong to the same peak departure wave.");
+            if (PeakWave(hostOrder)?.Day != PeakWave(bellyOrder)?.Day)
+                throw new ArgumentException("Host and Belly must belong to the same roasting date.");
 
             if (!string.Equals(hostOrder.KitchenBranch, bellyOrder.KitchenBranch, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Host and Belly must belong to the same roasting branch.");
@@ -2961,8 +2953,8 @@ namespace LechonSystem.Api.Services
                     throw new ArgumentException("Duplicate belly units cannot be placed on the same steel pole.");
                 resolvedUnits.Add((order, bellyUnit));
             }
-            if (resolvedUnits.Select(entry => PeakWave(entry.Order)).Distinct().Count() > 1)
-                throw new ArgumentException("Bellies sharing a steel pole must belong to the same peak departure wave.");
+            if (resolvedUnits.Select(entry => PeakWave(entry.Order)?.Day).Distinct().Count() > 1)
+                throw new ArgumentException("Bellies sharing a steel pole must belong to the same roasting date.");
 
             var branch = await _context.KitchenBranches
                 .AsNoTracking()
