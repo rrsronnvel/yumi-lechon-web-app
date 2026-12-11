@@ -4,10 +4,38 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LechonSystem.Api.Models;
 
 namespace LechonSystem.Api.Common;
+
+public sealed class PromoSplitRow
+{
+    [JsonPropertyName("promoPackageCode")]
+    public string PromoPackageCode { get; set; } = string.Empty;
+
+    [JsonPropertyName("promoPackageLabel")]
+    public string? PromoPackageLabel { get; set; }
+
+    [JsonPropertyName("group")]
+    public string? Group { get; set; }
+
+    [JsonPropertyName("pigCount")]
+    public int PigCount { get; set; }
+
+    [JsonPropertyName("discountAmount")]
+    public decimal DiscountAmount { get; set; }
+
+    [JsonPropertyName("rawInnards")]
+    public bool RawInnards { get; set; }
+
+    [JsonPropertyName("isCustomized")]
+    public bool IsCustomized { get; set; }
+
+    [JsonPropertyName("counts")]
+    public Dictionary<string, int> Counts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
 
 public static class FreebiesHelper
 {
@@ -67,6 +95,234 @@ public static class FreebiesHelper
 
     public static Dictionary<string, int> CreateZeroLegacyItemMap() =>
         LegacyFreebieItemNames.ToDictionary(name => name, _ => 0, StringComparer.OrdinalIgnoreCase);
+
+    public static Dictionary<string, int> NormalizeTenItemMap(
+        IReadOnlyDictionary<string, int>? source,
+        bool forceZeroDinuguan = false)
+    {
+        var map = CreateZeroTenItemMap();
+        if (source != null)
+        {
+            foreach (var kvp in source)
+            {
+                var canonical = NormalizeKitchenItemName(kvp.Key);
+                if (canonical != null && map.ContainsKey(canonical))
+                {
+                    map[canonical] += Math.Max(0, kvp.Value);
+                }
+            }
+        }
+
+        if (forceZeroDinuguan)
+        {
+            map["Dinuguan"] = 0;
+        }
+
+        return map;
+    }
+
+    public static List<string> ExtractPromoSplitCodes(string? freebiesConfigJson)
+    {
+        return ParsePromoSplits(freebiesConfigJson)
+            .Select(r => r.PromoPackageCode)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public static List<PromoSplitRow> ParsePromoSplits(string? freebiesConfigJson)
+    {
+        var splits = new List<PromoSplitRow>();
+        if (string.IsNullOrWhiteSpace(freebiesConfigJson))
+        {
+            return splits;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(freebiesConfigJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return splits;
+            }
+
+            if (!TryGetPropertyCaseInsensitive(doc.RootElement, "promoSplits", out var splitsProp) ||
+                splitsProp.ValueKind != JsonValueKind.Array)
+            {
+                return splits;
+            }
+
+            foreach (var elem in splitsProp.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.Object) continue;
+
+                var code = TryGetStringProperty(elem, "promoPackageCode")?.Trim() ?? string.Empty;
+                var label = TryGetStringProperty(elem, "promoPackageLabel")?.Trim();
+                var group = TryGetStringProperty(elem, "group")?.Trim();
+                var pigCount = TryGetIntProperty(elem, "pigCount") ?? 0;
+                var discountAmount = TryGetDecimalProperty(elem, "discountAmount") ?? 0m;
+                var rawInnards = TryGetBoolProperty(elem, "rawInnards") ?? false;
+                var isCustomized = TryGetBoolProperty(elem, "isCustomized") ?? false;
+
+                var counts = TryGetPropertyCaseInsensitive(elem, "counts", out var countsProp)
+                    ? ParseNormalizedItemCounts(countsProp)
+                    : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                splits.Add(new PromoSplitRow
+                {
+                    PromoPackageCode = code,
+                    PromoPackageLabel = label,
+                    Group = group,
+                    PigCount = Math.Max(0, pigCount),
+                    DiscountAmount = Math.Max(0m, discountAmount),
+                    RawInnards = rawInnards,
+                    IsCustomized = isCustomized,
+                    Counts = NormalizeTenItemMap(counts)
+                });
+            }
+        }
+        catch
+        {
+            // Ignore malformed JSON.
+        }
+
+        return splits;
+    }
+
+    public static (
+        List<PromoSplitRow> Splits,
+        Dictionary<string, int> CombinedCounts,
+        int PigsWithFreebies,
+        int RawInnardsCount,
+        bool PromoCustomized,
+        decimal TotalSplitDiscount)
+        NormalizePromoSplits(
+            IReadOnlyList<PromoSplitRow> rawSplits,
+            IReadOnlyDictionary<string, PromoPackage>? promosByCode)
+    {
+        var normalizedSplits = new List<PromoSplitRow>(rawSplits.Count);
+        var combinedCounts = CreateZeroTenItemMap();
+        int pigsWithFreebies = 0;
+        int rawInnardsCount = 0;
+        bool promoCustomized = false;
+        decimal totalSplitDiscount = 0m;
+
+        foreach (var row in rawSplits)
+        {
+            var code = (row.PromoPackageCode ?? string.Empty).Trim();
+            PromoPackage? pkg = null;
+            if (!string.IsNullOrWhiteSpace(code) && promosByCode != null)
+            {
+                promosByCode.TryGetValue(code, out pkg);
+            }
+
+            var pigCount = Math.Max(0, row.PigCount);
+            var discountAmount = pkg != null ? pkg.DiscountAmount : Math.Max(0m, row.DiscountAmount);
+            var label = !string.IsNullOrWhiteSpace(row.PromoPackageLabel)
+                ? row.PromoPackageLabel.Trim()
+                : (pkg?.Name ?? code);
+            var group = !string.IsNullOrWhiteSpace(row.Group)
+                ? row.Group.Trim()
+                : (pkg?.GroupName ?? string.Empty);
+
+            bool rowRawInnards;
+            bool rowIsCustomized;
+            Dictionary<string, int> rowCounts;
+
+            if (discountAmount > 0m)
+            {
+                rowRawInnards = false;
+                rowIsCustomized = false;
+                rowCounts = pkg != null
+                    ? BuildPromoCounts(pkg.IncludedItemsJson, pigCount, false)
+                    : NormalizeTenItemMap(row.Counts, forceZeroDinuguan: false);
+                totalSplitDiscount += pigCount * discountAmount;
+            }
+            else
+            {
+                rowRawInnards = row.RawInnards;
+                rowIsCustomized = row.IsCustomized;
+                pigsWithFreebies += pigCount;
+                if (rowRawInnards)
+                {
+                    rawInnardsCount += pigCount;
+                }
+                if (rowIsCustomized)
+                {
+                    promoCustomized = true;
+                }
+
+                if (!rowIsCustomized && pkg != null)
+                {
+                    rowCounts = BuildPromoCounts(pkg.IncludedItemsJson, pigCount, rowRawInnards);
+                }
+                else
+                {
+                    rowCounts = NormalizeTenItemMap(row.Counts, forceZeroDinuguan: rowRawInnards);
+                }
+            }
+
+            foreach (var itemName in PromoKitchenItemNames)
+            {
+                combinedCounts[itemName] += rowCounts.GetValueOrDefault(itemName, 0);
+            }
+
+            normalizedSplits.Add(new PromoSplitRow
+            {
+                PromoPackageCode = code,
+                PromoPackageLabel = label,
+                Group = group,
+                PigCount = pigCount,
+                DiscountAmount = discountAmount,
+                RawInnards = rowRawInnards,
+                IsCustomized = rowIsCustomized,
+                Counts = rowCounts
+            });
+        }
+
+        return (normalizedSplits, combinedCounts, pigsWithFreebies, rawInnardsCount, promoCustomized, totalSplitDiscount);
+    }
+
+    private static bool TryGetPropertyCaseInsensitive(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.TryGetProperty(propertyName, out value))
+            return true;
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static string? TryGetStringProperty(JsonElement element, string propertyName) =>
+        TryGetPropertyCaseInsensitive(element, propertyName, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString()
+            : null;
+
+    private static bool? TryGetBoolProperty(JsonElement element, string propertyName) =>
+        TryGetPropertyCaseInsensitive(element, propertyName, out var prop)
+            ? prop.ValueKind == JsonValueKind.True ? true : prop.ValueKind == JsonValueKind.False ? false : null
+            : null;
+
+    private static int? TryGetIntProperty(JsonElement element, string propertyName) =>
+        TryGetPropertyCaseInsensitive(element, propertyName, out var prop) ? ParseNonNegativeInt(prop) : null;
+
+    private static decimal? TryGetDecimalProperty(JsonElement element, string propertyName)
+    {
+        if (!TryGetPropertyCaseInsensitive(element, propertyName, out var prop))
+            return null;
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDecimal(out var decVal))
+            return decVal;
+        if (prop.ValueKind == JsonValueKind.String &&
+            decimal.TryParse(prop.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsed))
+            return parsed;
+        return null;
+    }
 
     public static Dictionary<string, int> ParseNormalizedItemCounts(string? json)
     {
@@ -229,11 +485,20 @@ public static class FreebiesHelper
         int wholePigCount,
         IReadOnlyList<(int Kg, int Quantity)> bellyItems,
         decimal noFreebiesDiscountPerPig = 2000m,
-        bool includeConfig = true)
+        bool includeConfig = true,
+        IReadOnlyDictionary<string, PromoPackage>? promosByCode = null)
     {
         if (wholePigCount <= 0 && bellyItems.Count == 0)
         {
             return (null, null);
+        }
+
+        if (promoPackage == null &&
+            !string.IsNullOrWhiteSpace(promoPackageCode) &&
+            !string.Equals(promoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase) &&
+            promosByCode != null)
+        {
+            promosByCode.TryGetValue(promoPackageCode.Trim(), out promoPackage);
         }
 
         var hasPromoCode = !string.IsNullOrWhiteSpace(promoPackageCode);
@@ -253,6 +518,7 @@ public static class FreebiesHelper
         var parsedBellyCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         string bellyCustomizationNote = string.Empty;
         string parsedBellySignature = string.Empty;
+        var parsedPromoSplits = ParsePromoSplits(existingConfigJson);
 
         if (!string.IsNullOrWhiteSpace(existingConfigJson))
         {
@@ -352,6 +618,8 @@ public static class FreebiesHelper
 
         // Resolve Whole Lechon counts & promoCounts across all 10 dishes.
         int pigsWithFreebies;
+        int rawInnardsCount = 0;
+        List<PromoSplitRow>? finalPromoSplits = null;
         Dictionary<string, int> finalCounts;
         Dictionary<string, int>? finalPromoCounts = null;
 
@@ -360,11 +628,24 @@ public static class FreebiesHelper
             optOut = false;
             pigsWithFreebies = 0;
             rawInnards = false;
+            rawInnardsCount = 0;
             finalCounts = CreateZeroLegacyItemMap();
             if (promoCustomized || hadPromoCounts)
             {
                 finalPromoCounts = CreateZeroTenItemMap();
             }
+        }
+        else if (parsedPromoSplits.Count > 0)
+        {
+            var splitNorm = NormalizePromoSplits(parsedPromoSplits, promosByCode);
+            finalPromoSplits = splitNorm.Splits;
+            finalPromoCounts = splitNorm.CombinedCounts;
+            finalCounts = new Dictionary<string, int>(splitNorm.CombinedCounts, StringComparer.OrdinalIgnoreCase);
+            pigsWithFreebies = splitNorm.PigsWithFreebies;
+            optOut = pigsWithFreebies == 0;
+            rawInnardsCount = splitNorm.RawInnardsCount;
+            rawInnards = rawInnardsCount > 0;
+            promoCustomized = splitNorm.PromoCustomized;
         }
         else if (promoPackage != null)
         {
@@ -373,6 +654,7 @@ public static class FreebiesHelper
                 optOut = true;
                 pigsWithFreebies = 0;
                 rawInnards = false;
+                rawInnardsCount = 0;
                 promoCustomized = false;
                 finalCounts = CreateZeroLegacyItemMap();
                 finalPromoCounts = BuildPromoCounts(promoPackage.IncludedItemsJson, wholePigCount, false);
@@ -381,6 +663,7 @@ public static class FreebiesHelper
             {
                 optOut = false;
                 pigsWithFreebies = wholePigCount;
+                rawInnardsCount = rawInnards ? wholePigCount : 0;
                 var source = parsedPromoCounts.Count > 0 ? parsedPromoCounts : parsedCounts;
                 finalPromoCounts = CreateZeroTenItemMap();
                 foreach (var itemName in PromoKitchenItemNames)
@@ -396,6 +679,7 @@ public static class FreebiesHelper
             {
                 optOut = false;
                 pigsWithFreebies = wholePigCount;
+                rawInnardsCount = rawInnards ? wholePigCount : 0;
                 promoCustomized = false;
                 finalPromoCounts = BuildPromoCounts(promoPackage.IncludedItemsJson, wholePigCount, rawInnards);
                 finalCounts = new Dictionary<string, int>(finalPromoCounts, StringComparer.OrdinalIgnoreCase);
@@ -411,6 +695,7 @@ public static class FreebiesHelper
             {
                 optOut = true;
                 rawInnards = false;
+                rawInnardsCount = 0;
                 finalCounts = CreateZeroLegacyItemMap();
                 if (hadPromoCounts || promoCustomized)
                 {
@@ -420,6 +705,7 @@ public static class FreebiesHelper
             else
             {
                 optOut = false;
+                rawInnardsCount = rawInnards ? pigsWithFreebies : 0;
                 var hasExtendedInCounts = parsedCounts.Any(kvp =>
                     kvp.Value > 0 && !LegacyFreebieItemNames.Contains(kvp.Key, StringComparer.OrdinalIgnoreCase));
                 var hasAnyPromo = hadPromoCounts && parsedPromoCounts.Values.Any(v => v > 0);
@@ -483,6 +769,11 @@ public static class FreebiesHelper
                 ["bellyCustomizationNote"] = bellyCustomizationNote,
                 ["bellySignature"] = bellySignature
             };
+            if (finalPromoSplits != null)
+            {
+                payloadObj["rawInnardsCount"] = rawInnardsCount;
+                payloadObj["promoSplits"] = finalPromoSplits;
+            }
             if (finalPromoCounts != null)
                 payloadObj["promoCounts"] = finalPromoCounts;
 
@@ -493,20 +784,94 @@ public static class FreebiesHelper
         var summaryParts = new List<string>();
         if (wholePigCount > 0)
         {
-            var isDecOption3 = promoPackage != null &&
-                               promoPackage.DiscountAmount > 0m &&
-                               (promoPackage.Code.Equals("DEC_OPT3_LESS_2K", StringComparison.OrdinalIgnoreCase) ||
-                                promoPackage.Code.StartsWith("DEC_", StringComparison.OrdinalIgnoreCase));
-            var isCodeOpt3 = string.Equals(promoPackageCode, "DEC_OPT3_LESS_2K", StringComparison.OrdinalIgnoreCase);
-
-            if (isDecOption3 || isCodeOpt3)
+            if (finalPromoSplits != null && finalPromoSplits.Count > 0)
             {
-                var sarsaQty = Math.Max(wholePigCount, finalPromoCounts?.GetValueOrDefault("Sarsa", wholePigCount) ?? wholePigCount);
-                summaryParts.Add($"🎄 Option 3 (Less ₱2k) • {sarsaQty}x Sarsa Only");
+                var discountPigs = finalPromoSplits.Where(r => r.DiscountAmount > 0m).Sum(r => r.PigCount);
+                var totalSplitDiscount = finalPromoSplits.Where(r => r.DiscountAmount > 0m).Sum(r => r.PigCount * r.DiscountAmount);
+                var effectiveCounts = finalPromoCounts ?? finalCounts;
+
+                if (pigsWithFreebies == 0)
+                {
+                    var sarsaQty = effectiveCounts.GetValueOrDefault("Sarsa", 0);
+                    if (sarsaQty > 0)
+                    {
+                        summaryParts.Add(discountPigs > 0 && totalSplitDiscount > 0m
+                            ? $"🚫 Less ₱{totalSplitDiscount:N0} ({discountPigs}p) • {sarsaQty}x Sarsa Only"
+                            : $"🚫 No Whole Lechon Freebies • {sarsaQty}x Sarsa Only");
+                    }
+                    else
+                    {
+                        summaryParts.Add("🚫 No Whole Lechon Freebies");
+                    }
+                }
+                else
+                {
+                    var nonZeroItems = PromoKitchenItemNames
+                        .Where(itemName => effectiveCounts.GetValueOrDefault(itemName, 0) > 0)
+                        .Select(itemName => $"{effectiveCounts[itemName]}x {itemName}")
+                        .ToList();
+                    var totalCount = PromoKitchenItemNames.Sum(itemName => effectiveCounts.GetValueOrDefault(itemName, 0));
+
+                    var details = new List<string>();
+                    if (nonZeroItems.Count > 0)
+                    {
+                        details.Add(string.Join(", ", nonZeroItems));
+                    }
+                    if (rawInnardsCount > 0)
+                    {
+                        details.Add($"🥩 Raw Innards ({rawInnardsCount}x)");
+                    }
+                    if (!string.IsNullOrWhiteSpace(customizationNote))
+                    {
+                        details.Add($"Request: {customizationNote}");
+                    }
+
+                    var wholeSummary = details.Count > 0
+                        ? $"🎁 Split Promo ({totalCount} items): {string.Join(" | ", details)}"
+                        : $"🎁 Split Promo ({totalCount} items)";
+
+                    if (discountPigs > 0)
+                    {
+                        wholeSummary += $" • 🚫 Less ₱{totalSplitDiscount:N0} ({discountPigs}p)";
+                    }
+
+                    summaryParts.Add(wholeSummary);
+                }
             }
             else if (pigsWithFreebies == 0 || optOut)
             {
-                summaryParts.Add("🚫 No Whole Lechon Freebies");
+                var sarsaQty = finalPromoCounts?.GetValueOrDefault("Sarsa", 0) ?? 0;
+                if (string.Equals(promoPackageCode, "DEC_OPT3_LESS_2K", StringComparison.OrdinalIgnoreCase))
+                {
+                    var effectiveSarsa = Math.Max(wholePigCount, sarsaQty);
+                    summaryParts.Add($"🎄 Option 3 (Less ₱2k) • {effectiveSarsa}x Sarsa Only");
+                }
+                else if (promoPackage != null && promoPackage.DiscountAmount > 0m)
+                {
+                    if (sarsaQty > 0)
+                    {
+                        var label = !string.IsNullOrWhiteSpace(promoPackageLabel)
+                            ? promoPackageLabel.Trim()
+                            : (!string.IsNullOrWhiteSpace(promoPackage.Name) ? promoPackage.Name : "No Freebies");
+                        summaryParts.Add($"🚫 {label} • {sarsaQty}x Sarsa Only");
+                    }
+                    else
+                    {
+                        summaryParts.Add("🚫 No Whole Lechon Freebies");
+                    }
+                }
+                else if (string.Equals(promoPackageCode, "REGULAR_LESS_2K", StringComparison.OrdinalIgnoreCase))
+                {
+                    var effectiveSarsa = Math.Max(wholePigCount, sarsaQty);
+                    var label = !string.IsNullOrWhiteSpace(promoPackageLabel)
+                        ? promoPackageLabel.Trim()
+                        : "No Freebies (Less ₱2,000)";
+                    summaryParts.Add($"🚫 {label} • {effectiveSarsa}x Sarsa Only");
+                }
+                else
+                {
+                    summaryParts.Add("🚫 No Whole Lechon Freebies");
+                }
             }
             else
             {
@@ -599,7 +964,8 @@ public static class FreebiesHelper
     public static string? ResolveDisplaySummary(
         Order order,
         PromoPackage? promoPackage,
-        decimal noFreebiesDiscountPerPig = 2000m)
+        decimal noFreebiesDiscountPerPig = 2000m,
+        IReadOnlyDictionary<string, PromoPackage>? promosByCode = null)
     {
         var (wholePigCount, bellyItems) = ExtractOrderCategoryCounts(order.OrderItems);
         if (wholePigCount <= 0 && bellyItems.Count == 0)
@@ -615,7 +981,9 @@ public static class FreebiesHelper
             promoPackage,
             wholePigCount,
             bellyItems,
-            noFreebiesDiscountPerPig);
+            noFreebiesDiscountPerPig,
+            includeConfig: false,
+            promosByCode: promosByCode);
 
         return summary ?? order.FreebiesSummary;
     }

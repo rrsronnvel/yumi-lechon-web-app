@@ -1,3 +1,4 @@
+import { isAxiosError } from "axios";
 import { useState } from "react";
 import {
   useTodayOperations,
@@ -74,8 +75,9 @@ export default function LogisticsPage() {
         setIsReassignDialogOpen(false);
         setReassignOrder(null);
       },
-      onError: (err: any) => {
-        toast.error(err?.response?.data?.message || "Failed to unassign rider.");
+      onError: (err) => {
+        const message = isAxiosError<{ message?: string }>(err) && err.response?.data?.message;
+        toast.error(message || "Failed to unassign rider.");
       },
     });
   };

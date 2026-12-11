@@ -2,13 +2,19 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   applyPromoToFreebiesConfig,
+  applySplitRowsToFreebiesConfig,
+  buildCombinedSplitLabel,
+  computeRawInnardsCookedQuota,
   createDefaultFreebiesConfig,
   formatFreebiesSummary,
   formatPromoOrderFreebiesSummary,
+  getOrderPromoItems,
+  getPromoSlotsUsed,
   normalizeFreebiesConfig,
   PROMO_FREEBIE_ITEMS,
   resolveOrderFreebiesSummary,
   type PromoPackageLike,
+  type PromoSplitRow,
 } from "../freebiesHelper.ts";
 import { generateBookingConfirmation } from "../messengerTemplates.ts";
 
@@ -423,5 +429,131 @@ describe("December 2026 10-dish Freebies Summary Regression (Web)", () => {
       finalSummary,
       "🎁 7 Whole Lechon Freebies: 1x Sarsa, 1x Pancit, 1x Palabok, 1x Spaghetti, 1x Dinuguan, 1x Shanghai, 1x Puto • 🎁 Belly Freebies: 1x Sarsa, 1x Dinuguan",
     );
+  });
+
+  it("aggregates Precy Reyes 2-pig split (1x Option 2 + 1x Option 3) to exact 8 kitchen items", () => {
+    const opt2 = DECEMBER_PROMOS.find((p) => p.code === "DEC_OPT2_CHICKEN_DINUGUAN")!;
+    const opt3 = DECEMBER_PROMOS.find((p) => p.code === "DEC_OPT3_LESS_2K")!;
+    const splitRows: PromoSplitRow[] = [
+      {
+        promoPackageCode: opt2.code,
+        promoPackageLabel: opt2.name,
+        group: "Option 2",
+        pigCount: 1,
+        discountAmount: 0,
+        rawInnards: false,
+        isCustomized: false,
+        counts: {},
+      },
+      {
+        promoPackageCode: opt3.code,
+        promoPackageLabel: opt3.name,
+        group: "Option 3",
+        pigCount: 1,
+        discountAmount: 2000,
+        rawInnards: false,
+        isCustomized: false,
+        counts: {},
+      },
+    ];
+
+    const config = applySplitRowsToFreebiesConfig(
+      createDefaultFreebiesConfig(2),
+      splitRows,
+      2,
+      DECEMBER_PROMOS,
+    );
+
+    assert.equal(config.pigsWithFreebies, 1);
+    assert.equal(config.optOut, false);
+    assert.equal(config.rawInnards, false);
+    assert.equal(config.promoCounts?.Sarsa, 2);
+    assert.equal(config.promoCounts?.Pancit, 1);
+    assert.equal(config.promoCounts?.Palabok, 1);
+    assert.equal(config.promoCounts?.Spaghetti, 1);
+    assert.equal(config.promoCounts?.Dinuguan, 1);
+    assert.equal(config.promoCounts?.["Fried Chicken"], 1);
+    assert.equal(config.promoCounts?.Puto, 1);
+    assert.equal(config.promoCounts?.Bopis, 0);
+    assert.equal(config.promoCounts?.Shanghai, 0);
+    assert.equal(config.promoCounts?.["1.5L Coke"], 0);
+    assert.equal(getPromoSlotsUsed(config.promoCounts), 8);
+
+    const summary = formatPromoOrderFreebiesSummary(
+      "MIXED_SPLIT",
+      buildCombinedSplitLabel(splitRows),
+      config,
+      2,
+      2000,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      DECEMBER_PROMOS,
+    );
+    assert.equal(
+      summary,
+      "🎁 Split Promo (8 items): 2x Sarsa, 1x Pancit, 1x Palabok, 1x Spaghetti, 1x Dinuguan, 1x Fried Chicken, 1x Puto • 🚫 Less ₱2,000 (1p)",
+    );
+  });
+
+  it("never zeroes root Dinuguan on mixed raw+cooked promoSplits and drives Sarsa Only from discountAmount > 0", () => {
+    const opt1 = DECEMBER_PROMOS.find((p) => p.code === "DEC_OPT1_PANCIT_DINUGUAN")!;
+    const opt2 = DECEMBER_PROMOS.find((p) => p.code === "DEC_OPT2_CHICKEN_DINUGUAN")!;
+    const mixedConfig = applySplitRowsToFreebiesConfig(
+      createDefaultFreebiesConfig(2),
+      [
+        {
+          promoPackageCode: opt1.code,
+          promoPackageLabel: opt1.name,
+          pigCount: 1,
+          discountAmount: 0,
+          rawInnards: true,
+          isCustomized: false,
+          counts: {},
+        },
+        {
+          promoPackageCode: opt2.code,
+          promoPackageLabel: opt2.name,
+          pigCount: 1,
+          discountAmount: 0,
+          rawInnards: false,
+          isCustomized: false,
+          counts: {},
+        },
+      ],
+      2,
+      DECEMBER_PROMOS,
+    );
+
+    assert.equal(mixedConfig.rawInnards, true);
+    assert.equal(mixedConfig.rawInnardsCount, 1);
+    assert.equal(mixedConfig.promoCounts?.Dinuguan, 1);
+    assert.equal(mixedConfig.counts.Dinuguan, 1);
+    assert.ok(getOrderPromoItems(JSON.stringify(mixedConfig), null, 2).includes("1x Dinuguan"));
+
+    const janDiscount: PromoPackageLike = {
+      code: "JAN27_DEC_OPT3_LESS_2K",
+      name: "Option 3 – ₱2,000 Cash Discount",
+      seasonScope: "DateRange",
+      discountAmount: 2000,
+      includedItemsJson: JSON.stringify({ Sarsa: 1 }),
+    };
+    const janConfig = applyPromoToFreebiesConfig(createDefaultFreebiesConfig(1), janDiscount, 1);
+    const janSummary = formatPromoOrderFreebiesSummary(
+      janDiscount.code,
+      janDiscount.name,
+      janConfig,
+      1,
+      2000,
+      [],
+      janDiscount.includedItemsJson,
+      janDiscount.seasonScope,
+      janDiscount.discountAmount,
+    );
+    assert.equal(janSummary, "🚫 Option 3 – ₱2,000 Cash Discount • 1x Sarsa Only");
+
+    assert.equal(computeRawInnardsCookedQuota(7, 1, true, 1), 6);
+    assert.equal(computeRawInnardsCookedQuota(7, 1, true, 0), 7);
   });
 });

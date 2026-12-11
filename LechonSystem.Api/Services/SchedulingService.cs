@@ -1081,14 +1081,23 @@ namespace LechonSystem.Api.Services
             if (sheetOrders.Count > 0)
             {
                 var promoCodes = sheetOrders
-                    .Where(o => !string.IsNullOrWhiteSpace(o.PromoPackageCode))
-                    .Select(o => o.PromoPackageCode!)
-                    .Distinct()
+                    .SelectMany(o =>
+                    {
+                        var codes = FreebiesHelper.ExtractPromoSplitCodes(o.FreebiesConfigJson);
+                        if (!string.IsNullOrWhiteSpace(o.PromoPackageCode) &&
+                            !string.Equals(o.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                        {
+                            codes.Add(o.PromoPackageCode.Trim());
+                        }
+                        return codes;
+                    })
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                var upperPromoCodes = promoCodes.Select(c => c.ToUpperInvariant()).ToList();
 
                 var promosByCode = await _context.PromoPackages
                     .AsNoTracking()
-                    .Where(p => promoCodes.Contains(p.Code) || p.Code == "REGULAR_LESS_2K")
+                    .Where(p => upperPromoCodes.Contains(p.Code.ToUpper()) || p.Code == "REGULAR_LESS_2K")
                     .ToDictionaryAsync(p => p.Code, StringComparer.OrdinalIgnoreCase);
 
                 decimal noFreebiesDiscount = promosByCode.TryGetValue("REGULAR_LESS_2K", out var regLess2k) &&
@@ -1100,9 +1109,10 @@ namespace LechonSystem.Api.Services
                 foreach (var order in sheetOrders)
                 {
                     PromoPackage? promo = null;
-                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode))
+                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                        !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
                     {
-                        promosByCode.TryGetValue(order.PromoPackageCode, out promo);
+                        promosByCode.TryGetValue(order.PromoPackageCode.Trim(), out promo);
                     }
 
                     var (wholePigCount, bellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
@@ -1114,7 +1124,9 @@ namespace LechonSystem.Api.Services
                         promo,
                         wholePigCount,
                         bellyItems,
-                        noFreebiesDiscount);
+                        noFreebiesDiscount,
+                        includeConfig: true,
+                        promosByCode: promosByCode);
 
                     normalizedByOrderId[order.Id] = (
                         resolvedSummary ?? order.FreebiesSummary,
@@ -1754,16 +1766,24 @@ namespace LechonSystem.Api.Services
             // Load even inactive promo definitions: historical orders retain their
             // selected package and must continue contributing exact prep quantities.
             var referencedPromoCodes = activeOrders
-                .Select(order => order.PromoPackageCode)
-                .Where(code => !string.IsNullOrWhiteSpace(code))
-                .Cast<string>()
+                .SelectMany(order =>
+                {
+                    var codes = FreebiesHelper.ExtractPromoSplitCodes(order.FreebiesConfigJson);
+                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                        !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        codes.Add(order.PromoPackageCode.Trim());
+                    }
+                    return codes;
+                })
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var referencedPromos = referencedPromoCodes.Count == 0
+            var upperReferencedCodes = referencedPromoCodes.Select(c => c.ToUpperInvariant()).ToList();
+            var referencedPromos = upperReferencedCodes.Count == 0
                 ? new List<PromoPackage>()
                 : await _context.PromoPackages
                     .AsNoTracking()
-                    .Where(promo => referencedPromoCodes.Contains(promo.Code))
+                    .Where(promo => upperReferencedCodes.Contains(promo.Code.ToUpper()))
                     .ToListAsync();
             var promosByCode = referencedPromos.ToDictionary(
                 promo => promo.Code,
@@ -2069,22 +2089,125 @@ namespace LechonSystem.Api.Services
                 .ToList();
 
             PromoPackage? promoPackage = null;
-            if (!string.IsNullOrWhiteSpace(order.PromoPackageCode))
+            if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
             {
-                promosByCode.TryGetValue(order.PromoPackageCode, out promoPackage);
+                promosByCode.TryGetValue(order.PromoPackageCode.Trim(), out promoPackage);
             }
 
-            // Determine Freebie State. A persisted promo package is authoritative
+            var parsedSplits = FreebiesHelper.ParsePromoSplits(order.FreebiesConfigJson);
+            var hasPromoSplits = wholePigCount > 0 && parsedSplits.Count > 0;
+
+            // Determine Freebie State. A persisted promo package (or promoSplits) is authoritative
             // for Whole Lechon quantities; belly customization stays independent.
             var (isNoFreebies, isRawInnards, hasBellyCokeSwap, isPromoCustomized, counts, bellyCounts) =
-                ResolveFreebiesState(order, wholePigCount, bellyItems, promoPackage);
+                ResolveFreebiesState(order, wholePigCount, bellyItems, promoPackage, skipWholeTextFallback: hasPromoSplits);
 
             var pills = new List<PackItemPillDto>();
 
             // 1. Process Whole Lechon Freebies
             if (wholePigCount > 0)
             {
-                if (isNoFreebies && promoPackage == null)
+                if (hasPromoSplits)
+                {
+                    var splitNorm = FreebiesHelper.NormalizePromoSplits(parsedSplits, promosByCode);
+                    isNoFreebies = splitNorm.PigsWithFreebies == 0;
+                    var rawInnardsCount = splitNorm.RawInnardsCount;
+                    isRawInnards = rawInnardsCount > 0;
+                    isPromoCustomized = splitNorm.PromoCustomized;
+                    counts = splitNorm.CombinedCounts;
+
+                    int wholeFreebieSarsa = splitNorm.Splits
+                        .Where(r => r.DiscountAmount <= 0m)
+                        .Sum(r => r.Counts.GetValueOrDefault("Sarsa", 0));
+                    int guaranteedNoFreebiesSarsa = splitNorm.Splits
+                        .Where(r => r.DiscountAmount > 0m)
+                        .Sum(r => r.Counts.GetValueOrDefault("Sarsa", 0));
+                    var discountRowLabel = string.Join(" + ", splitNorm.Splits
+                        .Where(r => r.DiscountAmount > 0m)
+                        .Select(r => !string.IsNullOrWhiteSpace(r.PromoPackageLabel) ? r.PromoPackageLabel! : "No Freebies")
+                        .Distinct(StringComparer.OrdinalIgnoreCase));
+
+                    int cokeQty = counts.GetValueOrDefault("1.5L Coke", 0);
+                    int pancitQty = counts.GetValueOrDefault("Pancit", 0);
+                    int palabokQty = counts.GetValueOrDefault("Palabok", 0);
+                    int spagQty = counts.GetValueOrDefault("Spaghetti", 0);
+                    int putoQty = counts.GetValueOrDefault("Puto", 0);
+                    int friedChickenQty = counts.GetValueOrDefault("Fried Chicken", 0);
+                    int shanghaiQty = counts.GetValueOrDefault("Shanghai", 0);
+                    int bopisQty = counts.GetValueOrDefault("Bopis", 0);
+                    int dinuguanQty = counts.GetValueOrDefault("Dinuguan", 0);
+
+                    summary.Sarsa.WholeFreebies += wholeFreebieSarsa;
+                    summary.Sarsa.NoFreebiesSarsaGuaranteed += guaranteedNoFreebiesSarsa;
+                    summary.Coke15L.Freebies += cokeQty;
+                    summary.Pancit.Freebies += pancitQty;
+                    summary.Palabok.Freebies += palabokQty;
+                    summary.Spaghetti.Freebies += spagQty;
+                    summary.Puto.Freebies += putoQty;
+                    summary.FriedChicken.Freebies += friedChickenQty;
+                    summary.Shanghai.Freebies += shanghaiQty;
+                    summary.Bopis.Freebies += bopisQty;
+
+                    if (rawInnardsCount > 0)
+                    {
+                        summary.RawInnardsHilaw.Bags += rawInnardsCount;
+                        summary.Dinuguan.ExcludedRawInnardsOrders += rawInnardsCount;
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Raw Innards",
+                            Quantity = rawInnardsCount,
+                            BadgeType = "Special",
+                            Label = $"🥩 {rawInnardsCount}x Raw Innards (Hilaw - Do NOT Cook Dinuguan)"
+                        });
+                    }
+
+                    summary.Dinuguan.Freebies += dinuguanQty;
+                    if (dinuguanQty > 0)
+                    {
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Dinuguan",
+                            Quantity = dinuguanQty,
+                            BadgeType = "Freebie",
+                            Label = $"{dinuguanQty}x Dinuguan"
+                        });
+                    }
+
+                    if (wholeFreebieSarsa > 0)
+                    {
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Sarsa",
+                            Quantity = wholeFreebieSarsa,
+                            BadgeType = "Freebie",
+                            Label = $"{wholeFreebieSarsa}x Sarsa"
+                        });
+                    }
+
+                    if (guaranteedNoFreebiesSarsa > 0)
+                    {
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Sarsa",
+                            Quantity = guaranteedNoFreebiesSarsa,
+                            BadgeType = "NoFreebies",
+                            Label = wholeFreebieSarsa == 0
+                                ? $"{guaranteedNoFreebiesSarsa}x Sarsa Only"
+                                : $"{(string.IsNullOrWhiteSpace(discountRowLabel) ? "No Freebies" : discountRowLabel)} • {guaranteedNoFreebiesSarsa}x Sarsa Only"
+                        });
+                    }
+
+                    if (pancitQty > 0) pills.Add(new PackItemPillDto { ItemName = "Pancit", Quantity = pancitQty, BadgeType = "Freebie", Label = $"{pancitQty}x Pancit" });
+                    if (palabokQty > 0) pills.Add(new PackItemPillDto { ItemName = "Palabok", Quantity = palabokQty, BadgeType = "Freebie", Label = $"{palabokQty}x Palabok" });
+                    if (spagQty > 0) pills.Add(new PackItemPillDto { ItemName = "Spaghetti", Quantity = spagQty, BadgeType = "Freebie", Label = $"{spagQty}x Spaghetti" });
+                    if (putoQty > 0) pills.Add(new PackItemPillDto { ItemName = "Puto", Quantity = putoQty, BadgeType = "Freebie", Label = $"{putoQty}x Puto" });
+                    if (cokeQty > 0) pills.Add(new PackItemPillDto { ItemName = "1.5L Coke", Quantity = cokeQty, BadgeType = "Freebie", Label = $"{cokeQty}x 1.5L Coke" });
+                    if (friedChickenQty > 0) pills.Add(new PackItemPillDto { ItemName = "Fried Chicken", Quantity = friedChickenQty, BadgeType = "Freebie", Label = $"{friedChickenQty}x Fried Chicken" });
+                    if (shanghaiQty > 0) pills.Add(new PackItemPillDto { ItemName = "Shanghai", Quantity = shanghaiQty, BadgeType = "Freebie", Label = $"{shanghaiQty}x Shanghai" });
+                    if (bopisQty > 0) pills.Add(new PackItemPillDto { ItemName = "Bopis", Quantity = bopisQty, BadgeType = "Freebie", Label = $"{bopisQty}x Bopis" });
+                }
+                else if (isNoFreebies && promoPackage == null)
                 {
                     // Guarantees 1x Sarsa per whole pig even when opted out of the 7 freebies (Less ₱2k)
                     summary.Sarsa.NoFreebiesSarsaGuaranteed += wholePigCount;
@@ -2098,12 +2221,13 @@ namespace LechonSystem.Api.Services
                 }
                 else
                 {
-                    int sarsaQty = counts.GetValueOrDefault("Sarsa", wholePigCount);
-                    int cokeQty = counts.GetValueOrDefault("1.5L Coke", wholePigCount);
-                    int pancitQty = counts.GetValueOrDefault("Pancit", wholePigCount);
-                    int palabokQty = counts.GetValueOrDefault("Palabok", wholePigCount);
-                    int spagQty = counts.GetValueOrDefault("Spaghetti", wholePigCount);
-                    int putoQty = counts.GetValueOrDefault("Puto", wholePigCount);
+                    var defaultMissingQty = string.IsNullOrWhiteSpace(order.PromoPackageCode) ? wholePigCount : 0;
+                    int sarsaQty = counts.GetValueOrDefault("Sarsa", defaultMissingQty);
+                    int cokeQty = counts.GetValueOrDefault("1.5L Coke", defaultMissingQty);
+                    int pancitQty = counts.GetValueOrDefault("Pancit", defaultMissingQty);
+                    int palabokQty = counts.GetValueOrDefault("Palabok", defaultMissingQty);
+                    int spagQty = counts.GetValueOrDefault("Spaghetti", defaultMissingQty);
+                    int putoQty = counts.GetValueOrDefault("Puto", defaultMissingQty);
                     int friedChickenQty = counts.GetValueOrDefault("Fried Chicken", 0);
                     int shanghaiQty = counts.GetValueOrDefault("Shanghai", 0);
                     int bopisQty = counts.GetValueOrDefault("Bopis", 0);
@@ -2139,7 +2263,7 @@ namespace LechonSystem.Api.Services
                     }
                     else
                     {
-                        int dinuguanQty = counts.GetValueOrDefault("Dinuguan", wholePigCount);
+                        int dinuguanQty = counts.GetValueOrDefault("Dinuguan", defaultMissingQty);
                         summary.Dinuguan.Freebies += dinuguanQty;
                         if (dinuguanQty > 0)
                         {
@@ -2324,7 +2448,8 @@ namespace LechonSystem.Api.Services
                 IsRawInnards = isRawInnards,
                 HasBellyCokeSwap = hasBellyCokeSwap,
                 IsPromoCustomized = isPromoCustomized,
-                FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(order, promoPackage),
+                FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(order, promoPackage, promosByCode: promosByCode),
+                FreebiesConfigJson = order.FreebiesConfigJson,
                 PromoPackageCode = order.PromoPackageCode,
                 PromoPackageLabel = AppendCustomSwapBadge(
                     order.PromoPackageLabel ?? promoPackage?.Name,
@@ -2340,9 +2465,11 @@ namespace LechonSystem.Api.Services
                 Order order,
                 int wholePigCount,
                 List<OrderItem> bellyItems,
-                PromoPackage? promoPackage)
+                PromoPackage? promoPackage,
+                bool skipWholeTextFallback = false)
         {
             bool isNoFreebies = false;
+            int? parsedPigsWithFreebies = null;
             bool isRawInnards = false;
             bool hasBellyCokeSwap = false;
             bool promoCustomizationRequested = false;
@@ -2361,8 +2488,12 @@ namespace LechonSystem.Api.Services
                         isNoFreebies = true;
                     if (root.TryGetProperty("mode", out var modeProp) && modeProp.GetString()?.Equals("none", StringComparison.OrdinalIgnoreCase) == true)
                         isNoFreebies = true;
-                    if (root.TryGetProperty("pigsWithFreebies", out var pwfProp) && pwfProp.GetInt32() == 0 && wholePigCount > 0)
-                        isNoFreebies = true;
+                    if (root.TryGetProperty("pigsWithFreebies", out var pwfProp) && pwfProp.TryGetInt32(out var pwfVal))
+                    {
+                        parsedPigsWithFreebies = pwfVal;
+                        if (pwfVal == 0 && wholePigCount > 0)
+                            isNoFreebies = true;
+                    }
                     if (root.TryGetProperty("rawInnards", out var rawProp) && rawProp.GetBoolean())
                         isRawInnards = true;
 
@@ -2474,17 +2605,22 @@ namespace LechonSystem.Api.Services
 
             // Inspect FreebiesSummary and Remarks as secondary authority / fallback
             string combinedText = $"{order.FreebiesSummary ?? ""} {order.Remarks ?? ""}";
-            if (!isNoFreebies && Regex.IsMatch(combinedText, @"no\s*freebies|less\s*(?:₱\s*)?2(?:,000|k)?", RegexOptions.IgnoreCase))
+            if (!skipWholeTextFallback)
             {
-                isNoFreebies = true;
-            }
-            if (promoPackage != null)
-            {
-                isNoFreebies = promoPackage.DiscountAmount > 0;
-            }
-            if (!isRawInnards && Regex.IsMatch(combinedText, @"raw\s*innards|walang\s*dinuguan|hilaw|lamang-loob", RegexOptions.IgnoreCase))
-            {
-                isRawInnards = true;
+                if (!isNoFreebies &&
+                    !(parsedPigsWithFreebies > 0) &&
+                    Regex.IsMatch(combinedText, @"no\s*freebies|less\s*(?:₱\s*)?2(?:,000|k)?", RegexOptions.IgnoreCase))
+                {
+                    isNoFreebies = true;
+                }
+                if (promoPackage != null)
+                {
+                    isNoFreebies = promoPackage.DiscountAmount > 0;
+                }
+                if (!isRawInnards && Regex.IsMatch(combinedText, @"raw\s*innards|walang\s*dinuguan|hilaw|lamang-loob", RegexOptions.IgnoreCase))
+                {
+                    isRawInnards = true;
+                }
             }
             if (!hasBellyCokeSwap && Regex.IsMatch(combinedText, @"coke|bilao\s*swapped|4\s*pcs\s*1\.5\s*coke", RegexOptions.IgnoreCase))
             {

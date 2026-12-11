@@ -1,13 +1,23 @@
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 
+export type PromoSeasonScope =
+  | 'Regular'
+  | 'DecemberRegular'
+  | 'DecemberPeak'
+  | 'AllDates'
+  | 'DateRange'
+  | string;
+
 export interface PromoPackageDto {
   id: number;
   code: string;
   groupName: string;
   name: string;
   description?: string | null;
-  seasonScope: 'Regular' | 'DecemberRegular' | 'DecemberPeak' | 'AllDates' | string;
+  seasonScope: PromoSeasonScope;
+  startDate?: string | null;
+  endDate?: string | null;
   discountAmount: number;
   includedItemsJson: string;
   allowOnPeakDates: boolean;

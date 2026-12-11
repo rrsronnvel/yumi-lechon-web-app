@@ -271,7 +271,7 @@ describe("Adversarial Stress Suite: Belly Freebies 2/2 Quota Cap & Normalization
     const overrides = draft.freebieOverrides || {};
     for (const key of Object.keys(overrides)) {
       assert.ok(
-        FREEBIE_ITEMS.includes(key as any),
+        FREEBIE_ITEMS.some((item) => item === key),
         `Unexpected non-freebie key in overrides: ${key}`
       );
     }

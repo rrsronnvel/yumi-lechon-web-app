@@ -111,6 +111,118 @@ it("switches an extras-only order to Whole Lechon and sends independent new roas
   }
 });
 
+it("hydrates a Precy Reyes MIXED_SPLIT order with manual ₱2,400 discount and preserves it on unchanged save", async () => {
+  const splitJson = JSON.stringify({
+    optOut: false,
+    pigsWithFreebies: 1,
+    rawInnards: false,
+    rawInnardsCount: 0,
+    promoCustomized: false,
+    promoSplits: [
+      {
+        promoPackageCode: foodPromo.code,
+        promoPackageLabel: foodPromo.name,
+        group: "Option 1",
+        pigCount: 1,
+        discountAmount: 0,
+        rawInnards: false,
+        isCustomized: false,
+        counts: { Sarsa: 1, Pancit: 1, Palabok: 1, Spaghetti: 1, Dinuguan: 1, "Fried Chicken": 1, Puto: 1 },
+      },
+      {
+        promoPackageCode: cashPromo.code,
+        promoPackageLabel: cashPromo.name,
+        group: "Option 3",
+        pigCount: 1,
+        discountAmount: 2000,
+        rawInnards: false,
+        isCustomized: false,
+        counts: { Sarsa: 1 },
+      },
+    ],
+  });
+  const splitOrder = {
+    ...order,
+    id: 7,
+    customerName: "Precy Reyes",
+    price: 27000,
+    deliveryFee: 325,
+    discount: 2400,
+    promoPackageCode: "MIXED_SPLIT",
+    promoPackageLabel: "1× Option 1 + 1× Option 3",
+    freebiesConfigJson: splitJson,
+    editSnapshot: {
+      isTentativeDraft: false,
+      promoPackageLabel: "1× Option 1 + 1× Option 3",
+      freebiesConfigJson: splitJson,
+      freebiesSummary: "🎁 Split Promo (8 items)",
+    },
+    orderItems: [{ id: 8, itemCategoryId: 1, quantity: 2, itemCategory: category }],
+  };
+  const ctx = await mountEditor(splitOrder, [category]);
+  try {
+    expect(ctx.field("discount").value).toBe("2400");
+    await ctx.resolvePromos();
+    expect(ctx.field("discount").value).toBe("2400");
+    expect(ctx.container.textContent).toContain("2 / 2 pigs assigned ✅");
+    await act(async () => ctx.container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await act(async () => vi.waitFor(() => expect(ctx.put).toHaveBeenCalledWith(expect.objectContaining({
+      discount: 2400,
+      freebiesConfigJson: splitJson,
+      freebiesSummary: "🎁 Split Promo (8 items)",
+    }))));
+    const putPayload = ctx.put.mock.calls[0][0];
+    expect("promoPackageCode" in putPayload).toBe(false);
+    expect("promoPackageLabel" in putPayload).toBe(false);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
+it("hydrates a legacy regular partial-freebies order non-dirtily and preserves snapshot on unchanged save", async () => {
+  const legacyJson = JSON.stringify({
+    optOut: false,
+    pigsWithFreebies: 1,
+    rawInnards: false,
+    counts: { Sarsa: 1, "1.5L Coke": 1, Pancit: 1, Palabok: 1, Spaghetti: 1, Dinuguan: 1, Puto: 1 },
+  });
+  const legacyOrder = {
+    ...order,
+    id: 7,
+    customerName: "Legacy Regular Customer",
+    targetDeliveryTime: "2099-11-15T12:00:00",
+    riderDepartureTime: "2099-11-15T10:30:00",
+    discount: 2000,
+    promoPackageCode: null,
+    promoPackageLabel: null,
+    freebiesConfigJson: legacyJson,
+    editSnapshot: {
+      isTentativeDraft: false,
+      promoPackageLabel: null,
+      freebiesConfigJson: legacyJson,
+      freebiesSummary: "🎁 7 Whole Lechon Freebies (1p) • 🚫 Less ₱2,000 (1p)",
+    },
+    orderItems: [{ id: 8, itemCategoryId: 1, quantity: 2, itemCategory: category }],
+  };
+  const ctx = await mountEditor(legacyOrder, [category]);
+  try {
+    expect(ctx.field("discount").value).toBe("2000");
+    await ctx.resolvePromos();
+    expect(ctx.container.textContent).toContain("2 / 2 pigs assigned ✅");
+    await act(async () => ctx.container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await act(async () => vi.waitFor(() => expect(ctx.put).toHaveBeenCalledWith(expect.objectContaining({
+      discount: 2000,
+      freebiesConfigJson: legacyJson,
+      freebiesSummary: "🎁 7 Whole Lechon Freebies (1p) • 🚫 Less ₱2,000 (1p)",
+    }))));
+    const putPayload = ctx.put.mock.calls[0][0];
+    expect("promoPackageCode" in putPayload).toBe(false);
+    expect("promoPackageLabel" in putPayload).toBe(false);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 async function mountEditor(editorOrder: Parameters<typeof EditOrderForm>[0]["order"] = order, catalog = [category]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   notifyManager.setScheduler((callback) => callback());

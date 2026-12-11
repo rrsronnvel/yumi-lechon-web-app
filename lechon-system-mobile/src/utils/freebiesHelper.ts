@@ -99,10 +99,22 @@ const normalizeKitchenCountsMap = (
   return result;
 };
 
+export interface PromoSplitRow {
+  promoPackageCode: string;
+  promoPackageLabel: string;
+  group?: string | null;
+  pigCount: number;
+  discountAmount: number;
+  rawInnards: boolean;
+  isCustomized: boolean;
+  counts: Record<string, number>;
+}
+
 export interface FreebiesConfig {
   optOut: boolean;
   pigsWithFreebies: number;
   rawInnards: boolean;
+  rawInnardsCount?: number;
   counts: Record<string, number>;
   customizationNote?: string;
   bellyCounts?: Record<string, number>;
@@ -111,7 +123,208 @@ export interface FreebiesConfig {
   /** Explicit December/peak allocation. Backend prep gives this precedence over the preset. */
   promoCustomized?: boolean;
   promoCounts?: Record<string, number>;
+  promoSplits?: PromoSplitRow[];
 }
+
+export const getPackageSlotCount = (
+  includedItems: Record<string, number> = {},
+): number =>
+  Object.values(normalizePromoKitchenCounts(includedItems)).reduce(
+    (sum, quantity) => sum + quantity,
+    0,
+  );
+
+export const getPackageDinuguanPerPig = (
+  includedItems: Record<string, number> = {},
+): number =>
+  Math.max(0, normalizePromoKitchenCounts(includedItems).Dinuguan ?? 0);
+
+export const getEffectiveCookedQuota = (
+  packageSlotCount: number,
+  pigCount: number,
+  rawInnards: boolean,
+  packageDinuguanPerPig: number,
+): number => {
+  const safeSlots = Math.max(0, Math.floor(packageSlotCount));
+  const safePigs = Math.max(0, Math.floor(pigCount));
+  const safeDinuguan = Math.max(0, Math.floor(packageDinuguanPerPig));
+  const deduction = rawInnards ? Math.min(safePigs, safeDinuguan * safePigs) : 0;
+  return Math.max(0, safeSlots * safePigs - deduction);
+};
+
+export const buildSplitPromoLabel = (splits: PromoSplitRow[]): string => {
+  const joined = splits
+    .filter((row) => row.pigCount > 0)
+    .map((row) => `${Math.max(1, Math.floor(row.pigCount))}× ${row.promoPackageLabel || row.promoPackageCode}`)
+    .join(" + ");
+  if (joined.length <= 200) return joined;
+  return `${joined.slice(0, 197)}...`;
+};
+
+export const getSplitPromoDiscountTotal = (splits: PromoSplitRow[]): number =>
+  splits.reduce(
+    (sum, row) =>
+      sum + Math.max(0, Math.floor(Number(row.pigCount) || 0)) * Math.max(0, Number(row.discountAmount) || 0),
+    0,
+  );
+
+export const normalizePromoSplitRow = (
+  row: Partial<PromoSplitRow>,
+  promoPackage?: PromoPackageLike | null,
+): PromoSplitRow => {
+  const pigCount = Math.max(1, Math.floor(Number(row.pigCount) || 1));
+  const discountAmount = Math.max(
+    0,
+    Number(promoPackage?.discountAmount ?? row.discountAmount) || 0,
+  );
+  const isDiscountRow = discountAmount > 0;
+  const rawInnards = isDiscountRow ? false : Boolean(row.rawInnards);
+  const isCustomized = isDiscountRow ? false : Boolean(row.isCustomized);
+
+  let counts: Record<string, number>;
+  if (!isCustomized && promoPackage?.includedItemsJson) {
+    counts = createPromoPackageCounts(
+      parsePromoIncludedItems(promoPackage.includedItemsJson),
+      pigCount,
+    );
+  } else {
+    counts = normalizePromoKitchenCounts(row.counts ?? {});
+  }
+
+  if (rawInnards) {
+    counts.Dinuguan = 0;
+  }
+
+  return {
+    promoPackageCode: String(row.promoPackageCode || promoPackage?.code || "").trim(),
+    promoPackageLabel: String(
+      row.promoPackageLabel || promoPackage?.name || row.promoPackageCode || "",
+    ).trim(),
+    group: row.group ?? null,
+    pigCount,
+    discountAmount,
+    rawInnards,
+    isCustomized,
+    counts,
+  };
+};
+
+export const sumPromoSplitCounts = (
+  splits: PromoSplitRow[],
+): Record<string, number> => {
+  const total = normalizePromoKitchenCounts({});
+  for (const row of splits) {
+    const normalizedCounts = normalizePromoKitchenCounts(row.counts);
+    for (const item of PROMO_KITCHEN_ITEMS) {
+      total[item] = (total[item] ?? 0) + (normalizedCounts[item] ?? 0);
+    }
+  }
+  return total;
+};
+
+export const findPromoInDictionary = (
+  code?: string | null,
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
+): PromoPackageLike | null => {
+  if (!code || !promosByCode) return null;
+  if (promosByCode[code]) return promosByCode[code] ?? null;
+  const upper = code.toUpperCase();
+  for (const [k, v] of Object.entries(promosByCode)) {
+    if (k.toUpperCase() === upper && v) return v;
+  }
+  return null;
+};
+
+export const buildSplitFreebiesConfig = (
+  baseConfig: FreebiesConfig,
+  splits: PromoSplitRow[],
+  wholePigCount: number,
+  bellyItems: BellyFreebieSource[] = [],
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
+): FreebiesConfig => {
+  const normalizedSplits = splits.map((row) =>
+    normalizePromoSplitRow(row, findPromoInDictionary(row.promoPackageCode, promosByCode)),
+  );
+  const combinedCounts = sumPromoSplitCounts(normalizedSplits);
+  const pigsWithFreebies = normalizedSplits
+    .filter((row) => row.discountAmount <= 0)
+    .reduce((sum, row) => sum + row.pigCount, 0);
+  const rawInnardsCount = normalizedSplits
+    .filter((row) => row.rawInnards && row.discountAmount <= 0)
+    .reduce((sum, row) => sum + row.pigCount, 0);
+
+  return normalizeFreebiesConfig(
+    {
+      ...baseConfig,
+      optOut: wholePigCount > 0 && pigsWithFreebies === 0,
+      pigsWithFreebies,
+      rawInnards: rawInnardsCount > 0,
+      rawInnardsCount,
+      counts: { ...combinedCounts },
+      promoCustomized: normalizedSplits.some((row) => row.isCustomized),
+      promoCounts: { ...combinedCounts },
+      promoSplits: normalizedSplits,
+    },
+    wholePigCount,
+    bellyItems,
+    promosByCode,
+  );
+};
+
+export const validatePromoSplits = (
+  splits: PromoSplitRow[],
+  wholePigCount: number,
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
+): { valid: boolean; error: string | null; assignedPigs: number } => {
+  const assignedPigs = splits.reduce(
+    (sum, row) => sum + Math.max(0, Math.floor(Number(row.pigCount) || 0)),
+    0,
+  );
+  if (splits.length === 0) {
+    return { valid: false, error: "Add at least one promo split row.", assignedPigs };
+  }
+  if (assignedPigs !== wholePigCount) {
+    return {
+      valid: false,
+      error: `Assign all ${wholePigCount} Whole Lechon pigs across splits (${assignedPigs}/${wholePigCount} assigned).`,
+      assignedPigs,
+    };
+  }
+  for (let i = 0; i < splits.length; i++) {
+    const row = splits[i];
+    if (!row.promoPackageCode) {
+      return {
+        valid: false,
+        error: `Select a promo package for Split #${i + 1}.`,
+        assignedPigs,
+      };
+    }
+    if (row.discountAmount <= 0 && row.isCustomized) {
+      const pkg = findPromoInDictionary(row.promoPackageCode, promosByCode);
+      if (pkg?.includedItemsJson) {
+        const included = parsePromoIncludedItems(pkg.includedItemsJson);
+        const packageSlotCount = getPackageSlotCount(included);
+        const dinuguanPerPig = getPackageDinuguanPerPig(included);
+        const quota = getEffectiveCookedQuota(
+          packageSlotCount,
+          row.pigCount,
+          row.rawInnards,
+          dinuguanPerPig,
+        );
+        const used = getPromoSlotsUsed(normalizePromoKitchenCounts(row.counts));
+        if (used !== quota) {
+          return {
+            valid: false,
+            error: `Complete the promo swap on Split #${i + 1} (${used}/${quota} slots used).`,
+            assignedPigs,
+          };
+        }
+      }
+      // Archived / missing-CMS customized rows already store total counts across row.pigCount pigs.
+    }
+  }
+  return { valid: true, error: null, assignedPigs };
+};
 
 export const parsePromoIncludedItems = (
   json?: string | null,
@@ -407,10 +620,17 @@ export const formatPromoBadge = (
   code?: string | null,
   label?: string | null,
   customized = false,
+  discountAmount = 0,
 ): string | null => {
   if (!code && !label) return null;
+  if (code === "MIXED_SPLIT") {
+    return `🎁 Split Promo: ${label || "Mixed Packages"}`;
+  }
   if (code === "DEC_OPT3_LESS_2K") {
     return "🎄 Option 3 (Less ₱2k) • 1x Sarsa Only";
+  }
+  if (discountAmount > 0 || code === "REGULAR_LESS_2K") {
+    return `🚫 ${label || code} • 1x Sarsa Only`;
   }
   const customSuffix = customized && !/custom(?:ized|\s+swap)/i.test(label || "")
     ? " • Custom Swap"
@@ -428,6 +648,7 @@ interface ManifestPromoInput {
   discountAmount?: number;
   bellyItems?: BellyFreebieSource[];
   wholePigCount: number;
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>;
 }
 
 const formatPromoItems = (counts: Record<string, number>): string[] =>
@@ -435,6 +656,59 @@ const formatPromoItems = (counts: Record<string, number>): string[] =>
     const quantity = Math.floor(Number(counts[item]));
     return Number.isFinite(quantity) && quantity > 0 ? [`${quantity}x ${item}`] : [];
   });
+
+const formatSplitWholeSummary = (
+  config: FreebiesConfig,
+  wholePigCount: number,
+  noFreebiesDiscountPerPig: number,
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
+): string | null => {
+  const splits = config.promoSplits;
+  if (!splits || splits.length === 0 || wholePigCount <= 0) return null;
+
+  const normalizedSplits = splits.map((row) =>
+    normalizePromoSplitRow(row, findPromoInDictionary(row.promoPackageCode, promosByCode)),
+  );
+  const effectiveCounts = sumPromoSplitCounts(normalizedSplits);
+  const pigsWithFreebies = normalizedSplits
+    .filter((row) => row.discountAmount <= 0)
+    .reduce((sum, row) => sum + row.pigCount, 0);
+  const pigsWithDiscount = normalizedSplits
+    .filter((row) => row.discountAmount > 0)
+    .reduce((sum, row) => sum + row.pigCount, 0);
+  const discountTotal = normalizedSplits
+    .filter((row) => row.discountAmount > 0)
+    .reduce((sum, row) => sum + row.pigCount * row.discountAmount, 0);
+  const rawInnardsCount =
+    config.rawInnardsCount ??
+    normalizedSplits
+      .filter((row) => row.rawInnards && row.discountAmount <= 0)
+      .reduce((sum, row) => sum + row.pigCount, 0);
+
+  if (pigsWithFreebies === 0) {
+    const sarsaQty = effectiveCounts.Sarsa ?? 0;
+    if (sarsaQty > 0) {
+      const discountLabel =
+        discountTotal > 0 ? `Less ₱${discountTotal.toLocaleString()}` : "No Freebies";
+      return `🚫 ${discountLabel} • ${sarsaQty}x Sarsa Only`;
+    }
+    return "🚫 No Whole Lechon Freebies";
+  }
+
+  const items = formatPromoItems(effectiveCounts);
+  const totalItemCount = getPromoSlotsUsed(effectiveCounts);
+  const details = [items.join(", ") || "No included dishes"];
+  if (rawInnardsCount > 0) details.push(`🥩 Raw Innards (${rawInnardsCount}x)`);
+  if (config.customizationNote) details.push(`Request: ${config.customizationNote}`);
+
+  let wholeSummary = `🎁 Split Promo (${totalItemCount} items): ${details.join(" | ")}`;
+  if (pigsWithDiscount > 0) {
+    const displayDiscount =
+      discountTotal > 0 ? discountTotal : pigsWithDiscount * noFreebiesDiscountPerPig;
+    wholeSummary += ` • 🚫 Less ₱${displayDiscount.toLocaleString()} (${pigsWithDiscount}p)`;
+  }
+  return wholeSummary;
+};
 
 export function formatManifestFreebiesSummary({
   summary,
@@ -446,6 +720,7 @@ export function formatManifestFreebiesSummary({
   discountAmount,
   bellyItems = [],
   wholePigCount,
+  promosByCode,
 }: ManifestPromoInput): string | null {
   const legacySummary = sanitizeFreebiesSummary(summary);
   if (!promoCode) {
@@ -454,10 +729,11 @@ export function formatManifestFreebiesSummary({
       freebiesConfigJson: configJson,
       wholePigCount,
       bellyItems,
+      promosByCode,
     });
   }
 
-  const config = parseFreebiesConfig(configJson, wholePigCount, bellyItems);
+  const config = parseFreebiesConfig(configJson, wholePigCount, bellyItems, promosByCode);
   const bellySummaryFromConfig =
     bellyItems.length > 0
       ? (() => {
@@ -474,26 +750,38 @@ export function formatManifestFreebiesSummary({
     bellySummaryFromConfig ||
     legacySummary?.split(" • ").find((part) => /Belly Freebies/i.test(part));
 
-  const isDecOption3 =
-    promoCode === "DEC_OPT3_LESS_2K" ||
-    (Number(discountAmount || 0) > 0 && promoCode.startsWith("DEC_"));
-  if (isDecOption3) {
-    const sarsaQty = Math.max(
-      Math.max(1, wholePigCount),
-      config.promoCounts?.Sarsa ?? wholePigCount,
-    );
-    return [`🎄 Option 3 (Less ₱2k) • ${sarsaQty}x Sarsa Only`, bellySummary]
+  if (wholePigCount > 0 && config.promoSplits && config.promoSplits.length > 0) {
+    const splitWhole = formatSplitWholeSummary(config, wholePigCount, 2000, promosByCode);
+    return [splitWhole, bellySummary].filter(Boolean).join(" • ") || null;
+  }
+
+  const normalizedIncluded = includedItems ? normalizeKitchenCountsMap(includedItems) : {};
+  const hasIncludedItems = Object.keys(normalizedIncluded).length > 0;
+  const sarsaQty = Math.max(
+    config.promoCounts?.Sarsa ?? 0,
+    (normalizedIncluded.Sarsa ?? 0) * Math.max(0, wholePigCount),
+  );
+
+  if (promoCode === "DEC_OPT3_LESS_2K") {
+    const qty = Math.max(Math.max(1, wholePigCount), sarsaQty || Math.max(1, wholePigCount));
+    return [`🎄 Option 3 (Less ₱2k) • ${qty}x Sarsa Only`, bellySummary]
       .filter(Boolean)
       .join(" • ");
   }
 
-  if (Number(discountAmount || 0) > 0 || (wholePigCount > 0 && config.optOut && promoCode === "REGULAR_LESS_2K")) {
-    return ["🚫 No Whole Lechon Freebies", bellySummary].filter(Boolean).join(" • ");
+  const isDiscountPromo =
+    Number(discountAmount || 0) > 0 ||
+    (wholePigCount > 0 &&
+      config.optOut &&
+      (promoCode === "REGULAR_LESS_2K" || (config.promoCounts?.Sarsa ?? 0) > 0));
+  if (isDiscountPromo) {
+    const wholePart =
+      sarsaQty > 0
+        ? `🚫 ${promoLabel || "No Freebies"} • ${sarsaQty}x Sarsa Only`
+        : "🚫 No Whole Lechon Freebies";
+    return [wholePart, bellySummary].filter(Boolean).join(" • ");
   }
 
-  const hasIncludedItems = Boolean(
-    includedItems && Object.keys(normalizeKitchenCountsMap(includedItems)).length > 0,
-  );
   let effectiveCounts: Record<string, number>;
   if (config.promoCustomized) {
     effectiveCounts = normalizePromoKitchenCounts(
@@ -581,8 +869,82 @@ export const normalizeFreebiesConfig = (
   config: FreebiesConfig,
   wholePigCount: number,
   bellyItems: BellyFreebieSource[] = [],
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
 ): FreebiesConfig => {
   const safeWholePigCount = Math.max(0, Math.floor(wholePigCount));
+  const bellySignature = getBellySignature(bellyItems);
+  let bellyCounts: Record<string, number>;
+  if (config.bellySignature === bellySignature && config.bellyCounts) {
+    const normalizedBellyInput = normalizeKitchenCountsMap(config.bellyCounts);
+    const rawCounts = Object.fromEntries(
+      FREEBIE_ITEMS.map((item) => [
+        item,
+        Math.max(0, normalizedBellyInput[item] ?? 0),
+      ]),
+    );
+    const { slotsUsed, totalSlotsAllowed } = calculateBellySlotsUsed(
+      rawCounts,
+      bellyItems,
+    );
+    if (slotsUsed <= totalSlotsAllowed) {
+      bellyCounts = rawCounts;
+    } else {
+      bellyCounts = hydrateBellyFreebiesFromOverrides(rawCounts, bellyItems);
+    }
+  } else {
+    bellyCounts = createDefaultBellyCounts(bellyItems);
+  }
+  const bellyFields = {
+    bellyCounts,
+    bellyCustomizationNote: config.bellyCustomizationNote?.trim() || "",
+    bellySignature,
+  };
+
+  const hasSplits = Array.isArray(config.promoSplits) && config.promoSplits.length > 0;
+  if (hasSplits) {
+    const normalizedSplits = (config.promoSplits ?? []).map((row) =>
+      normalizePromoSplitRow(row, findPromoInDictionary(row.promoPackageCode, promosByCode)),
+    );
+    const combinedCounts = sumPromoSplitCounts(normalizedSplits);
+    if (safeWholePigCount === 0) {
+      return {
+        optOut: false,
+        pigsWithFreebies: 0,
+        rawInnards: false,
+        rawInnardsCount: 0,
+        counts: Object.fromEntries(PROMO_KITCHEN_ITEMS.map((item) => [item, 0])),
+        customizationNote: config.customizationNote?.trim() || "",
+        ...bellyFields,
+        promoCustomized: false,
+        promoCounts: Object.fromEntries(PROMO_KITCHEN_ITEMS.map((item) => [item, 0])),
+      };
+    }
+
+    const pigsWithFreebies = Math.min(
+      safeWholePigCount,
+      normalizedSplits
+        .filter((row) => row.discountAmount <= 0)
+        .reduce((sum, row) => sum + row.pigCount, 0),
+    );
+    const rawInnardsCount = normalizedSplits
+      .filter((row) => row.rawInnards && row.discountAmount <= 0)
+      .reduce((sum, row) => sum + row.pigCount, 0);
+
+    // CRITICAL: Never zero root Dinuguan across mixed splits; each split row enforces its own rawInnards.
+    return {
+      optOut: safeWholePigCount > 0 && pigsWithFreebies === 0,
+      pigsWithFreebies,
+      rawInnards: rawInnardsCount > 0,
+      rawInnardsCount,
+      counts: { ...combinedCounts },
+      customizationNote: config.customizationNote?.trim() || "",
+      ...bellyFields,
+      promoCustomized: normalizedSplits.some((row) => row.isCustomized),
+      promoCounts: { ...combinedCounts },
+      promoSplits: normalizedSplits,
+    };
+  }
+
   const pigsWithFreebies = getPigsWithFreebies(config, safeWholePigCount);
   const rawCountsNormalized = normalizeKitchenCountsMap(config.counts);
   const rawPromoNormalized = config.promoCounts
@@ -611,35 +973,8 @@ export const normalizeFreebiesConfig = (
   const counts = Object.fromEntries(
     countKeys.map((item) => [item, Math.max(0, rawCountsNormalized[item] ?? 0)]),
   );
-  const bellySignature = getBellySignature(bellyItems);
-  let bellyCounts: Record<string, number>;
-  if (config.bellySignature === bellySignature && config.bellyCounts) {
-    const normalizedBellyInput = normalizeKitchenCountsMap(config.bellyCounts);
-    const rawCounts = Object.fromEntries(
-      FREEBIE_ITEMS.map((item) => [
-        item,
-        Math.max(0, normalizedBellyInput[item] ?? 0),
-      ]),
-    );
-    const { slotsUsed, totalSlotsAllowed } = calculateBellySlotsUsed(
-      rawCounts,
-      bellyItems,
-    );
-    if (slotsUsed <= totalSlotsAllowed) {
-      bellyCounts = rawCounts;
-    } else {
-      bellyCounts = hydrateBellyFreebiesFromOverrides(rawCounts, bellyItems);
-    }
-  } else {
-    bellyCounts = createDefaultBellyCounts(bellyItems);
-  }
-  const bellyFields = {
-    bellyCounts,
-    bellyCustomizationNote: config.bellyCustomizationNote?.trim() || "",
-    bellySignature,
-  };
   const normalizedPromoCounts = hasPromoCounts
-    ? normalizePromoKitchenCounts(rawPromoNormalized)
+    ? normalizePromoCountsOrZero(rawPromoNormalized)
     : undefined;
 
   if (pigsWithFreebies === 0 || safeWholePigCount === 0) {
@@ -673,6 +1008,10 @@ export const normalizeFreebiesConfig = (
     ...(normalizedPromoCounts ? { promoCounts: normalizedPromoCounts } : {}),
   };
 };
+
+const normalizePromoCountsOrZero = (
+  rawPromoNormalized?: Record<string, number>,
+): Record<string, number> => normalizePromoKitchenCounts(rawPromoNormalized ?? {});
 
 export const updatePigsWithFreebies = (
   inputConfig: FreebiesConfig,
@@ -825,6 +1164,7 @@ export const parseFreebiesConfig = (
   configJson: string | null | undefined,
   wholePigCount: number,
   bellyItems: BellyFreebieSource[] = [],
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
 ): FreebiesConfig => {
   if (!configJson) return createDefaultFreebiesConfig(wholePigCount, bellyItems);
 
@@ -837,6 +1177,10 @@ export const parseFreebiesConfig = (
           parsed.pigsWithFreebies ??
           (parsed.optOut ? 0 : Math.max(0, Math.floor(wholePigCount))),
         rawInnards: Boolean(parsed.rawInnards),
+        rawInnardsCount:
+          typeof parsed.rawInnardsCount === "number"
+            ? Math.max(0, Math.floor(parsed.rawInnardsCount))
+            : undefined,
         counts: parsed.counts ?? {},
         customizationNote: parsed.customizationNote ?? "",
         bellyCounts: parsed.bellyCounts ?? {},
@@ -847,9 +1191,13 @@ export const parseFreebiesConfig = (
           parsed.promoCounts && typeof parsed.promoCounts === "object"
             ? parsed.promoCounts
             : undefined,
+        promoSplits: Array.isArray(parsed.promoSplits)
+          ? parsed.promoSplits
+          : undefined,
       },
       wholePigCount,
       bellyItems,
+      promosByCode,
     );
   } catch {
     return createDefaultFreebiesConfig(wholePigCount, bellyItems);
@@ -863,6 +1211,7 @@ export interface FreebiesSummaryPromoContext {
   includedItems?: Record<string, number> | null;
   seasonScope?: string | null;
   discountAmount?: number;
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>;
 }
 
 export const formatFreebiesSummary = (
@@ -874,94 +1223,119 @@ export const formatFreebiesSummary = (
 ): string | null => {
   if (wholePigCount <= 0 && bellyItems.length === 0) return null;
 
-  const config = normalizeFreebiesConfig(inputConfig, wholePigCount, bellyItems);
+  const config = normalizeFreebiesConfig(
+    inputConfig,
+    wholePigCount,
+    bellyItems,
+    promoContext?.promosByCode,
+  );
   const summaries: string[] = [];
   const pigsWithFreebies = getPigsWithFreebies(config, wholePigCount);
   const pigsWithDiscount = wholePigCount - pigsWithFreebies;
   const promoCode = promoContext?.promoCode ?? null;
   const promoLabel = promoContext?.promoLabel ?? null;
-  const isDecOption3 =
-    promoCode === "DEC_OPT3_LESS_2K" ||
-    Boolean(promoCode?.startsWith("DEC_") && Number(promoContext?.discountAmount || 0) > 0);
 
   if (wholePigCount > 0) {
-    if (isDecOption3) {
-      const sarsaQty = Math.max(
+    if (config.promoSplits && config.promoSplits.length > 0) {
+      const splitWhole = formatSplitWholeSummary(
+        config,
         wholePigCount,
-        config.promoCounts?.Sarsa ?? wholePigCount,
+        noFreebiesDiscountPerPig,
+        promoContext?.promosByCode,
       );
-      summaries.push(`🎄 Option 3 (Less ₱2k) • ${sarsaQty}x Sarsa Only`);
-    } else if (pigsWithFreebies === 0) {
-      summaries.push("🚫 No Whole Lechon Freebies");
+      if (splitWhole) summaries.push(splitWhole);
     } else {
       const parsedIncluded = promoContext?.includedItems
         ? normalizeKitchenCountsMap(promoContext.includedItems)
         : promoContext?.includedItemsJson
           ? parsePromoIncludedItems(promoContext.includedItemsJson)
           : {};
-      const hasIncludedItems = Object.keys(parsedIncluded).length > 0;
-      const hasPromoCounts = Boolean(
-        config.promoCounts && getPromoSlotsUsed(config.promoCounts) > 0,
+      const sarsaQty = Math.max(
+        config.promoCounts?.Sarsa ?? 0,
+        (parsedIncluded.Sarsa ?? 0) * Math.max(0, wholePigCount),
       );
+      const isDiscountPromo =
+        promoCode === "DEC_OPT3_LESS_2K" ||
+        promoCode === "REGULAR_LESS_2K" ||
+        Number(promoContext?.discountAmount || 0) > 0 ||
+        (pigsWithFreebies === 0 && Boolean(promoCode) && (config.promoCounts?.Sarsa ?? 0) > 0);
 
-      let effectiveCounts: Record<string, number>;
-      if (!config.promoCustomized && hasIncludedItems) {
-        effectiveCounts = createPromoPackageCounts(parsedIncluded, pigsWithFreebies);
-        if (config.rawInnards) effectiveCounts.Dinuguan = 0;
-      } else if (config.promoCustomized && config.promoCounts) {
-        effectiveCounts = normalizePromoKitchenCounts(config.promoCounts);
-        if (config.rawInnards) effectiveCounts.Dinuguan = 0;
-      } else if (hasPromoCounts && config.promoCounts) {
-        effectiveCounts = normalizePromoKitchenCounts(config.promoCounts);
-        if (config.rawInnards) effectiveCounts.Dinuguan = 0;
+      if (promoCode === "DEC_OPT3_LESS_2K") {
+        const qty = Math.max(wholePigCount, sarsaQty || wholePigCount);
+        summaries.push(`🎄 Option 3 (Less ₱2k) • ${qty}x Sarsa Only`);
+      } else if (isDiscountPromo) {
+        if (sarsaQty > 0) {
+          summaries.push(`🚫 ${promoLabel || "No Freebies"} • ${sarsaQty}x Sarsa Only`);
+        } else {
+          summaries.push("🚫 No Whole Lechon Freebies");
+        }
+      } else if (pigsWithFreebies === 0) {
+        summaries.push("🚫 No Whole Lechon Freebies");
       } else {
-        effectiveCounts = normalizePromoKitchenCounts(config.counts);
-        if (config.rawInnards) effectiveCounts.Dinuguan = 0;
+        const hasIncludedItems = Object.keys(parsedIncluded).length > 0;
+        const hasPromoCounts = Boolean(
+          config.promoCounts && getPromoSlotsUsed(config.promoCounts) > 0,
+        );
+
+        let effectiveCounts: Record<string, number>;
+        if (!config.promoCustomized && hasIncludedItems) {
+          effectiveCounts = createPromoPackageCounts(parsedIncluded, pigsWithFreebies);
+          if (config.rawInnards) effectiveCounts.Dinuguan = 0;
+        } else if (config.promoCustomized && config.promoCounts) {
+          effectiveCounts = normalizePromoKitchenCounts(config.promoCounts);
+          if (config.rawInnards) effectiveCounts.Dinuguan = 0;
+        } else if (hasPromoCounts && config.promoCounts) {
+          effectiveCounts = normalizePromoKitchenCounts(config.promoCounts);
+          if (config.rawInnards) effectiveCounts.Dinuguan = 0;
+        } else {
+          effectiveCounts = normalizePromoKitchenCounts(config.counts);
+          if (config.rawInnards) effectiveCounts.Dinuguan = 0;
+        }
+
+        const selected = formatPromoItems(effectiveCounts);
+        const totalItemCount = getPromoSlotsUsed(effectiveCounts);
+        const isPeak = Boolean(
+          promoCode?.startsWith("DEC_PEAK_") ||
+            promoContext?.seasonScope === "DecemberPeak" ||
+            (promoLabel && /dec\s*24\s*\/?\s*31|peak\s*holiday/i.test(promoLabel)),
+        );
+        const hasExtended =
+          (effectiveCounts.Bopis ?? 0) > 0 ||
+          (effectiveCounts["Fried Chicken"] ?? 0) > 0 ||
+          (effectiveCounts.Shanghai ?? 0) > 0;
+        const isRegularCode = !promoCode || promoCode === "REGULAR_7";
+        const isStandard =
+          isRegularCode &&
+          !config.promoCustomized &&
+          !hasExtended &&
+          FREEBIE_ITEMS.every((item) => {
+            const expected = item === "Dinuguan" && config.rawInnards ? 0 : pigsWithFreebies;
+            return (effectiveCounts[item] ?? 0) === expected;
+          });
+
+        const noun = isPeak ? "Peak Holiday Freebies" : "Whole Lechon Freebies";
+        const displayCount = totalItemCount > 0 ? totalItemCount : 7 * pigsWithFreebies;
+        const baseSummary =
+          pigsWithFreebies === wholePigCount
+            ? `🎁 ${displayCount} ${noun}`
+            : `🎁 ${displayCount} ${noun} (${pigsWithFreebies}p)`;
+
+        const details: string[] = [];
+        if (isStandard && !config.rawInnards) {
+          // Legacy Standard 7 keeps concise header unless raw innards or customized.
+        } else {
+          if (selected.length > 0) details.push(selected.join(", "));
+          if (config.rawInnards) details.push("🥩 Raw Innards");
+        }
+        if (config.customizationNote) details.push(`Request: ${config.customizationNote}`);
+
+        let wholeSummary =
+          details.length > 0 ? `${baseSummary}: ${details.join(" | ")}` : baseSummary;
+        if (pigsWithDiscount > 0) {
+          wholeSummary += ` • 🚫 Less ₱${(pigsWithDiscount * noFreebiesDiscountPerPig).toLocaleString()} (${pigsWithDiscount}p)`;
+        }
+        summaries.push(wholeSummary);
       }
-
-      const selected = formatPromoItems(effectiveCounts);
-      const totalItemCount = getPromoSlotsUsed(effectiveCounts);
-      const isPeak = Boolean(
-        promoCode?.startsWith("DEC_PEAK_") ||
-          promoContext?.seasonScope === "DecemberPeak" ||
-          (promoLabel && /dec\s*24\s*\/?\s*31|peak\s*holiday/i.test(promoLabel)),
-      );
-      const hasExtended =
-        (effectiveCounts.Bopis ?? 0) > 0 ||
-        (effectiveCounts["Fried Chicken"] ?? 0) > 0 ||
-        (effectiveCounts.Shanghai ?? 0) > 0;
-      const isRegularCode = !promoCode || promoCode === "REGULAR_7";
-      const isStandard =
-        isRegularCode &&
-        !config.promoCustomized &&
-        !hasExtended &&
-        FREEBIE_ITEMS.every((item) => {
-          const expected = item === "Dinuguan" && config.rawInnards ? 0 : pigsWithFreebies;
-          return (effectiveCounts[item] ?? 0) === expected;
-        });
-
-      const noun = isPeak ? "Peak Holiday Freebies" : "Whole Lechon Freebies";
-      const displayCount = totalItemCount > 0 ? totalItemCount : 7 * pigsWithFreebies;
-      const baseSummary =
-        pigsWithFreebies === wholePigCount
-          ? `🎁 ${displayCount} ${noun}`
-          : `🎁 ${displayCount} ${noun} (${pigsWithFreebies}p)`;
-
-      const details: string[] = [];
-      if (isStandard && !config.rawInnards) {
-        // Legacy Standard 7 keeps concise header unless raw innards or customized.
-      } else {
-        if (selected.length > 0) details.push(selected.join(", "));
-        if (config.rawInnards) details.push("🥩 Raw Innards");
-      }
-      if (config.customizationNote) details.push(`Request: ${config.customizationNote}`);
-
-      let wholeSummary =
-        details.length > 0 ? `${baseSummary}: ${details.join(" | ")}` : baseSummary;
-      if (pigsWithDiscount > 0) {
-        wholeSummary += ` • 🚫 Less ₱${(pigsWithDiscount * noFreebiesDiscountPerPig).toLocaleString()} (${pigsWithDiscount}p)`;
-      }
-      summaries.push(wholeSummary);
     }
   }
 
@@ -988,6 +1362,7 @@ export const formatPromoOrderFreebiesSummary = (
   includedItemsJson?: string | null,
   seasonScope?: string | null,
   discountAmount?: number,
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>,
 ): string | null => formatFreebiesSummary(
   inputConfig,
   wholePigCount,
@@ -999,6 +1374,7 @@ export const formatPromoOrderFreebiesSummary = (
     includedItemsJson,
     seasonScope,
     discountAmount,
+    promosByCode,
   },
 );
 
@@ -1011,6 +1387,7 @@ export interface ResolveOrderFreebiesSummaryParams {
   wholePigCount: number;
   bellyItems?: BellyFreebieSource[];
   noFreebiesDiscountPerPig?: number;
+  promosByCode?: Record<string, PromoPackageLike | null | undefined>;
 }
 
 export const resolveOrderFreebiesSummary = ({
@@ -1022,6 +1399,7 @@ export const resolveOrderFreebiesSummary = ({
   wholePigCount,
   bellyItems = [],
   noFreebiesDiscountPerPig = 2000,
+  promosByCode,
 }: ResolveOrderFreebiesSummaryParams): string | null => {
   if (wholePigCount <= 0 && bellyItems.length === 0) {
     return sanitizeFreebiesSummary(freebiesSummary);
@@ -1035,6 +1413,7 @@ export const resolveOrderFreebiesSummary = ({
     freebiesConfigJson,
     wholePigCount,
     bellyItems,
+    promosByCode,
   );
   const resolved = formatFreebiesSummary(
     parsedConfig,
@@ -1047,7 +1426,222 @@ export const resolveOrderFreebiesSummary = ({
       includedItemsJson: promoPackage?.includedItemsJson,
       seasonScope: promoPackage?.seasonScope,
       discountAmount: promoPackage?.discountAmount,
+      promosByCode,
     },
   );
   return sanitizeFreebiesSummary(resolved || freebiesSummary);
+};
+
+export interface HydratedPromoUiState {
+  isSplitMode: boolean;
+  promoSplits: PromoSplitRow[];
+  virtualSelectedCode: string | null;
+  isLegacyVirtual: boolean;
+}
+
+export const resolveInitialPromoUiState = ({
+  promoPackageCode,
+  freebiesConfig,
+  wholePigCount,
+  promos,
+  noFreebiesDiscountPerPig = 2000,
+}: {
+  promoPackageCode?: string | null;
+  freebiesConfig: FreebiesConfig;
+  wholePigCount: number;
+  promos: PromoPackageLike[];
+  noFreebiesDiscountPerPig?: number;
+}): HydratedPromoUiState => {
+  if (freebiesConfig.promoSplits && freebiesConfig.promoSplits.length > 0) {
+    return {
+      isSplitMode: true,
+      promoSplits: freebiesConfig.promoSplits,
+      virtualSelectedCode: promoPackageCode ?? "MIXED_SPLIT",
+      isLegacyVirtual: false,
+    };
+  }
+
+  if (promoPackageCode) {
+    return {
+      isSplitMode: false,
+      promoSplits: [],
+      virtualSelectedCode: promoPackageCode,
+      isLegacyVirtual: false,
+    };
+  }
+
+  // Legacy regular order (PromoPackageCode == null)
+  if (wholePigCount <= 0) {
+    return {
+      isSplitMode: false,
+      promoSplits: [],
+      virtualSelectedCode: null,
+      isLegacyVirtual: true,
+    };
+  }
+
+  const pigsWithFreebies = getPigsWithFreebies(freebiesConfig, wholePigCount);
+  const freebiesPromo =
+    promos.find((p) => p.code === "REGULAR_7") ??
+    promos.find((p) => Number(p.discountAmount || 0) === 0) ??
+    null;
+  const discountPromo =
+    promos.find((p) => p.code === "REGULAR_LESS_2K") ??
+    promos.find((p) => Number(p.discountAmount || 0) > 0) ??
+    null;
+
+  if (wholePigCount >= 2 && pigsWithFreebies > 0 && pigsWithFreebies < wholePigCount) {
+    const discountPigCount = wholePigCount - pigsWithFreebies;
+    const freebiesCode = freebiesPromo?.code || "REGULAR_7";
+    const freebiesLabel = freebiesPromo?.name || "Standard 7 Freebies";
+    const freebiesIncluded = freebiesPromo?.includedItemsJson
+      ? parsePromoIncludedItems(freebiesPromo.includedItemsJson)
+      : { Sarsa: 1, Pancit: 1, Palabok: 1, Spaghetti: 1, Dinuguan: 1, Puto: 1, "1.5L Coke": 1 };
+    const freebiesCounts = createPromoPackageCounts(freebiesIncluded, pigsWithFreebies);
+    if (freebiesConfig.rawInnards) freebiesCounts.Dinuguan = 0;
+
+    const discountCode = discountPromo?.code || "REGULAR_LESS_2K";
+    const discountLabel = discountPromo?.name || `No Freebies (Less ₱${noFreebiesDiscountPerPig.toLocaleString()})`;
+    const discountIncluded = discountPromo?.includedItemsJson
+      ? parsePromoIncludedItems(discountPromo.includedItemsJson)
+      : {};
+    const discountCounts = createPromoPackageCounts(discountIncluded, discountPigCount);
+
+    return {
+      isSplitMode: true,
+      promoSplits: [
+        {
+          promoPackageCode: freebiesCode,
+          promoPackageLabel: freebiesLabel,
+          pigCount: pigsWithFreebies,
+          discountAmount: 0,
+          rawInnards: Boolean(freebiesConfig.rawInnards),
+          isCustomized: Boolean(freebiesConfig.promoCustomized),
+          counts: freebiesCounts,
+        },
+        {
+          promoPackageCode: discountCode,
+          promoPackageLabel: discountLabel,
+          pigCount: discountPigCount,
+          discountAmount: Number(discountPromo?.discountAmount ?? noFreebiesDiscountPerPig),
+          rawInnards: false,
+          isCustomized: false,
+          counts: discountCounts,
+        },
+      ],
+      virtualSelectedCode: "MIXED_SPLIT",
+      isLegacyVirtual: true,
+    };
+  }
+
+  if (freebiesConfig.optOut || pigsWithFreebies === 0) {
+    return {
+      isSplitMode: false,
+      promoSplits: [],
+      virtualSelectedCode: discountPromo?.code || "REGULAR_LESS_2K",
+      isLegacyVirtual: true,
+    };
+  }
+
+  return {
+    isSplitMode: false,
+    promoSplits: [],
+    virtualSelectedCode: freebiesPromo?.code || "REGULAR_7",
+    isLegacyVirtual: true,
+  };
+};
+
+export interface PromoSplitHintLike {
+  pigCount: number;
+  promoKind:
+    | "freebies"
+    | "noFreebies"
+    | "option1"
+    | "option2"
+    | "option3"
+    | "peakDinuguan"
+    | "peakBopis";
+  preferredCode?: string | null;
+  preferredLabel?: string | null;
+  rawInnards?: boolean;
+}
+
+export const resolveSplitHintsToPromoSplits = <
+  TPromo extends PromoPackageLike & { code: string; name: string; groupName?: string | null },
+>(
+  hints: PromoSplitHintLike[],
+  availablePromos: TPromo[],
+): PromoSplitRow[] => {
+  if (!hints.length || !availablePromos.length) return [];
+
+  const resolveHintPromo = (hint: PromoSplitHintLike): TPromo => {
+    const preferred = hint.preferredCode?.trim();
+    if (preferred) {
+      const exact = availablePromos.find(
+        (p) => p.code.toUpperCase() === preferred.toUpperCase(),
+      );
+      if (exact) return exact;
+
+      const suffix = availablePromos.find((p) =>
+        p.code.toUpperCase().endsWith(`_${preferred.toUpperCase()}`),
+      );
+      if (suffix) return suffix;
+    }
+
+    if (hint.promoKind === "noFreebies" || hint.promoKind === "option3") {
+      return (
+        availablePromos.find((p) => Number(p.discountAmount || 0) > 0) ??
+        availablePromos[0]
+      );
+    }
+
+    const freebiesPromos = availablePromos.filter(
+      (p) => Number(p.discountAmount || 0) === 0,
+    );
+    const pool = freebiesPromos.length > 0 ? freebiesPromos : availablePromos;
+
+    if (hint.promoKind === "option2") {
+      return (
+        pool.find((p) => /opt(?:ion)?[\s_]*2/i.test(`${p.code} ${p.name}`)) ??
+        pool[0]
+      );
+    }
+    if (hint.promoKind === "option1") {
+      return (
+        pool.find((p) => /opt(?:ion)?[\s_]*1/i.test(`${p.code} ${p.name}`)) ??
+        pool[0]
+      );
+    }
+    if (hint.promoKind === "peakBopis") {
+      return (
+        pool.find((p) => /bopis/i.test(`${p.code} ${p.name}`)) ?? pool[0]
+      );
+    }
+    if (hint.promoKind === "peakDinuguan") {
+      return (
+        pool.find((p) => /dinuguan/i.test(`${p.code} ${p.name}`)) ?? pool[0]
+      );
+    }
+
+    return (
+      pool.find((p) => p.code === "REGULAR_7") ??
+      pool[0]
+    );
+  };
+
+  return hints.map((hint) => {
+    const promo = resolveHintPromo(hint);
+    return normalizePromoSplitRow(
+      {
+        promoPackageCode: promo.code,
+        promoPackageLabel: promo.name,
+        group: promo.groupName ?? null,
+        pigCount: Math.max(1, Math.floor(hint.pigCount || 1)),
+        discountAmount: Number(promo.discountAmount || 0),
+        rawInnards: Number(promo.discountAmount || 0) > 0 ? false : Boolean(hint.rawInnards),
+        isCustomized: false,
+      },
+      promo,
+    );
+  });
 };

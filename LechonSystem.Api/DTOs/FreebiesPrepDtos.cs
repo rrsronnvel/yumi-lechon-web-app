@@ -128,6 +128,7 @@ public class FreebiePrepRosterRowDto
     public bool HasBellyCokeSwap { get; set; }
     public bool IsPromoCustomized { get; set; }
     public string? FreebiesSummary { get; set; }
+    public string? FreebiesConfigJson { get; set; }
     public string? PromoPackageCode { get; set; }
     public string? PromoPackageLabel { get; set; }
     public List<PackItemPillDto> ChecklistPills { get; set; } = new();

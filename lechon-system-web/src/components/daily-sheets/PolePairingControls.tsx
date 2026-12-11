@@ -20,7 +20,7 @@ import {
 } from "@/hooks/useSchedules";
 import { formatCapacityTime } from "@/utils/kitchenCapacity";
 import { cn } from "@/lib/utils";
-import { getPoleColorPalette } from "./DispatchSizeBadge";
+import { getPoleColorPalette } from "@/utils/poleColorPalette";
 
 function extractErrorMessage(error: unknown, fallback: string) {
   if (axios.isAxiosError<{ message?: string; title?: string }>(error)) {

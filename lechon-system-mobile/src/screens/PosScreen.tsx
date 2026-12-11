@@ -24,6 +24,7 @@ import {
   ItemCategory,
   ParsedOrderDraftDto,
 } from '../hooks/usePos';
+import type { ParsedPromoSplitHint } from '../utils/messengerTextParser';
 import { parseChatText } from '../utils/chatParser';
 import {
   generateBookingConfirmation,
@@ -63,19 +64,28 @@ import { useKitchenCapacity, type KitchenBatch } from '../hooks/useKitchenCapaci
 import { getKitchenBatchSlot, getKitchenTiming, type CapacitySlot } from '../utils/kitchenCapacity';
 import {
   FreebiesConfig,
+  PromoSplitRow,
   arePromoCountsEqual,
   applyPromoCustomCounts,
   applyPromoToFreebiesConfig,
+  buildSplitFreebiesConfig,
+  buildSplitPromoLabel,
   createPromoPackageCounts,
   createDefaultFreebiesConfig,
   formatPromoOrderFreebiesSummary,
   getBellySignature,
-  getPromoDateKind,
+  getEffectiveCookedQuota,
+  getPackageDinuguanPerPig,
+  getPackageSlotCount,
   getPromoSlotsUsed,
   getPigsWithFreebies,
+  getSplitPromoDiscountTotal,
   hydrateBellyFreebiesFromOverrides,
   normalizeFreebiesConfig,
+  normalizePromoSplitRow,
+  resolveSplitHintsToPromoSplits,
   updatePigsWithFreebies,
+  validatePromoSplits,
 } from '../utils/freebiesHelper';
 
 export interface CartItem {
@@ -204,6 +214,9 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
   );
   const [promoPackageCode, setPromoPackageCode] = useState<string | null>(null);
   const [promoPackageLabel, setPromoPackageLabel] = useState<string | null>(null);
+  const [isSplitMode, setIsSplitMode] = useState(false);
+  const [promoSplits, setPromoSplits] = useState<PromoSplitRow[]>([]);
+  const pendingSplitHintsRef = useRef<ParsedPromoSplitHint[] | null>(null);
   const lastAppliedPromoSignature = useRef<string | null>(null);
   const [pendingBellyHydrationSignature, setPendingBellyHydrationSignature] = useState<string | null>(null);
   const freebiesDiscountApplied = useRef(0);
@@ -422,82 +435,6 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
       .reduce((sum, item) => sum + item.quantity, 0);
   }, [cartItems]);
 
-  useEffect(() => {
-    const wholePigCountChanged =
-      previousWholePigCount.current !== wholeLechonCount;
-
-    let nextConfig = freebiesConfig;
-    if (wholePigCountChanged) {
-      const previousPigsWithFreebies = getPigsWithFreebies(
-        freebiesConfig,
-        previousWholePigCount.current
-      );
-      const nextPigsWithFreebies = freebiesConfig.optOut
-        ? 0
-        : previousPigsWithFreebies +
-          (wholeLechonCount - previousWholePigCount.current);
-      nextConfig = updatePigsWithFreebies(
-        freebiesConfig,
-        wholeLechonCount,
-        nextPigsWithFreebies
-      );
-      setFreebiesConfig(nextConfig);
-    }
-
-    const pigsWithDiscount = nextConfig.optOut
-      ? wholeLechonCount
-      : Math.max(
-          0,
-          wholeLechonCount -
-            (nextConfig.pigsWithFreebies ?? wholeLechonCount)
-        );
-    const nextFreebiesDiscount =
-      pigsWithDiscount * (noFreebiesDiscountPerPig || 2000);
-    const previousFreebiesDiscount = freebiesDiscountApplied.current;
-
-    if (nextFreebiesDiscount !== previousFreebiesDiscount) {
-      setDiscount((currentDiscount) =>
-        String(
-          Math.max(
-            0,
-            (parseFloat(currentDiscount) || 0) -
-              previousFreebiesDiscount +
-              nextFreebiesDiscount
-          )
-        )
-      );
-      freebiesDiscountApplied.current = nextFreebiesDiscount;
-    }
-
-    previousWholePigCount.current = wholeLechonCount;
-  }, [freebiesConfig, wholeLechonCount, noFreebiesDiscountPerPig]);
-
-  useEffect(() => {
-    const amount = Math.max(0, parseFloat(downpayment) || 0);
-    if (amount === 0 && downpaymentMethod !== 'None') {
-      setDownpaymentMethod('None');
-    } else if (amount > 0 && downpaymentMethod === 'None') {
-      setDownpaymentMethod('GCash');
-    }
-  }, [downpayment, downpaymentMethod]);
-
-  const handleFreebiesChange = (nextConfig: FreebiesConfig) => {
-    setFreebiesConfig(nextConfig);
-    if (!/^\d{4}-12-\d{2}$/.test(targetDate) && wholeLechonCount > 0) {
-      const pigsWithFreebies = getPigsWithFreebies(nextConfig, wholeLechonCount);
-      if (pigsWithFreebies === 0) {
-        setPromoPackageCode('REGULAR_LESS_2K');
-        setPromoPackageLabel('No Freebies (Less ₱2,000)');
-      } else if (pigsWithFreebies === wholeLechonCount) {
-        setPromoPackageCode('REGULAR_7');
-        setPromoPackageLabel('Standard 7 Freebies');
-      } else {
-        setPromoPackageCode(null);
-        setPromoPackageLabel(null);
-      }
-    }
-  };
-
   const bellyCount = useMemo(() => {
     return cartItems
       .filter((item) => {
@@ -518,6 +455,158 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     return Array.from(grouped, ([kg, quantity]) => ({ kg, quantity }));
   }, [cartItems]);
 
+  const promoQueryDate = normalizeDateInput(targetDate) || getPhilippineTodayDate();
+  const { data: availablePromosData, isLoading: promosLoading } = usePromosForDate(
+    promoQueryDate,
+    wholeLechonCount > 0,
+  );
+  const availablePromos = useMemo(() => availablePromosData ?? [], [availablePromosData]);
+  const promosByCode = useMemo(() => {
+    const map: Record<string, PromoPackageDto> = {};
+    for (const promo of availablePromos) {
+      map[promo.code] = promo;
+    }
+    return map;
+  }, [availablePromos]);
+  const selectedPromo =
+    availablePromos.find((promo) => promo.code === promoPackageCode) ?? null;
+
+  useEffect(() => {
+    if (pendingSplitHintsRef.current) {
+      previousWholePigCount.current = wholeLechonCount;
+      return;
+    }
+
+    const wholePigCountChanged =
+      previousWholePigCount.current !== wholeLechonCount;
+
+    if (isSplitMode) {
+      if (wholePigCountChanged && wholeLechonCount < 2) {
+        const firstRow = promoSplits[0];
+        const fallbackPromo =
+          (firstRow ? promosByCode[firstRow.promoPackageCode] : null) ??
+          availablePromos[0] ??
+          null;
+        setIsSplitMode(false);
+        setPromoSplits([]);
+        if (wholeLechonCount === 1 && fallbackPromo) {
+          setPromoPackageCode(fallbackPromo.code);
+          setPromoPackageLabel(fallbackPromo.name);
+          const nextConf = applyPromoToFreebiesConfig(
+            { ...freebiesConfig, promoSplits: undefined, rawInnardsCount: undefined, rawInnards: Boolean(firstRow?.rawInnards) },
+            1,
+            parsePromoItems(fallbackPromo),
+            Number(fallbackPromo.discountAmount),
+            bellyItems,
+          );
+          setFreebiesConfig(nextConf);
+          const nextDiscount = Number(fallbackPromo.discountAmount || 0);
+          const previousDiscount = freebiesDiscountApplied.current;
+          if (nextDiscount !== previousDiscount) {
+            setDiscount((cur) =>
+              String(Math.max(0, (parseFloat(cur) || 0) - previousDiscount + nextDiscount)),
+            );
+            freebiesDiscountApplied.current = nextDiscount;
+          }
+        } else if (wholeLechonCount === 0) {
+          setPromoPackageCode(null);
+          setPromoPackageLabel(null);
+          setFreebiesConfig(createDefaultFreebiesConfig(0, bellyItems));
+          const previousDiscount = freebiesDiscountApplied.current;
+          if (previousDiscount !== 0) {
+            setDiscount((cur) =>
+              String(Math.max(0, (parseFloat(cur) || 0) - previousDiscount)),
+            );
+            freebiesDiscountApplied.current = 0;
+          }
+        }
+        previousWholePigCount.current = wholeLechonCount;
+        return;
+      }
+
+      const nextSplitDiscount = getSplitPromoDiscountTotal(promoSplits);
+      const previousDiscount = freebiesDiscountApplied.current;
+      if (nextSplitDiscount !== previousDiscount) {
+        setDiscount((cur) =>
+          String(Math.max(0, (parseFloat(cur) || 0) - previousDiscount + nextSplitDiscount)),
+        );
+        freebiesDiscountApplied.current = nextSplitDiscount;
+      }
+      previousWholePigCount.current = wholeLechonCount;
+      return;
+    }
+
+    let nextConfig = freebiesConfig;
+    if (wholePigCountChanged) {
+      const previousPigsWithFreebies = getPigsWithFreebies(
+        freebiesConfig,
+        previousWholePigCount.current
+      );
+      const nextPigsWithFreebies = freebiesConfig.optOut
+        ? 0
+        : previousPigsWithFreebies +
+          (wholeLechonCount - previousWholePigCount.current);
+      nextConfig = updatePigsWithFreebies(
+        freebiesConfig,
+        wholeLechonCount,
+        nextPigsWithFreebies
+      );
+      setFreebiesConfig(nextConfig);
+    }
+
+    const activeSinglePromo =
+      availablePromos.find((p) => p.code === promoPackageCode) ?? null;
+    const nextFreebiesDiscount = activeSinglePromo
+      ? Number(activeSinglePromo.discountAmount || 0) * wholeLechonCount
+      : (nextConfig.optOut
+          ? wholeLechonCount
+          : Math.max(
+              0,
+              wholeLechonCount -
+                (nextConfig.pigsWithFreebies ?? wholeLechonCount),
+            )) * (noFreebiesDiscountPerPig || 2000);
+    const previousFreebiesDiscount = freebiesDiscountApplied.current;
+
+    if (nextFreebiesDiscount !== previousFreebiesDiscount) {
+      setDiscount((currentDiscount) =>
+        String(
+          Math.max(
+            0,
+            (parseFloat(currentDiscount) || 0) -
+              previousFreebiesDiscount +
+              nextFreebiesDiscount
+          )
+        )
+      );
+      freebiesDiscountApplied.current = nextFreebiesDiscount;
+    }
+
+    previousWholePigCount.current = wholeLechonCount;
+  }, [
+    availablePromos,
+    bellyItems,
+    freebiesConfig,
+    isSplitMode,
+    noFreebiesDiscountPerPig,
+    promoPackageCode,
+    promoSplits,
+    promosByCode,
+    wholeLechonCount,
+  ]);
+
+  useEffect(() => {
+    const amount = Math.max(0, parseFloat(downpayment) || 0);
+    if (amount === 0 && downpaymentMethod !== 'None') {
+      setDownpaymentMethod('None');
+    } else if (amount > 0 && downpaymentMethod === 'None') {
+      setDownpaymentMethod('GCash');
+    }
+  }, [downpayment, downpaymentMethod]);
+
+  const handleFreebiesChange = (nextConfig: FreebiesConfig) => {
+    setFreebiesConfig(nextConfig);
+  };
+
   useEffect(() => {
     if (
       pendingBellyHydrationSignature &&
@@ -528,26 +617,99 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     }
   }, [bellyItems, freebiesConfig.bellySignature, pendingBellyHydrationSignature]);
 
-  const isDecemberPromoDate = getPromoDateKind(targetDate) !== 'regular';
-  const { data: availablePromos = [], isLoading: promosLoading } = usePromosForDate(
-    targetDate,
-    wholeLechonCount > 0,
-  );
-  const selectedPromo =
-    availablePromos.find((promo) => promo.code === promoPackageCode) ?? null;
-
   const applyPromoPackage = (promo: PromoPackageDto) => {
     lastAppliedPromoSignature.current = `${promo.code}:${wholeLechonCount}`;
+    setIsSplitMode(false);
+    setPromoSplits([]);
     setPromoPackageCode(promo.code);
     setPromoPackageLabel(promo.name);
     setFreebiesConfig((current) =>
       applyPromoToFreebiesConfig(
-        current,
+        { ...current, promoSplits: undefined, rawInnardsCount: undefined },
         wholeLechonCount,
         parsePromoItems(promo),
         Number(promo.discountAmount),
         bellyItems,
       ),
+    );
+  };
+
+  const handleToggleSplitMode = (nextSplit: boolean) => {
+    if (wholeLechonCount < 2) return;
+    if (nextSplit) {
+      if (availablePromos.length === 0) return;
+      const primaryPromo =
+        selectedPromo ??
+        availablePromos.find((p) => Number(p.discountAmount) === 0) ??
+        availablePromos[0];
+      const secondaryPromo =
+        availablePromos.find(
+          (p) => Number(p.discountAmount) > 0 && p.code !== primaryPromo.code,
+        ) ??
+        availablePromos.find((p) => p.code !== primaryPromo.code) ??
+        primaryPromo;
+
+      const primaryItems = parsePromoItems(primaryPromo);
+      const primaryDinuguan = getPackageDinuguanPerPig(primaryItems);
+      const row1 = normalizePromoSplitRow(
+        {
+          promoPackageCode: primaryPromo.code,
+          promoPackageLabel: primaryPromo.name,
+          group: primaryPromo.groupName,
+          pigCount: 1,
+          discountAmount: Number(primaryPromo.discountAmount),
+          rawInnards:
+            Number(primaryPromo.discountAmount) === 0 &&
+            primaryDinuguan > 0 &&
+            Boolean(freebiesConfig.rawInnards),
+          isCustomized: false,
+        },
+        primaryPromo,
+      );
+      const row2 = normalizePromoSplitRow(
+        {
+          promoPackageCode: secondaryPromo.code,
+          promoPackageLabel: secondaryPromo.name,
+          group: secondaryPromo.groupName,
+          pigCount: Math.max(1, wholeLechonCount - 1),
+          discountAmount: Number(secondaryPromo.discountAmount),
+          rawInnards: false,
+          isCustomized: false,
+        },
+        secondaryPromo,
+      );
+      const rows = [row1, row2];
+      setIsSplitMode(true);
+      setPromoSplits(rows);
+      setPromoPackageCode('MIXED_SPLIT');
+      setPromoPackageLabel(buildSplitPromoLabel(rows));
+      setFreebiesConfig((current) =>
+        buildSplitFreebiesConfig(current, rows, wholeLechonCount, bellyItems, promosByCode),
+      );
+    } else {
+      const firstRow = promoSplits[0];
+      const fallbackPromo =
+        (firstRow ? promosByCode[firstRow.promoPackageCode] : null) ??
+        selectedPromo ??
+        availablePromos[0] ??
+        null;
+      setIsSplitMode(false);
+      setPromoSplits([]);
+      if (fallbackPromo) {
+        applyPromoPackage(fallbackPromo);
+      } else {
+        setPromoPackageCode(null);
+        setPromoPackageLabel(null);
+      }
+    }
+  };
+
+  const handleSplitRowsChange = (nextRows: PromoSplitRow[]) => {
+    setPromoSplits(nextRows);
+    setPromoPackageCode('MIXED_SPLIT');
+    setPromoPackageLabel(buildSplitPromoLabel(nextRows));
+    setFreebiesConfig((current) =>
+      buildSplitFreebiesConfig(current, nextRows, wholeLechonCount, bellyItems, promosByCode),
     );
   };
 
@@ -580,13 +742,25 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     if (!selectedPromo) return;
     setFreebiesConfig((current) => {
       const rawInnards = !current.rawInnards;
+      const selectedItems = parsePromoItems(selectedPromo);
       const defaultCounts = createPromoPackageCounts(
-        parsePromoItems(selectedPromo),
+        selectedItems,
         wholeLechonCount,
       );
       if (current.promoCustomized && current.promoCounts) {
         const requestedCounts = { ...current.promoCounts };
-        requestedCounts.Dinuguan = rawInnards ? 0 : defaultCounts.Dinuguan;
+        if (rawInnards) {
+          requestedCounts.Dinuguan = 0;
+        } else {
+          const dinuguanPerPig = getPackageDinuguanPerPig(selectedItems);
+          const fullQuota = getPackageSlotCount(selectedItems) * wholeLechonCount;
+          const usedWithoutDinuguan = getPromoSlotsUsed({ ...requestedCounts, Dinuguan: 0 });
+          const restoreQty = Math.min(
+            dinuguanPerPig * wholeLechonCount,
+            Math.max(0, fullQuota - usedWithoutDinuguan),
+          );
+          requestedCounts.Dinuguan = (requestedCounts.Dinuguan ?? 0) + restoreQty;
+        }
         const next = applyPromoCustomCounts(
           { ...current, rawInnards },
           wholeLechonCount,
@@ -600,7 +774,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
       return applyPromoToFreebiesConfig(
         { ...current, rawInnards },
         wholeLechonCount,
-        parsePromoItems(selectedPromo),
+        selectedItems,
         Number(selectedPromo.discountAmount),
         bellyItems,
       );
@@ -609,27 +783,42 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
 
   useEffect(() => {
     if (wholeLechonCount <= 0) {
+      pendingSplitHintsRef.current = null;
+      setIsSplitMode(false);
+      setPromoSplits([]);
       setPromoPackageCode(null);
       setPromoPackageLabel(null);
       return;
     }
 
-    if (!isDecemberPromoDate) {
-      const pigsWithFreebies = getPigsWithFreebies(freebiesConfig, wholeLechonCount);
-      if (pigsWithFreebies === 0) {
-        setPromoPackageCode('REGULAR_LESS_2K');
-        setPromoPackageLabel('No Freebies (Less ₱2,000)');
-      } else if (pigsWithFreebies === wholeLechonCount) {
-        setPromoPackageCode('REGULAR_7');
-        setPromoPackageLabel('Standard 7 Freebies');
-      } else {
-        setPromoPackageCode(null);
-        setPromoPackageLabel(null);
+    if (promosLoading || availablePromos.length === 0) return;
+
+    if (pendingSplitHintsRef.current && pendingSplitHintsRef.current.length >= 2) {
+      const hints = pendingSplitHintsRef.current;
+      pendingSplitHintsRef.current = null;
+      const resolvedRows = resolveSplitHintsToPromoSplits(hints, availablePromos);
+      if (resolvedRows.length >= 2 && wholeLechonCount >= 2) {
+        setIsSplitMode(true);
+        setPromoSplits(resolvedRows);
+        setPromoPackageCode('MIXED_SPLIT');
+        setPromoPackageLabel(buildSplitPromoLabel(resolvedRows));
+        setFreebiesConfig((current) =>
+          buildSplitFreebiesConfig(current, resolvedRows, wholeLechonCount, bellyItems, promosByCode),
+        );
+        const resolvedDiscount = getSplitPromoDiscountTotal(resolvedRows);
+        const prevApplied = freebiesDiscountApplied.current;
+        if (resolvedDiscount !== prevApplied) {
+          setDiscount((cur) =>
+            String(Math.max(0, (parseFloat(cur) || 0) - prevApplied + resolvedDiscount)),
+          );
+          freebiesDiscountApplied.current = resolvedDiscount;
+        }
+        return;
       }
-      return;
     }
 
-    if (availablePromos.length === 0) return;
+    if (isSplitMode) return;
+
     const currentPromo = availablePromos.find((promo) => promo.code === promoPackageCode);
     if (currentPromo) {
       const signature = `${currentPromo.code}:${wholeLechonCount}`;
@@ -686,8 +875,10 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     availablePromos,
     bellyItems,
     freebiesConfig,
-    isDecemberPromoDate,
+    isSplitMode,
     promoPackageCode,
+    promosByCode,
+    promosLoading,
     wholeLechonCount,
   ]);
 
@@ -889,6 +1080,9 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     setMathMismatch(null);
     capacity.selectBatch(null);
     selectedCapacityTiming.current = null;
+    pendingSplitHintsRef.current = null;
+    setIsSplitMode(false);
+    setPromoSplits([]);
     setPromoPackageCode(draft.promoPackageCode || null);
     setPromoPackageLabel(draft.promoPackageLabel || null);
 
@@ -1036,10 +1230,48 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
       hydratedWholePigCount,
       hydratedBellyItems
     );
-    const explicitDiscount = draft.freebiesOptOut === true
-      ? noFreebiesDiscountPerPig * hydratedWholePigCount
-      : Math.max(0, Number(draft.discount ?? 0) || 0);
-    if (draft.freebiesOptOut === true) {
+    const hasSplitHints = Boolean(
+      draft.promoSplitHints &&
+      draft.promoSplitHints.length >= 2 &&
+      hydratedWholePigCount >= 2,
+    );
+    const parsedSplitDiscount = hasSplitHints
+      ? (draft.promoSplitHints ?? []).reduce(
+          (sum, hint) =>
+            hint.promoKind === 'noFreebies' || hint.promoKind === 'option3'
+              ? sum + hint.pigCount * noFreebiesDiscountPerPig
+              : sum,
+          0,
+        )
+      : 0;
+    const explicitDiscount = hasSplitHints
+      ? Math.max(parsedSplitDiscount, Number(draft.discount ?? 0) || 0)
+      : draft.freebiesOptOut === true
+        ? Math.max(noFreebiesDiscountPerPig * hydratedWholePigCount, Number(draft.discount ?? 0) || 0)
+        : Math.max(0, Number(draft.discount ?? 0) || 0);
+
+    if (hasSplitHints && draft.promoSplitHints) {
+      const parsedConfig = { ...hydratedFreebies };
+      if (draft.rawInnards === true) {
+        parsedConfig.rawInnards = true;
+      }
+      parsedConfig.customizationNote = draft.freebiesCustomizationNote || '';
+      if (hydratedBellyItems.length > 0) {
+        parsedConfig.bellyCounts = hydrateBellyFreebiesFromOverrides(
+          draft.bellyFreebieOverrides || draft.freebieOverrides || {},
+          hydratedBellyItems,
+          draft.freebiesCustomizationNote || '',
+        );
+        parsedConfig.bellyCustomizationNote = draft.bellyFreebiesAutoSwap
+          ? '✨ Auto-swapped from "Liver Sauce Only" remark — verify slots before submitting'
+          : '';
+      }
+      pendingSplitHintsRef.current = draft.promoSplitHints;
+      setIsSplitMode(true);
+      setFreebiesConfig(parsedConfig);
+      freebiesDiscountApplied.current = parsedSplitDiscount;
+      setDiscount(String(explicitDiscount));
+    } else if (draft.freebiesOptOut === true) {
       const optOutConfig = updatePigsWithFreebies(
         hydratedFreebies,
         hydratedWholePigCount,
@@ -1057,7 +1289,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
       }
       setFreebiesConfig(optOutConfig);
       setDiscount(String(explicitDiscount));
-      freebiesDiscountApplied.current = explicitDiscount;
+      freebiesDiscountApplied.current = noFreebiesDiscountPerPig * hydratedWholePigCount;
     } else {
       const rawInnards = draft.rawInnards === true;
       const parsedConfig = rawInnards
@@ -1136,6 +1368,9 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     setDownpayment('0');
     setDownpaymentMethod('None');
     setFreebiesConfig(createDefaultFreebiesConfig(0));
+    pendingSplitHintsRef.current = null;
+    setIsSplitMode(false);
+    setPromoSplits([]);
     setPromoPackageCode(null);
     setPromoPackageLabel(null);
     freebiesDiscountApplied.current = 0;
@@ -1227,6 +1462,9 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     setDownpaymentMethod('None');
     setCartItems([]);
     setFreebiesConfig(createDefaultFreebiesConfig(0));
+    pendingSplitHintsRef.current = null;
+    setIsSplitMode(false);
+    setPromoSplits([]);
     setPromoPackageCode(null);
     setPromoPackageLabel(null);
     freebiesDiscountApplied.current = 0;
@@ -1322,27 +1560,34 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
         );
         return;
       }
-      if (wholeLechonCount > 0 && isDecemberPromoDate && !promoPackageCode) {
-        setValidationError('Please select a December promo package before submitting.');
+      if (wholeLechonCount > 0 && !isSplitMode && !promoPackageCode) {
+        setValidationError('Please select a promo package before submitting.');
         return;
       }
     }
 
-    if (
+    if (wholeLechonCount > 0 && isSplitMode) {
+      const splitCheck = validatePromoSplits(promoSplits, wholeLechonCount, promosByCode);
+      if (!splitCheck.valid) {
+        setValidationError(splitCheck.error || 'Complete the promo split allocation before saving.');
+        return;
+      }
+    } else if (
       freebiesConfig.promoCustomized &&
       freebiesConfig.promoCounts &&
       selectedPromo
     ) {
-      const allowedPromoSlots = Object.values(
-        createPromoPackageCounts(parsePromoItems(selectedPromo), wholeLechonCount),
-      ).reduce((sum, quantity) => sum + quantity, 0);
-      const usedPromoSlots = getPromoSlotsUsed(
-        freebiesConfig.promoCounts,
-        freebiesConfig.rawInnards ? wholeLechonCount : 0,
+      const selectedItems = parsePromoItems(selectedPromo);
+      const effectiveCookedQuota = getEffectiveCookedQuota(
+        getPackageSlotCount(selectedItems),
+        wholeLechonCount,
+        freebiesConfig.rawInnards,
+        getPackageDinuguanPerPig(selectedItems),
       );
-      if (usedPromoSlots !== allowedPromoSlots) {
+      const usedPromoSlots = getPromoSlotsUsed(freebiesConfig.promoCounts);
+      if (usedPromoSlots !== effectiveCookedQuota) {
         setValidationError(
-          `Complete the promo swap before saving (${usedPromoSlots}/${allowedPromoSlots} slots used).`,
+          `Complete the promo swap before saving (${usedPromoSlots}/${effectiveCookedQuota} slots used).`,
         );
         return;
       }
@@ -1417,6 +1662,37 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     }
 
     try {
+      const effectivePromoCode = isNonLechonMode
+        ? null
+        : isSplitMode
+          ? 'MIXED_SPLIT'
+          : promoPackageCode;
+      const effectivePromoLabel = isNonLechonMode
+        ? null
+        : isSplitMode
+          ? buildSplitPromoLabel(promoSplits)
+          : promoPackageLabel;
+      const normalizedConfigForSave =
+        !isNonLechonMode && (wholeLechonCount > 0 || bellyItems.length > 0)
+          ? isSplitMode
+            ? buildSplitFreebiesConfig(freebiesConfig, promoSplits, wholeLechonCount, bellyItems, promosByCode)
+            : normalizeFreebiesConfig(freebiesConfig, wholeLechonCount, bellyItems, promosByCode)
+          : null;
+      const computedSummaryForSave = isNonLechonMode
+        ? null
+        : formatPromoOrderFreebiesSummary(
+            effectivePromoCode,
+            effectivePromoLabel,
+            normalizedConfigForSave ?? freebiesConfig,
+            wholeLechonCount,
+            noFreebiesDiscountPerPig,
+            bellyItems,
+            isSplitMode ? undefined : selectedPromo?.includedItemsJson,
+            isSplitMode ? undefined : selectedPromo?.seasonScope,
+            isSplitMode ? undefined : selectedPromo ? Number(selectedPromo.discountAmount) : undefined,
+            promosByCode,
+          );
+
       const savedOrder = await createOrderMutation.mutateAsync({
         ...capacity.orderFields,
         isDraft: effectiveDraft,
@@ -1441,25 +1717,12 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
         discount: effectiveDiscount,
         downpayment: effectiveDownpayment,
         downpaymentMethod,
-        freebiesSummary: isNonLechonMode
-          ? null
-          : formatPromoOrderFreebiesSummary(
-              promoPackageCode,
-              promoPackageLabel,
-              freebiesConfig,
-              wholeLechonCount,
-              noFreebiesDiscountPerPig,
-              bellyItems,
-              selectedPromo?.includedItemsJson,
-              selectedPromo?.seasonScope,
-              selectedPromo ? Number(selectedPromo.discountAmount) : undefined,
-            ),
-        freebiesConfigJson:
-          !isNonLechonMode && (wholeLechonCount > 0 || bellyItems.length > 0)
-            ? JSON.stringify(normalizeFreebiesConfig(freebiesConfig, wholeLechonCount, bellyItems))
-            : null,
-        promoPackageCode: isNonLechonMode ? null : promoPackageCode,
-        promoPackageLabel: isNonLechonMode ? null : promoPackageLabel,
+        freebiesSummary: computedSummaryForSave,
+        freebiesConfigJson: normalizedConfigForSave
+          ? JSON.stringify(normalizedConfigForSave)
+          : null,
+        promoPackageCode: effectivePromoCode,
+        promoPackageLabel: effectivePromoLabel,
         grandTotal,
         totalAmount: grandTotal,
         isTrustedCustomer,
@@ -1482,19 +1745,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
           categoryName: item.name,
           quantity: item.quantity,
         })),
-        freebiesSummary: isNonLechonMode
-          ? null
-          : formatPromoOrderFreebiesSummary(
-              promoPackageCode,
-              promoPackageLabel,
-              freebiesConfig,
-              wholeLechonCount,
-              noFreebiesDiscountPerPig,
-              bellyItems,
-              selectedPromo?.includedItemsJson,
-              selectedPromo?.seasonScope,
-              selectedPromo ? Number(selectedPromo.discountAmount) : undefined,
-            ),
+        freebiesSummary: computedSummaryForSave,
         subtotal: roastSubtotal > 0 ? roastSubtotal : cartSubtotal,
         deliveryFee: effectiveDeliveryFee,
         grandTotal,
@@ -2543,10 +2794,11 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
           {!isNonLechonMode && (
             <>
               <PromoPackageSelector
-                date={targetDate}
+                date={promoQueryDate}
                 wholePigCount={wholeLechonCount}
                 promos={availablePromos}
                 selectedCode={promoPackageCode}
+                savedFallbackLabel={promoPackageLabel}
                 isLoading={promosLoading}
                 rawInnards={freebiesConfig.rawInnards}
                 onSelect={applyPromoPackage}
@@ -2554,6 +2806,10 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
                 promoCounts={freebiesConfig.promoCounts}
                 promoCustomized={freebiesConfig.promoCustomized}
                 onPromoCountsChange={handlePromoCountsChange}
+                isSplitMode={isSplitMode}
+                splitRows={promoSplits}
+                onToggleSplitMode={handleToggleSplitMode}
+                onSplitRowsChange={handleSplitRowsChange}
               />
               <FreebiesSelector
                 wholePigCount={wholeLechonCount}
@@ -2561,7 +2817,7 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
                 noFreebiesDiscountPerPig={noFreebiesDiscountPerPig}
                 config={freebiesConfig}
                 onChange={handleFreebiesChange}
-                hideWholeLechon={isDecemberPromoDate}
+                hideWholeLechon={wholeLechonCount > 0}
                 preserveBellyHydration={Boolean(pendingBellyHydrationSignature)}
               />
             </>

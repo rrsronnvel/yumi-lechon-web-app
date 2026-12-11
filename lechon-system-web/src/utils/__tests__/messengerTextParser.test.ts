@@ -583,3 +583,78 @@ describe("Feature 2: Lechon Belly Freebie 2/2 Slot Rules & 5kg Bilao -> 4x Coke 
     assert.strictEqual(calc.totalSlotsAllowed, 4);
   });
 });
+
+describe("Multi-pig mixed promo Messenger parsing (Precy Reyes)", () => {
+  it("parses numbered multi-line whole-lechon order with Chiken typo and Letson Only into promoSplitHints", () => {
+    const text = [
+      "Name: Precy Reyes",
+      "CP #: 09171234567",
+      "Date & Time: Dec 26, 2026 11:00 AM",
+      "Delivery Address: Carmona, Cavite",
+      "Order/Size:",
+      "1. LARGE (25-27 KGS) WITH FREEBIES OPTION 2 (Chiken + Dinuguan) 13,500",
+      "2. LARGE (25-27 KGS) LETSON ONLY (NO FREEBIES) 11,500",
+      "Delivery Charge: 325",
+      "Down Payment (DP): 1,000 GCash",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.strictEqual(draft.customerName, "Precy Reyes");
+    assert.strictEqual(draft.items.length, 1);
+    assert.strictEqual(draft.items[0].itemCategoryId, 1);
+    assert.strictEqual(draft.items[0].quantity, 2);
+    assert.strictEqual(draft.promoPackageCode, "MIXED_SPLIT");
+    assert.strictEqual(draft.freebiesOptOut, false);
+    assert.strictEqual(draft.discount, 2000);
+    assert.strictEqual(draft.deliveryFee, 325);
+    assert.strictEqual(draft.downpayment, 1000);
+    assert.strictEqual(draft.downpaymentMethod, "GCash");
+    assert.ok(Array.isArray(draft.promoSplitHints));
+    assert.strictEqual(draft.promoSplitHints.length, 2);
+    assert.deepStrictEqual(draft.promoSplitHints[0], {
+      pigCount: 1,
+      promoKind: "option2",
+      preferredCode: "DEC_OPT2_CHICKEN_DINUGUAN",
+      preferredLabel: "Option 2 – Chicken + Dinuguan",
+      rawInnards: false,
+    });
+    assert.deepStrictEqual(draft.promoSplitHints[1], {
+      pigCount: 1,
+      promoKind: "noFreebies",
+      preferredCode: "DEC_OPT3_LESS_2K",
+      preferredLabel: "Option 3 – ₱2,000 Cash Discount",
+      rawInnards: false,
+    });
+  });
+
+  it("keeps Order/Size lines mentioning WALANG DINUGUAN inside items and preserves explicit Discount >= split discount", () => {
+    const text = [
+      "Name: Precy Reyes",
+      "Date & Time: Dec 26, 2026 11:00 AM",
+      "Order/Size:",
+      "1. LARGE (25-27 KGS) WITH FREEBIES OPTION 2 (Chiken + Dinuguan) WALANG DINUGUAN 13,500",
+      "2. LARGE (25-27 KGS) LETSON ONLY (NO FREEBIES) 11,500",
+      "Discount: 2,400",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.strictEqual(draft.items[0].quantity, 2);
+    assert.strictEqual(draft.rawInnards, true);
+    assert.strictEqual(draft.discount, 2400);
+    assert.strictEqual(draft.promoSplitHints?.[0]?.rawInnards, true);
+    assert.strictEqual(draft.promoSplitHints?.[1]?.rawInnards, false);
+    assert.ok(!(draft.remarks ?? "").includes("1. LARGE"));
+  });
+
+  it("extracts leading quantity before size name when weight range is present (2x LARGE (25-27 KGS))", () => {
+    const text = [
+      "Name: Quantity Check",
+      "CP #: 09171234567",
+      "Date & Time: Nov 15, 2099 11:00 AM",
+      "Order/Size: 2x LARGE (25-27 KGS)",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.deepStrictEqual(draft.items, [{ itemCategoryId: 1, quantity: 2 }]);
+  });
+});

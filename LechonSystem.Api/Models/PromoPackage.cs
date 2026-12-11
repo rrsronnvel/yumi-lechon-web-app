@@ -27,6 +27,9 @@ public class PromoPackage
     [Unicode]
     public string SeasonScope { get; set; } = "Regular";
 
+    public DateOnly? StartDate { get; set; }
+    public DateOnly? EndDate { get; set; }
+
     public decimal DiscountAmount { get; set; }
 
     [Required]

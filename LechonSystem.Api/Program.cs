@@ -52,7 +52,11 @@ builder.Services.AddCors(options =>
         {
             policy.AllowAnyOrigin()
                   .AllowAnyHeader()
-                  .AllowAnyMethod();
+                  .AllowAnyMethod()
+                  .WithExposedHeaders(
+                      "X-Promo-Resolved-Scope",
+                      "X-Promo-Is-Peak-Date",
+                      "X-Promo-Default-No-Freebies-Discount");
         });
 });
 
@@ -244,6 +248,12 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
               AND object_id = OBJECT_ID(N'PromoPackages'))
             CREATE UNIQUE INDEX IX_PromoPackages_Code ON PromoPackages (Code);
 
+        IF COL_LENGTH('PromoPackages', 'StartDate') IS NULL
+            ALTER TABLE PromoPackages ADD StartDate date NULL;
+
+        IF COL_LENGTH('PromoPackages', 'EndDate') IS NULL
+            ALTER TABLE PromoPackages ADD EndDate date NULL;
+
         IF COL_LENGTH('Orders', 'PromoPackageCode') IS NULL
             ALTER TABLE Orders ADD PromoPackageCode nvarchar(100) NULL;
 
@@ -338,6 +348,7 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
         foreach (var candidateOrder in promoCandidateOrders)
         {
             if (string.IsNullOrWhiteSpace(candidateOrder.PromoPackageCode) ||
+                string.Equals(candidateOrder.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase) ||
                 !allPromoPackages.TryGetValue(candidateOrder.PromoPackageCode, out var promoPkg))
             {
                 continue;

@@ -81,6 +81,7 @@ export interface FreebiePrepRosterRowDto {
   isRawInnards: boolean;
   hasBellyCokeSwap: boolean;
   freebiesSummary?: string | null;
+  freebiesConfigJson?: string | null;
   promoPackageCode?: string | null;
   promoPackageLabel?: string | null;
   isPromoCustomized?: boolean;

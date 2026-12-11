@@ -208,6 +208,8 @@ public class LechonDbContext : DbContext
         promoPackage.Property(promo => promo.Name).IsUnicode().HasMaxLength(200);
         promoPackage.Property(promo => promo.Description).IsUnicode().HasMaxLength(1000);
         promoPackage.Property(promo => promo.SeasonScope).IsUnicode().HasMaxLength(50);
+        promoPackage.Property(promo => promo.StartDate).HasColumnType("date");
+        promoPackage.Property(promo => promo.EndDate).HasColumnType("date");
         promoPackage.Property(promo => promo.IncludedItemsJson).IsUnicode().HasColumnType("nvarchar(max)");
         promoPackage
             .HasIndex(promo => promo.Code)

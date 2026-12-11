@@ -15,6 +15,14 @@ export interface ParsedOrderItemDto {
   quantity: number;
 }
 
+export interface ParsedPromoSplitHint {
+  pigCount: number;
+  promoKind: "freebies" | "noFreebies" | "option1" | "option2" | "option3" | "peakDinuguan" | "peakBopis";
+  preferredCode?: string | null;
+  preferredLabel?: string | null;
+  rawInnards?: boolean;
+}
+
 export interface ParsedOrderDraftDto {
   customerName: string;
   facebookName?: string | null;
@@ -46,6 +54,7 @@ export interface ParsedOrderDraftDto {
   freebiesCustomizationNote?: string | null;
   promoPackageCode?: string | null;
   promoPackageLabel?: string | null;
+  promoSplitHints?: ParsedPromoSplitHint[] | null;
   customizeBellyFreebies?: boolean | null;
   bellyFreebiesAutoSwap?: boolean | null;
   items: ParsedOrderItemDto[];
@@ -82,7 +91,7 @@ function extractNonFreebieRemarks(value: string): string[] {
   if (!value) return [];
   const unwrapped = value.replace(/^\s*\((.*)\)\s*$/, (_, g1) => g1).trim();
   const rawParts = unwrapped
-    .split(/[,;\n\/]+/)
+    .split(/[,;\n/]+/)
     .map((p) => cleanNoteText(p))
     .filter(Boolean);
 
@@ -113,7 +122,7 @@ function extractNonFreebieRemarks(value: string): string[] {
 }
 
 const FIELD_LABEL_PATTERN =
-  /^(?:name|customer(?:\s*name)?|buyer|client|ordered\s*by|fb|facebook(?:\s*name)?|messenger(?:\s*name)?|cp\s*#?\s*[12]?|contact(?:\s*number)?\s*#?[12]?|phone|mobile(?:\s*number)?|cellphone|pickup\s*or\s*deliver|fulfillment|del\s*add|deliver(?:y\s*address)?|delivery|address|location|landmark|palatandaan|near|type\s*of\s*event|event(?:\s*type)?|occasion|okasyon|date\s*(?:&|and)\s*time(?:\s*\([^)]*\))?|date|delivery\s*date|target\s*date|schedule|petsa|time|delivery\s*time|target\s*time|oras|order\s*\/\s*size|order(?:\s*size)?|size|(?:promo\s*)?freebies?\s*or\s*(?:less\s*2\s*k|cash\s*discount)|freebies?|(?:selected\s+)?(?:december\s+)?promo(?:\s*\([^)]*\))?|add[\s-]*ons?(?:\s*\([^)]*\))?|additional\s+.+|special\s*requests?(?:\s*\([^)]*\))?|remarks?|notes?|bilin|instructions?|delivery\s*distance(?:\s*\([^)]*\))?|distance(?:\s*km)?|dp\s*payment\s*method(?:\s*\([^)]*\))?|dp\s*(?:&|and)\s*mode(?:\s*\([^)]*\))?|dp|down\s*payment(?:\s*\([^)]*\))?(?:\s*&\s*mode)?|downpayment(?:\s*&\s*mode)?|deposit|delivery\s*(?:charge|fee)|deliver\s*charge|del\.?\s*fee|df|assisted\s*by\s*admin|discount|price|total\s*balance|balance\s*due)[^\S\r\n]*[:\-]/i;
+  /^(?:name|customer(?:\s*name)?|buyer|client|ordered\s*by|fb|facebook(?:\s*name)?|messenger(?:\s*name)?|cp\s*#?\s*[12]?|contact(?:\s*number)?\s*#?[12]?|phone|mobile(?:\s*number)?|cellphone|pickup\s*or\s*deliver|fulfillment|del\s*add|deliver(?:y\s*address)?|delivery|address|location|landmark|palatandaan|near|type\s*of\s*event|event(?:\s*type)?|occasion|okasyon|date\s*(?:&|and)\s*time(?:\s*\([^)]*\))?|date|delivery\s*date|target\s*date|schedule|petsa|time|delivery\s*time|target\s*time|oras|order\s*\/\s*size|order(?:\s*size)?|size|(?:promo\s*)?freebies?\s*or\s*(?:less\s*2\s*k|cash\s*discount)|freebies?|(?:selected\s+)?(?:december\s+)?promo(?:\s*\([^)]*\))?|add[\s-]*ons?(?:\s*\([^)]*\))?|additional\s+.+|special\s*requests?(?:\s*\([^)]*\))?|remarks?|notes?|bilin|instructions?|delivery\s*distance(?:\s*\([^)]*\))?|distance(?:\s*km)?|dp\s*payment\s*method(?:\s*\([^)]*\))?|dp\s*(?:&|and)\s*mode(?:\s*\([^)]*\))?|dp|down\s*payment(?:\s*\([^)]*\))?(?:\s*&\s*mode)?|downpayment(?:\s*&\s*mode)?|deposit|delivery\s*(?:charge|fee)|deliver\s*charge|del\.?\s*fee|df|assisted\s*by\s*admin|discount|price|total\s*balance|balance\s*due)[^\S\r\n]*[:-]/i;
 
 const SINGLE_LINE_HEADER_PATTERN =
   /^(?:total\s*balance|balance\s*due|price|discount|dp\s*(?:&|and)\s*mode(?:\s*\([^)]*\))?|dp|down\s*payment(?:\s*\([^)]*\))?(?:\s*&\s*mode)?|downpayment(?:\s*&\s*mode)?|deposit|dp\s*payment\s*method(?:\s*\([^)]*\))?|delivery\s*(?:charge|fee)|deliver\s*charge|del\.?\s*fee|df|delivery\s*distance(?:\s*\([^)]*\))?|distance(?:\s*km)?|assisted\s*by\s*admin)$/i;
@@ -430,7 +439,7 @@ const parseFlexibleDateTimeAndTbd = (
       /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:\s*,\s*(\d{2,4})|\s+(20\d{2}))?/i,
     );
     const numericMatch = clean.match(
-      /\b(\d{1,2})[\/-](\d{1,2})[\/-](\d{2}|20\d{2})\b/,
+      /\b(\d{1,2})[/-](\d{1,2})[/-](\d{2}|20\d{2})\b/,
     );
 
     if (isoMatch) {
@@ -564,7 +573,7 @@ const parseFlexibleDateTimeAndTbd = (
   // 5. 24-hour time "14:30"
   if (!hasTime) {
     const twentyFourMatch = clean.match(
-      /(?:\||\bat\b|\btime\s*[:\-]?)\s*([01]?\d|2[0-3]):([0-5]\d)\b/i,
+      /(?:\||\bat\b|\btime\s*[:-]?)\s*([01]?\d|2[0-3]):([0-5]\d)\b/i,
     );
     if (twentyFourMatch) {
       hours = Number(twentyFourMatch[1]);
@@ -585,6 +594,153 @@ const parseFlexibleDateTimeAndTbd = (
     isTimeTbd: false,
   };
 };
+
+function splitOutsideParens(input: string): string[] {
+  const tokens: string[] = [];
+  let parenDepth = 0;
+  let start = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === "(") {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ")") {
+      parenDepth = Math.max(0, parenDepth - 1);
+      continue;
+    }
+    if (parenDepth > 0) continue;
+
+    // Thousands separators and promo pairings stay with the current order item.
+    if (ch === "," && /\d/.test(input[i - 1] ?? "") && /^\d{3}(?!\d)/.test(input.slice(i + 1))) continue;
+    if (ch === "/" && /\bw\s*$/i.test(input.slice(start, i))) continue;
+    if (
+      (ch === "+" || ch === "&") &&
+      /^\s*(?:dinuguan|bopis|(?:fried\s+)?chi(?:c)?ken|shanghai|pancit|palabok)\b/i.test(input.slice(i + 1)) &&
+      /\boption\s*[12]\b/i.test(input.slice(start, i))
+    ) continue;
+
+    if (ch === "," || ch === "/" || ch === "&" || ch === "+" || ch === ";") {
+      const part = input.slice(start, i).trim();
+      if (part) tokens.push(part);
+      start = i + 1;
+      continue;
+    }
+
+    const conjMatch = input.slice(i).match(/^(?:\band\b|\bat\b|\btsaka\b)/i);
+    if (conjMatch && (i === 0 || /\s/.test(input[i - 1]))) {
+      const afterIdx = i + conjMatch[0].length;
+      if (afterIdx >= input.length || /\s/.test(input[afterIdx])) {
+        const part = input.slice(start, i).trim();
+        if (part) tokens.push(part);
+        start = afterIdx;
+        i = afterIdx - 1;
+      }
+    }
+  }
+  const tail = input.slice(start).trim();
+  if (tail) tokens.push(tail);
+  return tokens;
+}
+
+interface DetectedLinePromoPref {
+  promoKind: ParsedPromoSplitHint["promoKind"];
+  preferredCode: string | null;
+  preferredLabel: string | null;
+}
+
+function detectLinePromoPreference(
+  line: string,
+  dateKind: ReturnType<typeof getPromoDateKind>,
+): DetectedLinePromoPref | null {
+  if (!line) return null;
+  if (
+    /\b(?:letson|lechon|litson)\s*only\b|\bno\s*freebies?\b|\bwalang\s*freebies?\b|\bless\s*2\s*k\b|\bless\s*2\s*,?\s*000\b|\b2\s*,?\s*000\s*(?:cash\s*)?discount\b|\boption\s*3\b/i.test(
+      line,
+    )
+  ) {
+    return {
+      promoKind: "noFreebies",
+      preferredCode: dateKind === "decemberRegular" ? "DEC_OPT3_LESS_2K" : "REGULAR_LESS_2K",
+      preferredLabel:
+        dateKind === "decemberRegular"
+          ? "Option 3 – ₱2,000 Cash Discount"
+          : "No Freebies (Less ₱2,000)",
+    };
+  }
+  if (/\boption\s*2\b/i.test(line)) {
+    const isShanghai = /\bshanghai\b/i.test(line);
+    const isChicken = /\b(?:fried\s+)?(?:chiken|chicken)\b/i.test(line);
+    const isBopis = /\bbopis\b/i.test(line);
+    const isDinuguan = /\bdinuguan\b/i.test(line);
+    const dish = isShanghai ? "SHANGHAI" : isChicken ? "CHICKEN" : null;
+    const viand = isBopis ? "BOPIS" : isDinuguan ? "DINUGUAN" : null;
+    const code = dish && viand
+      ? `DEC_OPT2_${dish}_${viand}`
+      : dish === "SHANGHAI"
+        ? "DEC_OPT2_SHANGHAI_DINUGUAN"
+        : dish === "CHICKEN"
+          ? "DEC_OPT2_CHICKEN_DINUGUAN"
+          : null;
+    const label = dish && viand
+      ? `Option 2 – ${dish === "SHANGHAI" ? "Shanghai" : "Chicken"} + ${viand === "BOPIS" ? "Bopis" : "Dinuguan"}`
+      : dish === "SHANGHAI"
+        ? "Option 2 – Shanghai + Dinuguan"
+        : "Option 2 – Chicken + Dinuguan";
+    return {
+      promoKind: "option2",
+      preferredCode: code,
+      preferredLabel: label,
+    };
+  }
+  if (/\boption\s*1\b/i.test(line)) {
+    const isPalabok = /\bpalabok\b/i.test(line);
+    const isPancit = /\bpancit|pansit\b/i.test(line);
+    const isBopis = /\bbopis\b/i.test(line);
+    const isDinuguan = /\bdinuguan\b/i.test(line);
+    const noodle = isPalabok ? "PALABOK" : isPancit ? "PANCIT" : null;
+    const viand = isBopis ? "BOPIS" : isDinuguan ? "DINUGUAN" : null;
+    const code = noodle && viand
+      ? `DEC_OPT1_${noodle}_${viand}`
+      : noodle === "PALABOK"
+        ? "DEC_OPT1_PALABOK_DINUGUAN"
+        : noodle === "PANCIT"
+          ? "DEC_OPT1_PANCIT_DINUGUAN"
+          : null;
+    const label = noodle && viand
+      ? `Option 1 – ${noodle === "PANCIT" ? "Pancit" : "Palabok"} + ${viand === "BOPIS" ? "Bopis" : "Dinuguan"}`
+      : "Option 1";
+    return {
+      promoKind: "option1",
+      preferredCode: code,
+      preferredLabel: label,
+    };
+  }
+  if (dateKind === "decemberPeak") {
+    if (/\bbopis\b/i.test(line)) {
+      return {
+        promoKind: "peakBopis",
+        preferredCode: "DEC_PEAK_BOPIS",
+        preferredLabel: `${PEAK_PROMO_DATES_LABEL} – Bopis`,
+      };
+    }
+    if (/\bdinuguan\b|\bpeak\s*holiday\b/i.test(line)) {
+      return {
+        promoKind: "peakDinuguan",
+        preferredCode: "DEC_PEAK_DINUGUAN",
+        preferredLabel: `${PEAK_PROMO_DATES_LABEL} – Dinuguan`,
+      };
+    }
+  }
+  if (/\b(?:freebies|frebbies|walang\s+dinuguan|raw\s+innards?|hilaw\s+na\s+(?:laman\s*loob|innards?))\b/i.test(line)) {
+    return {
+      promoKind: "freebies",
+      preferredCode: dateKind === "regular" ? "REGULAR_7" : null,
+      preferredLabel: dateKind === "regular" ? "Standard 7 Freebies" : "With Freebies",
+    };
+  }
+  return null;
+}
 
 /** Parses the customer and staff variants of Yumi's four-phase Messenger template. */
 export function parseMessengerTextToDraft(
@@ -655,12 +811,19 @@ export function parseMessengerTextToDraft(
         ) &&
         currentLines.length > 0;
 
-      if (
-        (isCulinaryNote || isSingleLineHeader || isFreebiesHeaderWithContent) &&
+      const isOrderHeader =
         currentHeader !== null &&
-        !/^(?:special\s*requests?(?:\s*\([^)]*\))?|remarks?|notes?|bilin|instructions?)$/i.test(
+        /^(?:order\s*\/\s*size|order(?:\s*size)?|size)$/i.test(currentHeader);
+      const isRemarksHeader =
+        currentHeader !== null &&
+        /^(?:special\s*requests?(?:\s*\([^)]*\))?|remarks?|notes?|bilin|instructions?)$/i.test(
           currentHeader,
-        )
+        );
+
+      if (
+        ((isCulinaryNote && !isOrderHeader) || isSingleLineHeader || isFreebiesHeaderWithContent) &&
+        currentHeader !== null &&
+        !isRemarksHeader
       ) {
         sections.push({
           header: currentHeader,
@@ -877,9 +1040,15 @@ export function parseMessengerTextToDraft(
     }
   }
 
-  // Floating Culinary Notes Scanner across all unlabelled lines
+  // Floating Culinary Notes Scanner across all unlabelled lines (excluding Order/Size lines)
+  const orderSourceLineSet = new Set(
+    orderSources.flatMap((src) =>
+      src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+    ),
+  );
   for (const line of rawLines) {
     if (FIELD_LABEL_PATTERN.test(line)) continue;
+    if (orderSourceLineSet.has(line)) continue;
     if (HORIZONTAL_RULE_PATTERN.test(line)) continue;
     if (FOOTER_DISCLAIMER_PATTERN.test(line)) continue;
     if (BOILERPLATE_PATTERN.test(line)) continue;
@@ -985,8 +1154,6 @@ export function parseMessengerTextToDraft(
   }
   if (freebiesOptOut === true) {
     freebiesMode = "optOut";
-    const confDiscount = Number(pricingConfig?.noFreebiesDiscountPerPig ?? 2000);
-    discount = Number.isFinite(confDiscount) ? Math.max(0, confDiscount) : 2000;
   }
 
   // Parse Items (Cart: Pigs + Bellies + Add-Ons)
@@ -998,104 +1165,143 @@ export function parseMessengerTextToDraft(
     matchedItems.set(cat.id, current + Math.max(1, Math.floor(quantity || 1)));
   };
 
+  const promoDateKind = getPromoDateKind(targetDeliveryTime);
+  const wholeLineDetections: {
+    pigCount: number;
+    promoPref: DetectedLinePromoPref | null;
+    rawInnards: boolean;
+  }[] = [];
+
   // 1. Whole Pigs & Bellies from orderSources
   for (const src of orderSources) {
-    const cleaned = src.replace(
-      /\bwith\s+7\s+(?:freebies|frebbies)\b.*$/i,
-      "",
-    );
-    const tokens = cleaned
-      .split(/[,/&+;]|\band\b|\bat\b|\btsaka\b|\r?\n/)
-      .map((t) => t.trim())
-      .filter(Boolean);
+    const srcLines = src.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (const rawOrderLine of srcLines) {
+      const withoutListIndex = rawOrderLine.replace(/^\s*\d+\s*[.)]\s+/, "").trim();
+      const tokens = splitOutsideParens(withoutListIndex);
 
-    for (const token of tokens) {
-      const lower = token
-        .toLowerCase()
-        .replace(/\b(?:bilao|tubs?|trays?|orders?|packs?|pcs?|pieces?)\b/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-
-      // Check Belly
-      const bellyKgMatch = lower.match(
-        /\b([2-6])\s*(?:kgs?|kls?|kilos?)\s*(?:le(?:t)?chon\s*)?belly\b|\b(?:le(?:t)?chon\s*)?belly\s*([2-6])\s*(?:kgs?|kls?|kilos?)\b|\b([2-6])\s*(?:kgs?|kls?|kilos?)\b/i,
-      );
-      const isBellyMention = /belly/i.test(lower);
-      if (isBellyMention || bellyKgMatch) {
-        const kg = Number(
-          bellyKgMatch
-            ? bellyKgMatch[1] || bellyKgMatch[2] || bellyKgMatch[3]
-            : 0,
+      for (const token of tokens) {
+        const linePromoPref = detectLinePromoPreference(token, promoDateKind);
+        const lineRawInnards = /walang\s+dinuguan|hilaw\s+na\s+(?:laman\s*loob|innards?)|raw\s+innards?/i.test(
+          token,
         );
-        const bellyCategory = activeCategories.find(
-          (c) =>
-            (/belly/i.test(c.name) ||
-              (c.minimumWeightKg === kg && c.maximumWeightKg === kg)) &&
-            (kg ? c.minimumWeightKg === kg && c.maximumWeightKg === kg : true),
-        );
-        if (bellyCategory) {
-          let qty = 1;
-          const qm = lower.match(
-            /(\d+|isang?|dalawang?|tatlong?|apat|lima)\s*(?:x|pcs?|orders?)?\s*(?:(?:le(?:t)?chon\s*)?belly|[2-6]\s*(?:kgs?|kls?|kilos?))/i,
-          );
-          if (qm) qty = parseWordNumber(qm[1]);
-          addItem(bellyCategory, qty);
-          continue;
+        if (lineRawInnards) {
+          rawInnards = true;
         }
-      }
 
-      // Check Weight Range (e.g. 25-27kg)
-      const rangeMatch = lower.match(/\b(\d{1,2})\s*[-–]\s*(\d{1,2})\s*kg\b/i);
-      if (rangeMatch) {
-        const minKg = Number(rangeMatch[1]);
-        const maxKg = Number(rangeMatch[2]);
-        const matchedCat = activeCategories.find(
-          (c) =>
-            c.minimumWeightKg >= 13 &&
-            Math.abs(c.minimumWeightKg - minKg) <= 1 &&
-            Math.abs(c.maximumWeightKg - maxKg) <= 1,
+        const strippedToken = token
+          .replace(
+            /\b(?:with\s+(?:\d+\s+)?(?:freebies|frebbies)|(?:letson|lechon|litson)\s*only|no\s*freebies?|walang\s*freebies?|option\s*[123]|less\s*2\s*(?:k|,?\s*000)|walang\s+dinuguan|raw\s+innards?|hilaw\s+na\s+(?:laman\s*loob|innards?))\b.*$/i,
+            "",
+          )
+          .replace(/(?:₱|php|p)\s*\d[\d,]*(?:\.\d{1,2})?\s*$/i, "")
+          .replace(/\b\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?\s*$/i, "")
+          .replace(/\b\d{4,6}\s*$/, "")
+          .trim();
+
+        const lower = (strippedToken || token)
+          .toLowerCase()
+          .replace(/\b(?:bilao|tubs?|trays?|orders?|packs?|pcs?|pieces?)\b/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+        // Check Belly
+        const bellyKgMatch = lower.match(
+          /\b([2-6])\s*(?:kgs?|kls?|kilos?)\s*(?:le(?:t|ts)?chon\s*)?belly\b|\b(?:le(?:t|ts)?chon\s*)?belly\s*([2-6])\s*(?:kgs?|kls?|kilos?)\b|\b([2-6])\s*(?:kgs?|kls?|kilos?)\b/i,
         );
-        if (matchedCat) {
-          let qty = 1;
-          const qm = lower.match(
-            /(?:^|\s+)(\d+|isang?|dalawang?|tatlong?)\s*(?:x|pcs?|orders?)\s*(?:ng\s+)?\d{1,2}\s*[-–]\s*\d{1,2}\s*kg/i,
+        const isBellyMention = /belly/i.test(lower);
+        if (isBellyMention || bellyKgMatch) {
+          const kg = Number(
+            bellyKgMatch
+              ? bellyKgMatch[1] || bellyKgMatch[2] || bellyKgMatch[3]
+              : 0,
           );
-          if (qm) qty = parseWordNumber(qm[1]);
-          addItem(matchedCat, qty);
-          continue;
+          const bellyCategory = activeCategories.find(
+            (c) =>
+              (/belly/i.test(c.name) ||
+                (c.minimumWeightKg === kg && c.maximumWeightKg === kg)) &&
+              (kg ? c.minimumWeightKg === kg && c.maximumWeightKg === kg : true),
+          );
+          if (bellyCategory) {
+            let qty = 1;
+            const qm = lower.match(
+              /(\d+|isang?|dalawang?|tatlong?|apat|lima)\s*(?:x|pcs?|orders?)?\s*(?:(?:le(?:t|ts)?chon\s*)?belly|[2-6]\s*(?:kgs?|kls?|kilos?))/i,
+            );
+            if (qm) qty = parseWordNumber(qm[1]);
+            addItem(bellyCategory, qty);
+            continue;
+          }
         }
-      }
 
-      // Check Whole Lechon Aliases
-      let matchedCategory: ItemCategory | undefined;
-      let matchedQty = 1;
-      for (const alias of wholeAliases) {
-        const regex = new RegExp(`(?:^|\\b)(${alias.pattern})(?=$|\\b)`, "i");
-        const match = regex.exec(lower);
-        if (!match) continue;
-
-        matchedCategory = activeCategories.find((c) => {
-          if (c.minimumWeightKg < 13 || /belly/i.test(c.name)) return false;
-          const norm = c.name
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, " ")
-            .trim();
-          return (
-            alias.names.includes(norm) || c.minimumWeightKg === alias.minWeight
+        // Check Weight Range (e.g. 25-27kg / 25-27 kgs)
+        const rangeMatch = lower.match(/\b(\d{1,2})\s*[-–]\s*(\d{1,2})\s*kgs?\b/i);
+        if (rangeMatch) {
+          const minKg = Number(rangeMatch[1]);
+          const maxKg = Number(rangeMatch[2]);
+          const matchedCat = activeCategories.find(
+            (c) =>
+              c.minimumWeightKg >= 13 &&
+              Math.abs(c.minimumWeightKg - minKg) <= 1 &&
+              Math.abs(c.maximumWeightKg - maxKg) <= 1,
           );
-        });
+          if (matchedCat) {
+            let qty = 1;
+            const qm = lower.match(
+              /(?:^|\s+)(\d+|isang?|dalawang?|tatlong?|apat(?:\s*na)?|limang?)\s*(?:x|pcs?|orders?)?\s*(?:ng\s+)?\d{1,2}\s*[-–]\s*\d{1,2}\s*kgs?/i,
+            );
+            const leadingQm = lower.match(
+              /^\s*(\d+|isang?|dalawang?|tatlong?|apat(?:\s*na)?|limang?)(?:\s*(?:x|pcs?|orders?)\b|\s+(?![-–\d]))/i,
+            );
+            if (qm) {
+              qty = parseWordNumber(qm[1]);
+            } else if (leadingQm) {
+              qty = parseWordNumber(leadingQm[1]);
+            }
+            addItem(matchedCat, qty);
+            wholeLineDetections.push({
+              pigCount: qty,
+              promoPref: linePromoPref,
+              rawInnards: lineRawInnards,
+            });
+            continue;
+          }
+        }
 
+        // Check Whole Lechon Aliases
+        let matchedCategory: ItemCategory | undefined;
+        let matchedQty = 1;
+        for (const alias of wholeAliases) {
+          const regex = new RegExp(`(?:^|\\b)(${alias.pattern})(?=$|\\b)`, "i");
+          const match = regex.exec(lower);
+          if (!match) continue;
+
+          matchedCategory = activeCategories.find((c) => {
+            if (c.minimumWeightKg < 13 || /belly/i.test(c.name)) return false;
+            const norm = c.name
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, " ")
+              .trim();
+            return (
+              alias.names.includes(norm) || c.minimumWeightKg === alias.minWeight
+            );
+          });
+
+          if (matchedCategory) {
+            const prefix = lower.slice(0, match.index);
+            const qm = prefix.match(
+              /(\d+|isang?|dalawang?|tatlong?|apat|lima)\s*(?:x|pcs?|orders?)?\s*$/i,
+            );
+            if (qm) matchedQty = parseWordNumber(qm[1]);
+            break;
+          }
+        }
         if (matchedCategory) {
-          const prefix = lower.slice(0, match.index);
-          const qm = prefix.match(
-            /(\d+|isang?|dalawang?|tatlong?|apat|lima)\s*(?:x|pcs?|orders?)?\s*$/i,
-          );
-          if (qm) matchedQty = parseWordNumber(qm[1]);
-          break;
+          addItem(matchedCategory, matchedQty);
+          wholeLineDetections.push({
+            pigCount: matchedQty,
+            promoPref: linePromoPref,
+            rawInnards: lineRawInnards,
+          });
         }
-      }
-      if (matchedCategory) {
-        addItem(matchedCategory, matchedQty);
       }
     }
   }
@@ -1165,7 +1371,6 @@ export function parseMessengerTextToDraft(
     }),
   );
 
-  const promoDateKind = getPromoDateKind(targetDeliveryTime);
   const wholeLechonQty = items.reduce((total, item) => {
     const category = activeCategories.find((candidate) => candidate.id === item.itemCategoryId);
     return category && category.minimumWeightKg >= 13
@@ -1182,34 +1387,118 @@ export function parseMessengerTextToDraft(
   const promoText = freebieValues.join(" | ").replace(/\s+/g, " ").trim();
   let promoPackageCode: string | null = null;
   let promoPackageLabel: string | null = null;
+  let promoSplitHints: ParsedPromoSplitHint[] | null = null;
 
-  if (promoDateKind === "decemberPeak" && wholeLechonQty > 0) {
-    const useBopis = /\bbopis\b/i.test(promoText);
+  const detectedWholeHints: ParsedPromoSplitHint[] = [];
+  const hasAnyExplicitLinePromo = wholeLineDetections.some((d) => d.promoPref !== null);
+  if (hasAnyExplicitLinePromo && wholeLineDetections.length >= 2) {
+    for (const det of wholeLineDetections) {
+      const pref = det.promoPref ?? {
+        promoKind: (promoDateKind === "decemberPeak" ? "peakDinuguan" : "freebies") as ParsedPromoSplitHint["promoKind"],
+        preferredCode: promoDateKind === "regular" ? "REGULAR_7" : null,
+        preferredLabel: promoDateKind === "regular" ? "Standard 7 Freebies" : "With Freebies",
+      };
+      const existing = detectedWholeHints.find(
+        (h) =>
+          h.promoKind === pref.promoKind &&
+          (h.preferredCode ?? null) === (pref.preferredCode ?? null) &&
+          Boolean(h.rawInnards) === Boolean(det.rawInnards),
+      );
+      if (existing) {
+        existing.pigCount += det.pigCount;
+      } else {
+        detectedWholeHints.push({
+          pigCount: det.pigCount,
+          promoKind: pref.promoKind,
+          preferredCode: pref.preferredCode,
+          preferredLabel: pref.preferredLabel,
+          rawInnards: det.rawInnards,
+        });
+      }
+    }
+  }
+
+  if (detectedWholeHints.length >= 2 && wholeLechonQty >= 2) {
+    promoSplitHints = detectedWholeHints;
+    promoPackageCode = "MIXED_SPLIT";
+    promoPackageLabel = detectedWholeHints
+      .map((h) => `${h.pigCount}× ${h.preferredLabel || h.promoKind}`)
+      .join(" + ")
+      .slice(0, 200);
+    freebiesOptOut = false;
+    freebiesMode = "standard";
+    const perPigDiscount = Number(pricingConfig?.noFreebiesDiscountPerPig ?? 2000);
+    const safePerPig = Number.isFinite(perPigDiscount) ? Math.max(0, perPigDiscount) : 2000;
+    const computedSplitDiscount = detectedWholeHints
+      .filter((h) => h.promoKind === "noFreebies" || h.promoKind === "option3")
+      .reduce((sum, h) => sum + h.pigCount * safePerPig, 0);
+    if (computedSplitDiscount > 0) {
+      discount = Math.max(discount ?? 0, computedSplitDiscount);
+    }
+  } else if (promoDateKind === "decemberPeak" && wholeLechonQty > 0) {
+    const singleLinePref = wholeLineDetections[0]?.promoPref;
+    const useBopis = /\bbopis\b/i.test(promoText) || singleLinePref?.promoKind === "peakBopis";
+    freebiesOptOut = false;
+    freebiesMode ??= "standard";
     promoPackageCode = useBopis ? "DEC_PEAK_BOPIS" : "DEC_PEAK_DINUGUAN";
     promoPackageLabel = `${PEAK_PROMO_DATES_LABEL} – ${useBopis ? "Bopis" : "Dinuguan"}`;
   } else if (promoDateKind === "decemberRegular" && wholeLechonQty > 0) {
-    if (/\boption\s*3\b|\b2,?000\s*cash\s*discount\b|\bless\s*2\s*k\b/i.test(promoText)) {
+    const effectivePromoText = promoText || (wholeLineDetections[0]?.promoPref?.preferredLabel ?? "");
+    if (
+      /\boption\s*3\b|\b2\s*,?\s*000\s*(?:cash\s*)?discount\b|\bless\s*2\s*k\b/i.test(effectivePromoText) ||
+      wholeLineDetections[0]?.promoPref?.promoKind === "noFreebies"
+    ) {
       promoPackageCode = "DEC_OPT3_LESS_2K";
       promoPackageLabel = "Option 3 – ₱2,000 Cash Discount";
       freebiesOptOut = true;
       freebiesMode = "optOut";
       const perWhole = Number(pricingConfig?.noFreebiesDiscountPerPig ?? 2000);
-      discount = Math.max(0, Number.isFinite(perWhole) ? perWhole : 2000) * wholeLechonQty;
-    } else if (/\boption\s*1\b/i.test(promoText)) {
-      const noodle = /\bpalabok\b/i.test(promoText) ? "PALABOK" : /\bpancit|pansit\b/i.test(promoText) ? "PANCIT" : null;
-      const viand = /\bbopis\b/i.test(promoText) ? "BOPIS" : /\bdinuguan\b/i.test(promoText) ? "DINUGUAN" : null;
+      discount = Math.max(discount ?? 0, Math.max(0, Number.isFinite(perWhole) ? perWhole : 2000) * wholeLechonQty);
+    } else if (/\boption\s*1\b/i.test(effectivePromoText)) {
+      const noodle = /\bpalabok\b/i.test(effectivePromoText) ? "PALABOK" : /\bpancit|pansit\b/i.test(effectivePromoText) ? "PANCIT" : null;
+      const viand = /\bbopis\b/i.test(effectivePromoText) ? "BOPIS" : /\bdinuguan\b/i.test(effectivePromoText) ? "DINUGUAN" : null;
       if (noodle && viand) {
+        freebiesOptOut = false;
+        freebiesMode ??= "standard";
         promoPackageCode = `DEC_OPT1_${noodle}_${viand}`;
         promoPackageLabel = `Option 1 – ${noodle === "PANCIT" ? "Pancit" : "Palabok"} + ${viand === "BOPIS" ? "Bopis" : "Dinuguan"}`;
       }
-    } else if (/\boption\s*2\b/i.test(promoText)) {
-      const dish = /\bshanghai\b/i.test(promoText) ? "SHANGHAI" : /\b(?:fried\s+)?chicken\b/i.test(promoText) ? "CHICKEN" : null;
-      const viand = /\bbopis\b/i.test(promoText) ? "BOPIS" : /\bdinuguan\b/i.test(promoText) ? "DINUGUAN" : null;
+    } else if (/\boption\s*2\b/i.test(effectivePromoText)) {
+      const dish = /\bshanghai\b/i.test(effectivePromoText) ? "SHANGHAI" : /\b(?:fried\s+)?(?:chicken|chiken)\b/i.test(effectivePromoText) ? "CHICKEN" : null;
+      const viand = /\bbopis\b/i.test(effectivePromoText) ? "BOPIS" : /\bdinuguan\b/i.test(effectivePromoText) ? "DINUGUAN" : null;
       if (dish && viand) {
+        freebiesOptOut = false;
+        freebiesMode ??= "standard";
         promoPackageCode = `DEC_OPT2_${dish}_${viand}`;
         promoPackageLabel = `Option 2 – ${dish === "SHANGHAI" ? "Shanghai" : "Chicken"} + ${viand === "BOPIS" ? "Bopis" : "Dinuguan"}`;
       }
     }
+  } else if (wholeLechonQty > 0 && hasAnyExplicitLinePromo && wholeLineDetections[0]?.promoPref) {
+    const singlePref = wholeLineDetections[0].promoPref;
+    if (singlePref.promoKind === "noFreebies") {
+      promoPackageCode = singlePref.preferredCode ?? "REGULAR_LESS_2K";
+      promoPackageLabel = singlePref.preferredLabel ?? "No Freebies (Less ₱2,000)";
+      freebiesOptOut = true;
+      freebiesMode = "optOut";
+      const perWhole = Number(pricingConfig?.noFreebiesDiscountPerPig ?? 2000);
+      discount = Math.max(discount ?? 0, Math.max(0, Number.isFinite(perWhole) ? perWhole : 2000) * wholeLechonQty);
+    } else if (singlePref.preferredCode) {
+      promoPackageCode = singlePref.preferredCode;
+      promoPackageLabel = singlePref.preferredLabel;
+    }
+  }
+
+  if (freebiesOptOut === true && !promoSplitHints) {
+    if (wholeLechonQty > 0 && !promoPackageCode) {
+      const preference = detectLinePromoPreference("no freebies", promoDateKind);
+      promoPackageCode = preference?.preferredCode ?? null;
+      promoPackageLabel = preference?.preferredLabel ?? null;
+    }
+    freebiesMode = "optOut";
+    const perWhole = Number(pricingConfig?.noFreebiesDiscountPerPig ?? 2000);
+    const safePerPig = Number.isFinite(perWhole) ? Math.max(0, perWhole) : 2000;
+    const pigCountForDiscount = wholeLechonQty > 0 ? wholeLechonQty : 1;
+    discount = Math.max(discount ?? 0, safePerPig * pigCountForDiscount);
   }
 
   const liverSauceOnlySwap = bellyQty > 0 &&
@@ -1267,6 +1556,7 @@ export function parseMessengerTextToDraft(
         : null,
     promoPackageCode,
     promoPackageLabel,
+    promoSplitHints,
     customizeBellyFreebies: liverSauceOnlySwap,
     bellyFreebiesAutoSwap: liverSauceOnlySwap,
     items,

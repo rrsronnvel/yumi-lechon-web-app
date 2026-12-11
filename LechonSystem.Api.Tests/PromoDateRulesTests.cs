@@ -47,6 +47,76 @@ public class PromoDateRulesTests
         Assert.False(activeOnDec26(Package("DEC_PEAK_BOPIS", "DecemberPeak")));
     }
 
-    private static PromoPackage Package(string code, string scope, bool allowOnPeakDates = false, bool active = true) =>
-        new() { Code = code, Name = code, SeasonScope = scope, AllowOnPeakDates = allowOnPeakDates, IsActive = active };
+    [Fact]
+    public void ResolveForDate_RespectsFourTierPriority_PeakOverDateRangeOverDecemberRegularOverRegular()
+    {
+        var janStart = new DateOnly(2027, 1, 1);
+        var janEnd = new DateOnly(2027, 1, 31);
+        var decCoverStart = new DateOnly(2026, 12, 10);
+        var decCoverEnd = new DateOnly(2026, 12, 28);
+
+        var catalog = new[]
+        {
+            Package("REGULAR_7", "Regular", sortOrder: 10),
+            Package("DEC_OPT1", "DecemberRegular", sortOrder: 20),
+            Package("DEC_PEAK_BOPIS", "DecemberPeak", sortOrder: 30),
+            Package("ALL_DATES_VIP", "AllDates", allowOnPeakDates: true, sortOrder: 40),
+            Package("JAN27_OPT1", "DateRange", startDate: janStart, endDate: janEnd, sortOrder: 50),
+            Package("DEC_RANGE_PROMO", "DateRange", allowOnPeakDates: true, startDate: decCoverStart, endDate: decCoverEnd, sortOrder: 60),
+            Package("DEC_RANGE_NO_PEAK", "DateRange", allowOnPeakDates: false, startDate: decCoverStart, endDate: decCoverEnd, sortOrder: 70),
+        };
+
+        // 1. Peak date (Dec 24): DecemberPeak + AllowOnPeakDates (including covering DateRange)
+        var peakRes = PromoDateRules.ResolveForDate(catalog, new DateOnly(2026, 12, 24));
+        Assert.Equal("DecemberPeak", peakRes.ResolvedScope);
+        Assert.True(peakRes.IsPeakDate);
+        Assert.Equal(["DEC_PEAK_BOPIS", "ALL_DATES_VIP", "DEC_RANGE_PROMO"], peakRes.Packages.Select(p => p.Code));
+
+        // 2. Active DateRange (Jan 15, 2027): DateRange + AllDates only (no Regular)
+        var janRes = PromoDateRules.ResolveForDate(catalog, new DateOnly(2027, 1, 15));
+        Assert.Equal("DateRange", janRes.ResolvedScope);
+        Assert.False(janRes.IsPeakDate);
+        Assert.Equal(["ALL_DATES_VIP", "JAN27_OPT1"], janRes.Packages.Select(p => p.Code));
+
+        // 2b. Active DateRange on Dec 15 supersedes DecemberRegular
+        var decRangeRes = PromoDateRules.ResolveForDate(catalog, new DateOnly(2026, 12, 15));
+        Assert.Equal("DateRange", decRangeRes.ResolvedScope);
+        Assert.Equal(["ALL_DATES_VIP", "DEC_RANGE_PROMO", "DEC_RANGE_NO_PEAK"], decRangeRes.Packages.Select(p => p.Code));
+
+        // 3. DecemberRegular (Dec 2, 2026 - outside DateRange): DecemberRegular + AllDates
+        var decRegRes = PromoDateRules.ResolveForDate(catalog, new DateOnly(2026, 12, 2));
+        Assert.Equal("DecemberRegular", decRegRes.ResolvedScope);
+        Assert.Equal(["DEC_OPT1", "ALL_DATES_VIP"], decRegRes.Packages.Select(p => p.Code));
+
+        // 4. Regular fallback (Feb 10, 2027 - outside DateRange): Regular + AllDates
+        var regRes = PromoDateRules.ResolveForDate(catalog, new DateOnly(2027, 2, 10));
+        Assert.Equal("Regular", regRes.ResolvedScope);
+        Assert.Equal(["REGULAR_7", "ALL_DATES_VIP"], regRes.Packages.Select(p => p.Code));
+
+        // Full-catalog ValidateSelection rejects Regular when DateRange supersedes it
+        Assert.Throws<ArgumentException>(() =>
+            PromoDateRules.ValidateSelection(catalog[0], new DateTime(2027, 1, 15, 12, 0, 0), catalog));
+        PromoDateRules.ValidateSelection(catalog[4], new DateTime(2027, 1, 15, 12, 0, 0), catalog);
+    }
+
+    private static PromoPackage Package(
+        string code,
+        string scope,
+        bool allowOnPeakDates = false,
+        bool active = true,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        int sortOrder = 0) =>
+        new()
+        {
+            Code = code,
+            GroupName = scope,
+            Name = code,
+            SeasonScope = scope,
+            AllowOnPeakDates = allowOnPeakDates,
+            IsActive = active,
+            StartDate = startDate,
+            EndDate = endDate,
+            SortOrder = sortOrder
+        };
 }

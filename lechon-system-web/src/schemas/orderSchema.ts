@@ -140,6 +140,14 @@ export interface ParsedOrderItemDto {
   quantity: number;
 }
 
+export interface ParsedPromoSplitHint {
+  pigCount: number;
+  promoKind: "freebies" | "noFreebies" | "option1" | "option2" | "option3" | "peakDinuguan" | "peakBopis";
+  preferredCode?: string | null;
+  preferredLabel?: string | null;
+  rawInnards?: boolean;
+}
+
 export interface ParsedOrderDraftDto {
   customerName: string;
   contactNumber: string;
@@ -170,6 +178,7 @@ export interface ParsedOrderDraftDto {
   freebiesCustomizationNote?: string | null;
   promoPackageCode?: string | null;
   promoPackageLabel?: string | null;
+  promoSplitHints?: ParsedPromoSplitHint[] | null;
   bellyFreebiesAutoSwap?: boolean | null;
   customizeBellyFreebies?: boolean | null;
   items: ParsedOrderItemDto[];

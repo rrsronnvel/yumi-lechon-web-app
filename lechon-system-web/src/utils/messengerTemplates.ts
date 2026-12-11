@@ -6,7 +6,7 @@ export interface TemplateOrderItem {
 export interface TemplateOrderData {
   orderNumber?: string | number;
   customerName: string;
-  targetDeliveryTime: string | Date;
+  targetDeliveryTime: string | Date | null;
   fulfillment: number; // 0 = Pickup, 1 = Delivery, 2 = Lalamove
   deliveryAddress?: string;
   landmark?: string | null;
@@ -94,7 +94,8 @@ export const calculateRiderDepartureTime = (
   return new Date(baseTime.getTime() + offsetMinutes * 60 * 1000);
 };
 
-const formatDateTime = (dateVal: string | Date) => {
+const formatDateTime = (dateVal: string | Date | null) => {
+  if (dateVal === null) return "TBD";
   const d = new Date(dateVal);
   if (isNaN(d.getTime())) return String(dateVal);
   return d.toLocaleString("en-US", {

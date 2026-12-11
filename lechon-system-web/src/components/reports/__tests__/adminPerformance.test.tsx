@@ -50,7 +50,7 @@ afterEach(async () => {
 
 it("keeps the consolidated admin totals and Unassigned / Direct row aligned across Report 3 and CSV", async () => {
   vi.mocked(apiClient.get).mockResolvedValue({ data });
-  const createObjectURL = vi.fn((_blob: Blob) => "blob:admin-performance");
+  const createObjectURL = vi.fn<(blob: Blob) => string>(() => "blob:admin-performance");
   const revokeObjectURL = vi.fn();
   vi.stubGlobal("URL", class extends URL {
     static createObjectURL = createObjectURL;

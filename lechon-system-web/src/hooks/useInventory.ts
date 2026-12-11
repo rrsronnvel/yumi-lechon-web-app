@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
+import { isAxiosError } from "axios";
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 
@@ -123,8 +124,9 @@ export const useAdjustStock = () => {
         queryClient.invalidateQueries({ queryKey: ['inventory-ledger'] }),
       ]);
     },
-    onError: (error: any) => {
-      const message = error.response?.data?.error || "Failed to log inventory adjustment.";
+    onError: (error) => {
+      const message = (isAxiosError<{ error?: string }>(error) && error.response?.data?.error) ||
+        "Failed to log inventory adjustment.";
       toast.error("Adjustment Failed", {
         description: message,
       });

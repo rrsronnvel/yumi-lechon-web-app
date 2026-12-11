@@ -19,6 +19,7 @@ import {
   type BellyFreebieSource,
   formatPromoBadge,
   parsePromoCustomization,
+  parsePromoSplits,
   resolveOrderFreebiesSummary,
 } from "@/utils/freebiesHelper";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
@@ -133,13 +134,22 @@ export default function OrderDetailsModal({
     () => parsePromoCustomization(orderDetails?.freebiesConfigJson),
     [orderDetails?.freebiesConfigJson],
   );
+  const promoSplits = useMemo(
+    () => parsePromoSplits(orderDetails?.freebiesConfigJson),
+    [orderDetails?.freebiesConfigJson],
+  );
   const promoPackage = promos?.find((promo) => promo.code === orderDetails?.promoPackageCode);
+  const isDiscountPromo =
+    (promoPackage?.discountAmount ?? 0) > 0 ||
+    orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K" ||
+    orderDetails?.promoPackageCode === "REGULAR_LESS_2K" ||
+    (promoSplits.length > 0 && promoSplits.every((row) => row.discountAmount > 0));
   const promoBadge = formatPromoBadge(
     orderDetails?.promoPackageCode,
     orderDetails?.promoPackageLabel || promoPackage?.name,
     promoCustomization.customized,
+    isDiscountPromo ? (promoPackage?.discountAmount || 2000) : 0,
   );
-  const isDiscountPromo = (promoPackage?.discountAmount ?? 0) > 0 || orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K";
   const wholePigCount = useMemo(
     () =>
       (orderDetails?.orderItems || []).reduce((total: number, item: any) => (
@@ -169,11 +179,12 @@ export default function OrderDetailsModal({
         promoPackageCode: orderDetails.promoPackageCode,
         promoPackageLabel: orderDetails.promoPackageLabel,
         promoPackage,
+        promos,
         wholePigCount,
         bellyItems,
       }) || ""
     );
-  }, [orderDetails, promoPackage, wholePigCount, bellyItems]);
+  }, [orderDetails, promoPackage, promos, wholePigCount, bellyItems]);
 
   const handleShareDetails = () => {
     if (!orderDetails) return;
@@ -579,12 +590,28 @@ export default function OrderDetailsModal({
                       className={`h-auto max-w-full whitespace-normal text-xs font-semibold py-1 ${
                         isDiscountPromo
                           ? "bg-rose-50 text-rose-800 border-rose-300"
-                          : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                          : promoSplits.length > 0
+                            ? "bg-amber-50 text-amber-950 border-amber-300"
+                            : "bg-emerald-50 text-emerald-800 border-emerald-300"
                       }`}
                     >
                       {promoBadge}
                     </Badge>
                   )}
+                  {promoSplits.map((split, idx) => (
+                    <Badge
+                      key={`${split.promoPackageCode}-${idx}`}
+                      variant="outline"
+                      className={`h-auto max-w-full whitespace-normal text-[11px] font-bold py-0.5 ${
+                        split.discountAmount > 0
+                          ? "bg-rose-50 text-rose-800 border-rose-300"
+                          : "bg-emerald-50 text-emerald-900 border-emerald-300"
+                      }`}
+                    >
+                      {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
+                      {split.rawInnards ? " • 🥩 Raw" : ""}
+                    </Badge>
+                  ))}
                   {freebiesSummary && freebiesSummary !== promoBadge && (
                     <Badge
                       variant="outline"

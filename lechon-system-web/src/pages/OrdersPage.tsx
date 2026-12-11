@@ -1,3 +1,4 @@
+import { isAxiosError } from "axios";
 import { formatCreatedTime, getCreatedOrderTally, matchesCreatedOrderSearch } from "@/utils/createdOrders";
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -36,7 +37,7 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import EditOrderForm from "@/components/ui/orders/EditOrderForm";
 import { Button } from "@/components/ui/button";
 import OrderForm from "@/components/ui/orders/OrderForm";
-import { useOrderDetails } from "@/hooks/useOrderDetails";
+import { useOrderDetails, type PaymentLogDto } from "@/hooks/useOrderDetails";
 import { useVoidPaymentMutation } from "@/hooks/useVoidPayment";
 import { useLogPayment } from "@/hooks/useLogPayment";
 import { useOrderAuditLogs } from "@/hooks/useOrderAuditLogs";
@@ -65,6 +66,7 @@ import {
   type BellyFreebieSource,
   formatPromoBadge,
   parsePromoCustomization,
+  parsePromoSplits,
   resolveOrderFreebiesSummary,
 } from "@/utils/freebiesHelper";
 import {
@@ -291,14 +293,13 @@ export default function OrdersPage() {
   const voidPaymentMutation = useVoidPaymentMutation();
   const updateCustomerNotesMutation = useUpdateCustomerNotesMutation();
 
-  const { data, isLoading: isDetailsLoading } = useOrderDetails(
+  const { data: orderDetails, isLoading: isDetailsLoading } = useOrderDetails(
     selectedOrder?.id || null
   );
 
   const { data: auditLogs, isLoading: isAuditLoading } = useOrderAuditLogs(
     selectedOrder?.id || null
   );
-  const orderDetails = data as any;
   const detailCustodyStatus = orderDetails?.settlementCustodyStatus || selectedOrder?.settlementCustodyStatus || "Uncollected";
   const detailHasCashCustody = isCashInStaffCustody(detailCustodyStatus);
   const { data: promos } = usePromos(Boolean(orderDetails?.promoPackageCode));
@@ -308,23 +309,33 @@ export default function OrdersPage() {
     () => parsePromoCustomization(orderDetails?.freebiesConfigJson),
     [orderDetails?.freebiesConfigJson],
   );
+  const promoSplits = useMemo(
+    () => parsePromoSplits(orderDetails?.freebiesConfigJson),
+    [orderDetails?.freebiesConfigJson],
+  );
+  const isDiscountPromo =
+    (promoPackage?.discountAmount ?? 0) > 0 ||
+    orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K" ||
+    orderDetails?.promoPackageCode === "REGULAR_LESS_2K" ||
+    (promoSplits.length > 0 && promoSplits.every((row) => row.discountAmount > 0));
   const promoBadge = formatPromoBadge(
     orderDetails?.promoPackageCode,
-    orderDetails?.promoPackageLabel,
+    orderDetails?.promoPackageLabel || promoPackage?.name,
     promoCustomization.customized,
+    isDiscountPromo ? (promoPackage?.discountAmount || 2000) : 0,
   );
   const displayedFreebiesSummary = useMemo(() => {
     if (!orderDetails) return null;
 
     const wholePigCount = (orderDetails.orderItems || []).reduce(
-      (total: number, item: any) =>
+      (total: number, item) =>
         Number(item.itemCategory?.minimumWeightKg) >= 13
           ? total + (Number(item.quantity) || 0)
           : total,
       0,
     );
     const groupedBelly = new Map<number, number>();
-    (orderDetails.orderItems || []).forEach((item: any) => {
+    (orderDetails.orderItems || []).forEach((item) => {
       const catName = String(item.itemCategory?.name || "");
       const minW = Number(item.itemCategory?.minimumWeightKg || 0);
       if (!/belly/i.test(catName) && !(minW >= 2 && minW <= 5)) return;
@@ -344,11 +355,12 @@ export default function OrdersPage() {
       promoPackageCode: orderDetails.promoPackageCode,
       promoPackageLabel: orderDetails.promoPackageLabel,
       promoPackage,
+      promos,
       wholePigCount,
       bellyItems,
       noFreebiesDiscountPerPig: deliveryPricing?.noFreebiesDiscountPerPig ?? 2000,
     });
-  }, [orderDetails, promoPackage, deliveryPricing?.noFreebiesDiscountPerPig]);
+  }, [orderDetails, promoPackage, promos, deliveryPricing?.noFreebiesDiscountPerPig]);
 
   const cancelOrderMutation = useMutation({
     mutationFn: async ({
@@ -380,10 +392,9 @@ export default function OrdersPage() {
       queryClient.invalidateQueries({ queryKey: ["inventory", "balances"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
-    onError: (error: any) => {
-      toast.error(
-        error?.response?.data?.message || "Failed to cancel order."
-      );
+    onError: (error) => {
+      const message = isAxiosError<{ message?: string }>(error) && error.response?.data?.message;
+      toast.error(message || "Failed to cancel order.");
     },
   });
 
@@ -396,7 +407,7 @@ export default function OrdersPage() {
       fulfillment: Number(orderDetails.fulfillment ?? 1),
       deliveryAddress: orderDetails.deliveryAddress || "",
       landmark: orderDetails.landmark || undefined,
-      items: (orderDetails.orderItems || []).map((item: any) => ({
+      items: (orderDetails.orderItems || []).map((item) => ({
         categoryName: item.itemCategory?.name || "Lechon Size",
         quantity: item.quantity || 1,
       })),
@@ -428,7 +439,7 @@ export default function OrdersPage() {
   const [paymentAmount2, setPaymentAmount2] = useState<number | "">("");
   const [paymentMethod2, setPaymentMethod2] = useState("Cash");
   const [paymentReference2, setPaymentReference2] = useState("");
-  const [paymentToVoid, setPaymentToVoid] = useState<any | null>(null);
+  const [paymentToVoid, setPaymentToVoid] = useState<PaymentLogDto | null>(null);
   const [voidReason, setVoidReason] = useState("");
 
   const handleRowClick = (order: OrderDirectoryDto) => {
@@ -2070,11 +2081,9 @@ export default function OrdersPage() {
                                     );
                                     setIsNotesEditorOpen(false);
                                   },
-                                  onError: (err: any) => {
-                                    toast.error(
-                                      err?.response?.data?.message ||
-                                        "Failed to update customer notes."
-                                    );
+                                  onError: (err) => {
+                                    const message = isAxiosError<{ message?: string }>(err) && err.response?.data?.message;
+                                    toast.error(message || "Failed to update customer notes.");
                                   },
                                 }
                               );
@@ -2100,14 +2109,30 @@ export default function OrdersPage() {
                           <Badge
                             variant="outline"
                             className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
-                              orderDetails?.promoPackageCode === "DEC_OPT3_LESS_2K"
+                              isDiscountPromo
                                 ? "bg-rose-50 text-rose-800 border-rose-300"
-                                : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                                : promoSplits.length > 0
+                                  ? "bg-amber-50 text-amber-950 border-amber-300"
+                                  : "bg-emerald-50 text-emerald-800 border-emerald-300"
                             }`}
                           >
                             {promoBadge}
                           </Badge>
                         )}
+                        {promoSplits.map((split, idx) => (
+                          <Badge
+                            key={`${split.promoPackageCode}-${idx}`}
+                            variant="outline"
+                            className={`h-auto max-w-full whitespace-normal py-0.5 text-[11px] font-bold ${
+                              split.discountAmount > 0
+                                ? "bg-rose-50 text-rose-800 border-rose-300"
+                                : "bg-emerald-50 text-emerald-900 border-emerald-300"
+                            }`}
+                          >
+                            {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
+                            {split.rawInnards ? " • 🥩 Raw" : ""}
+                          </Badge>
+                        ))}
                         {displayedFreebiesSummary && displayedFreebiesSummary !== promoBadge && (
                           <Badge
                             variant="outline"
@@ -2127,7 +2152,7 @@ export default function OrdersPage() {
                     )}
                     <div className="space-y-3">
                       {orderDetails.orderItems?.map(
-                        (item: any, index: number) => (
+                        (item, index: number) => (
                           <div
                             key={index}
                             className="flex justify-between items-center bg-stone-50 p-2.5 rounded-lg border border-stone-100"
@@ -2229,14 +2254,14 @@ export default function OrdersPage() {
                       </div>
                       {(() => {
                         const activeLogs = (orderDetails.paymentLogs || []).filter(
-                          (p: any) => !p.isVoided && Number(p.amount || 0) > 0,
+                          (p) => !p.isVoided && Number(p.amount || 0) > 0,
                         );
                         const logChannels = Array.from(
-                          new Set(activeLogs.map((p: any) => (p.paymentMethod || "").trim()).filter(Boolean)),
+                          new Set(activeLogs.map((p) => (p.paymentMethod || "").trim()).filter(Boolean)),
                         );
                         const summaryChannels = (orderDetails.paymentChannelsSummary || [])
-                          .filter((s: any) => Number(s.amount || 0) > 0)
-                          .map((s: any) => (s.paymentMethod || "").trim())
+                          .filter((s) => Number(s.amount || 0) > 0)
+                          .map((s) => (s.paymentMethod || "").trim())
                           .filter(Boolean);
                         const distinctChannels = logChannels.length > 0 ? logChannels : summaryChannels;
                         const isSplit = distinctChannels.length >= 2 || (orderDetails.downpaymentMethod || "").toLowerCase().startsWith("split");
@@ -2304,7 +2329,7 @@ export default function OrdersPage() {
                           <p className="font-semibold uppercase tracking-wide text-stone-500">
                             Payment history
                           </p>
-                          {orderDetails.paymentLogs.map((payment: any) => {
+                          {orderDetails.paymentLogs.map((payment) => {
                             const reference =
                               payment.referenceNumber || payment.gatewayReferenceId;
                             return (
@@ -2451,7 +2476,7 @@ export default function OrdersPage() {
                         </p>
                       ) : (
                         <div className="relative border-l-2 border-stone-200 ml-3 space-y-6">
-                          {auditLogs?.map((log: any) => (
+                          {auditLogs?.map((log) => (
                             <div key={log.id} className="relative ml-6">
                               <span className="absolute flex items-center justify-center w-3 h-3 bg-stone-400 rounded-full -left-[31px] ring-4 ring-white mt-1"></span>
 
@@ -2688,11 +2713,9 @@ export default function OrdersPage() {
                   toast.success("Payment voided and balance due restored.");
                   setPaymentToVoid(null);
                   setVoidReason("");
-                } catch (error: any) {
-                  toast.error(
-                    error?.response?.data?.message ||
-                      "Failed to void payment. Owner authorization is required.",
-                  );
+                } catch (error) {
+                  const message = isAxiosError<{ message?: string }>(error) && error.response?.data?.message;
+                  toast.error(message || "Failed to void payment. Owner authorization is required.");
                 }
               }}
             >

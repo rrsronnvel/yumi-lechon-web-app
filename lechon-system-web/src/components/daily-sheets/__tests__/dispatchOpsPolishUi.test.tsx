@@ -134,6 +134,10 @@ describe("Dispatch Ops Polish (Dec 06) — UI Verification", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const requestFrame = window.requestAnimationFrame.bind(window);
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      requestFrame((time) => act(() => callback(time))),
+    );
     vi.stubGlobal("matchMedia", () => ({
       matches: false,
       addEventListener: vi.fn(),

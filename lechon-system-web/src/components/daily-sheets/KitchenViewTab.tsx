@@ -5,12 +5,14 @@ import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
 import { InlineScheduleEditorModal } from "./InlineScheduleEditorModal";
 import { InlineRiderSelect, SplitRiderButton } from "./InlineRiderSelect";
-import { DispatchExtrasBadge, DispatchHeadPill, DispatchSizeBadge, getPoleColorPalette } from "./DispatchSizeBadge";
+import { DispatchExtrasBadge, DispatchHeadPill, DispatchSizeBadge } from "./DispatchSizeBadge";
+import { getPoleColorPalette } from "@/utils/poleColorPalette";
 import { Pencil } from "lucide-react";
 import {
   sanitizeFreebiesSummary,
   formatPromoBadge,
   parsePromoCustomization,
+  parsePromoSplits,
   PROMO_FREEBIE_ITEMS,
 } from "@/utils/freebiesHelper";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
@@ -165,10 +167,19 @@ export function KitchenViewTab({
       : "";
     const freebiesSummary = sanitizeFreebiesSummary(item.freebiesSummary);
     const promoCustomization = parsePromoCustomization(item.freebiesConfigJson);
+    const promoSplits = parsePromoSplits(item.freebiesConfigJson);
+    const isDiscountPromo =
+      item.promoPackageCode === "DEC_OPT3_LESS_2K" ||
+      item.promoPackageCode === "REGULAR_LESS_2K" ||
+      (promoSplits.length > 0 && promoSplits.every((r) => r.discountAmount > 0)) ||
+      (Boolean(item.promoPackageCode) &&
+        promoSplits.length === 0 &&
+        /sarsa\s*only|no\s*whole\s*lechon\s*freebies/i.test(freebiesSummary || ""));
     const promoBadge = formatPromoBadge(
       item.promoPackageCode,
       item.promoPackageLabel,
       promoCustomization.customized,
+      isDiscountPromo ? 2000 : 0,
     );
     const sanitizedRemarks = sanitizeMojibake(item.remarks);
     const sizeName = item.size || item.categoryName || "-";
@@ -525,15 +536,38 @@ export function KitchenViewTab({
               {promoBadge && (
                 <span
                   className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
-                    item.promoPackageCode === "DEC_OPT3_LESS_2K"
+                    isDiscountPromo
                       ? "bg-rose-100 text-rose-800 border-rose-300"
-                      : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                      : promoSplits.length > 0
+                        ? "bg-amber-100 text-amber-950 border-amber-300"
+                        : "bg-emerald-100 text-emerald-800 border-emerald-300"
                   }`}
                 >
                   {promoBadge}
                 </span>
               )}
-              {promoCustomization.customized && (
+              {promoSplits.length > 0 && (
+                <span className="flex flex-wrap gap-1">
+                  {promoSplits.map((split, idx) => (
+                    <span
+                      key={`${split.promoPackageCode}-${idx}`}
+                      className={`inline-flex rounded border px-1 py-0.5 text-[8.5px] font-bold ${
+                        isClean
+                          ? split.discountAmount > 0
+                            ? "border-black bg-rose-50 text-black"
+                            : "border-black bg-emerald-50 text-black"
+                          : split.discountAmount > 0
+                            ? "border-rose-300 bg-rose-50 text-rose-900"
+                            : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                      }`}
+                    >
+                      {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
+                      {split.rawInnards ? " • 🥩 Raw" : ""}
+                    </span>
+                  ))}
+                </span>
+              )}
+              {promoCustomization.customized && promoSplits.length === 0 && (
                 <span className="flex flex-wrap gap-0.5">
                   {PROMO_FREEBIE_ITEMS.filter((name) => (promoCustomization.counts[name] ?? 0) > 0).map((name) => (
                     <span key={name} className="inline-flex rounded border border-violet-200 bg-violet-50 px-1 py-0.5 text-[8px] font-semibold text-violet-900">
