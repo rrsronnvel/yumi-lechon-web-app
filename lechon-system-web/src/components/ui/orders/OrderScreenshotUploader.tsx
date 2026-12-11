@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import { isAxiosError } from "axios";
 import { useMutation } from "@tanstack/react-query";
 import { parseOrderScreenshot } from "@/services/apiClient";
 import { ParsedOrderDraftDto } from "@/schemas/orderSchema";
@@ -26,12 +27,15 @@ export default function OrderScreenshotUploader({
     onSuccess: (data) => {
       onParsed(data);
     },
-    onError: (err: any) => {
+    onError: (err) => {
+      const data = isAxiosError<Partial<Record<"details" | "Details" | "message" | "Message", string>>>(err)
+        ? err.response?.data
+        : undefined;
       const msg =
-        err.response?.data?.details ||
-        err.response?.data?.Details ||
-        err.response?.data?.message ||
-        err.response?.data?.Message ||
+        data?.details ||
+        data?.Details ||
+        data?.message ||
+        data?.Message ||
         err.message ||
         "Failed to parse booking screenshot.";
       onError?.(msg);

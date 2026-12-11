@@ -29,3 +29,42 @@ test('mobile edit recalculates only on an explicit cash promo switch or changed 
     type: 'changeWholeQuantity', promo: cashPromo, previousQuantity: 1, wholeQuantity: 2, regularDiscountDelta: 2000,
   }), '4000');
 });
+
+test('mobile edit preserves Precy Reyes ₱2,400 discount on unchanged open and recalculates only on explicit split changes', () => {
+  const hydrated = updateEditOrderDiscount('0', { type: 'hydrate', discount: 2400 });
+  assert.equal(hydrated, '2400');
+
+  // Unchanged wholeQuantity keeps 2400
+  assert.equal(updateEditOrderDiscount(hydrated, {
+    type: 'changeWholeQuantity',
+    promo: { code: 'MIXED_SPLIT' },
+    previousQuantity: 2,
+    wholeQuantity: 2,
+    regularDiscountDelta: 0,
+    isSplitMode: true,
+    splitDiscountTotal: 2000,
+  }), '2400');
+
+  // Explicit split row edit recalculates to the new split discount total (e.g. 2x Option 3 = 4000)
+  assert.equal(updateEditOrderDiscount(hydrated, {
+    type: 'changeSplitRows',
+    splitDiscountTotal: 4000,
+  }), '4000');
+
+  // Switching to split mode recalculates to splitDiscountTotal (1x Option 2 + 1x Option 3 = 2000)
+  assert.equal(updateEditOrderDiscount('0', {
+    type: 'switchSplit',
+    splitDiscountTotal: 2000,
+  }), '2000');
+
+  // Explicit whole quantity change in split mode updates to splitDiscountTotal
+  assert.equal(updateEditOrderDiscount(hydrated, {
+    type: 'changeWholeQuantity',
+    promo: { code: 'MIXED_SPLIT' },
+    previousQuantity: 2,
+    wholeQuantity: 3,
+    regularDiscountDelta: 0,
+    isSplitMode: true,
+    splitDiscountTotal: 4000,
+  }), '4000');
+});

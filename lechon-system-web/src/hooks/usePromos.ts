@@ -6,7 +6,8 @@ export type PromoSeasonScope =
   | "Regular"
   | "DecemberRegular"
   | "DecemberPeak"
-  | "AllDates";
+  | "AllDates"
+  | "DateRange";
 
 export interface PromoPackage {
   id: number;
@@ -15,6 +16,8 @@ export interface PromoPackage {
   name: string;
   description?: string | null;
   seasonScope: PromoSeasonScope | string;
+  startDate?: string | null;
+  endDate?: string | null;
   discountAmount: number;
   includedItemsJson: string;
   allowOnPeakDates: boolean;
@@ -23,6 +26,25 @@ export interface PromoPackage {
 }
 
 export type PromoPackageInput = Omit<PromoPackage, "id">;
+
+export interface ClonePromoCampaignPayload {
+  sourceScope: PromoSeasonScope | string;
+  sourceStartDate?: string | null;
+  sourceEndDate?: string | null;
+  targetScope: "DateRange" | "Regular";
+  targetStartDate?: string | null;
+  targetEndDate?: string | null;
+  codePrefix?: string | null;
+  onlyActive?: boolean;
+}
+
+export interface ClonePromoCampaignResult {
+  clonedCount: number;
+  targetScope: string;
+  startDate?: string | null;
+  endDate?: string | null;
+  packages: PromoPackage[];
+}
 
 export const promoQueryKeys = {
   all: ["promos"] as const,
@@ -92,5 +114,18 @@ export function useDeletePromo() {
       toast.success("Promo package deleted.");
     },
     onError: () => toast.error("Could not delete the promo package."),
+  });
+}
+
+export function useClonePromoCampaign() {
+  const invalidate = useInvalidatePromos();
+  return useMutation({
+    mutationFn: async (payload: ClonePromoCampaignPayload) =>
+      (await apiClient.post<ClonePromoCampaignResult>("/promos/clone-campaign", payload)).data,
+    onSuccess: async (result) => {
+      await invalidate();
+      toast.success(`Cloned ${result.clonedCount} promo package${result.clonedCount === 1 ? "" : "s"}.`);
+    },
+    onError: () => toast.error("Could not clone the promo campaign."),
   });
 }

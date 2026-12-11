@@ -29,6 +29,17 @@ public static class KitchenCapacitySchema
             IF COL_LENGTH('KitchenBranches', 'EarliestSalangTime') IS NULL
                 ALTER TABLE KitchenBranches ADD EarliestSalangTime nvarchar(10) NOT NULL
                     CONSTRAINT DF_KitchenBranches_EarliestSalangTime DEFAULT (N'03:00');
+            IF COL_LENGTH('KitchenBranches', 'PeakOvenEnabled') IS NULL
+            BEGIN
+                ALTER TABLE KitchenBranches ADD PeakOvenEnabled bit NOT NULL
+                    CONSTRAINT DF_KitchenBranches_PeakOvenEnabled DEFAULT (0);
+                EXEC(N'UPDATE KitchenBranches SET PeakOvenEnabled = 1 WHERE Code = N''CARMONA''');
+            END;
+            IF COL_LENGTH('KitchenBranches', 'PeakOvenBellyCapacity') IS NULL
+                ALTER TABLE KitchenBranches ADD PeakOvenBellyCapacity int NOT NULL
+                    CONSTRAINT DF_KitchenBranches_PeakOvenBellyCapacity DEFAULT (10);
+            IF COL_LENGTH('OrderItemSchedules', 'CookingStationOverride') IS NULL
+                ALTER TABLE OrderItemSchedules ADD CookingStationOverride nvarchar(20) NULL;
             IF OBJECT_ID(N'KitchenBatchPresets', N'U') IS NULL
             BEGIN
                 CREATE TABLE KitchenBatchPresets (
@@ -59,8 +70,8 @@ public static class KitchenCapacitySchema
             """);
         await context.Database.ExecuteSqlRawAsync("""
             IF NOT EXISTS (SELECT 1 FROM KitchenBranches WHERE Code = N'CARMONA')
-                INSERT INTO KitchenBranches (Code, Name, IsActive, IsDefault)
-                VALUES (N'CARMONA', N'Carmona', 1, 1);
+                INSERT INTO KitchenBranches (Code, Name, IsActive, IsDefault, PeakOvenEnabled)
+                VALUES (N'CARMONA', N'Carmona', 1, 1, 1);
             IF NOT EXISTS (SELECT 1 FROM KitchenBranches WHERE Code = N'SILANG')
                 INSERT INTO KitchenBranches (Code, Name, IsActive, IsDefault)
                 VALUES (N'SILANG', N'Silang', 0, 0);

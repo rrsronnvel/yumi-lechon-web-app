@@ -233,7 +233,8 @@ namespace LechonSystem.Api.Services
         public async Task<DailySheetsResponseDto> GetDailySheetsAsync(DateTime? date = null)
         {
             var targetDate = (date ?? PhilippineTime.Today).Date;
-
+            var includeNextDayOvenDepartures = KitchenPiggybackMatcher.IsPeakWaveDay(targetDate);
+            var nextDate = targetDate.AddDays(1);
             var roastItems = await _context.OrderItemSchedules
                 .AsNoTracking()
                 .Include(s => s.OrderItem)
@@ -251,7 +252,12 @@ namespace LechonSystem.Api.Services
                          && !s.OrderItem.Order.IsTimeTbd
                          && !s.OrderItem.Order.IsCancelled
                          && s.OrderItem.Order.TargetDeliveryTime.HasValue
-                         && s.OrderItem.Order.TargetDeliveryTime.Value.Date == targetDate)
+                         && (s.OrderItem.Order.TargetDeliveryTime.Value.Date == targetDate ||
+                             (includeNextDayOvenDepartures && s.OrderItem.Order.TargetDeliveryTime.Value.Date == nextDate &&
+                              s.OrderItem.Order.RiderDepartureTime.HasValue &&
+                              s.OrderItem.Order.RiderDepartureTime.Value.Date == targetDate &&
+                              (s.OrderItem.Order.Fulfillment == FulfillmentType.Delivery ||
+                               s.OrderItem.Order.Fulfillment == FulfillmentType.Lalamove))))
                 .OrderBy(s => s.OrderItemId).ThenBy(s => s.UnitIndex)
                 .Select(s => new
                 {
@@ -333,6 +339,7 @@ namespace LechonSystem.Api.Services
 
                     status = s.CurrentStatus.ToString(),
                     isManualOverride = s.IsManualOverride,
+                    cookingStationOverride = s.CookingStationOverride,
                     capacityOverrideApproved = s.OrderItem.Order.CapacityOverrideApproved
                 })
                 .ToListAsync();
@@ -341,6 +348,7 @@ namespace LechonSystem.Api.Services
                 s => s.id,
                 s => s.capacityOverrideApproved || s.isManualOverride);
 
+            var nextDayOvenOnlyIds = roastItems.Where(row => row.targetDeliveryTime?.Date == nextDate).Select(row => row.id).ToHashSet();
             var result = roastItems.Select(s =>
             {
                 var standardWeightRange = (s.minWeight > 0 || s.maxWeight > 0)
@@ -414,6 +422,7 @@ namespace LechonSystem.Api.Services
                     SupportRiderExpenseLogged = s.supportRiderExpenseLogged,
                     Status = s.status,
                     IsManualOverride = s.isManualOverride,
+                    CookingStationOverride = s.cookingStationOverride,
                     IsTimeTbd = false
                 };
             }).ToList();
@@ -485,6 +494,28 @@ namespace LechonSystem.Api.Services
                 var sheetRows = sheet.Rows.ToList();
                 var peakRoster = sheet.Rows.Key.HasValue ? peakRosters.GetValueOrDefault(sheet.Branch) : null;
                 branchesByCode.TryGetValue(sheet.Branch, out var branch);
+                var ovenRows = new List<DailySheetItemDto>();
+                if (peakRoster != null && branch?.PeakOvenEnabled == true)
+                {
+                    foreach (var row in sheetRows)
+                    {
+                        row.EffectiveCookingStation = "Charcoal";
+                        var wave = PeakWave(row)!.Value;
+                        row.PeakOvenWaveCode = KitchenPiggybackMatcher.PeakDepartureWaves(wave.Day.Day == 25)[wave.Index].Code;
+                        if (peakRoster.OvenBySchedule.TryGetValue(row.Id, out var oven))
+                        {
+                            row.EffectiveCookingStation = "Oven";
+                            row.PeakOvenWaveCode = oven.WaveCode;
+                            row.TahiStartTime = oven.Tahi;
+                            row.SalangStartTime = oven.Salang;
+                            row.CookFinishTime = oven.CookFinish;
+                            row.CookingDepartureTime = oven.Departure;
+                            row.PackagingStartTime = oven.Departure.AddMinutes(-KitchenCapacityService.PackagingMinutes);
+                            ovenRows.Add(row);
+                        }
+                    }
+                    sheetRows.RemoveAll(row => row.EffectiveCookingStation == "Oven");
+                }
                 var branchId = branch?.Id ?? 1;
                 var branchLinks = activeLinks.Where(link => link.BranchId == branchId).ToList();
                 var branchStandalones = standaloneRows.Where(row => row.BranchId == branchId).ToList();
@@ -988,10 +1019,15 @@ namespace LechonSystem.Api.Services
 
                 branchPriorities[sheet.Branch] = branchPriorities.GetValueOrDefault(sheet.Branch) + orderedBranch.Count;
                 orderedRoasts.AddRange(orderedBranch);
+                orderedRoasts.AddRange(ovenRows);
             }
 
             result = orderedRoasts.GroupBy(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase)
                 .SelectMany(rows => peakRosters.ContainsKey(rows.Key) ? rows.OrderBy(row => row.Priority) : rows.AsEnumerable()).ToList();
+
+            var priorDayOvenDepartures = result.Where(row => nextDayOvenOnlyIds.Contains(row.Id) &&
+                row.EffectiveCookingStation == "Oven" && row.CookingDepartureTime?.Date == targetDate).ToList();
+            result.RemoveAll(row => nextDayOvenOnlyIds.Contains(row.Id));
 
             var datedOrders = await _context.Orders
                 .AsNoTracking()
@@ -1081,14 +1117,23 @@ namespace LechonSystem.Api.Services
             if (sheetOrders.Count > 0)
             {
                 var promoCodes = sheetOrders
-                    .Where(o => !string.IsNullOrWhiteSpace(o.PromoPackageCode))
-                    .Select(o => o.PromoPackageCode!)
-                    .Distinct()
+                    .SelectMany(o =>
+                    {
+                        var codes = FreebiesHelper.ExtractPromoSplitCodes(o.FreebiesConfigJson);
+                        if (!string.IsNullOrWhiteSpace(o.PromoPackageCode) &&
+                            !string.Equals(o.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                        {
+                            codes.Add(o.PromoPackageCode.Trim());
+                        }
+                        return codes;
+                    })
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                var upperPromoCodes = promoCodes.Select(c => c.ToUpperInvariant()).ToList();
 
                 var promosByCode = await _context.PromoPackages
                     .AsNoTracking()
-                    .Where(p => promoCodes.Contains(p.Code) || p.Code == "REGULAR_LESS_2K")
+                    .Where(p => upperPromoCodes.Contains(p.Code.ToUpper()) || p.Code == "REGULAR_LESS_2K")
                     .ToDictionaryAsync(p => p.Code, StringComparer.OrdinalIgnoreCase);
 
                 decimal noFreebiesDiscount = promosByCode.TryGetValue("REGULAR_LESS_2K", out var regLess2k) &&
@@ -1100,9 +1145,10 @@ namespace LechonSystem.Api.Services
                 foreach (var order in sheetOrders)
                 {
                     PromoPackage? promo = null;
-                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode))
+                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                        !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
                     {
-                        promosByCode.TryGetValue(order.PromoPackageCode, out promo);
+                        promosByCode.TryGetValue(order.PromoPackageCode.Trim(), out promo);
                     }
 
                     var (wholePigCount, bellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
@@ -1114,7 +1160,9 @@ namespace LechonSystem.Api.Services
                         promo,
                         wholePigCount,
                         bellyItems,
-                        noFreebiesDiscount);
+                        noFreebiesDiscount,
+                        includeConfig: true,
+                        promosByCode: promosByCode);
 
                     normalizedByOrderId[order.Id] = (
                         resolvedSummary ?? order.FreebiesSummary,
@@ -1139,6 +1187,8 @@ namespace LechonSystem.Api.Services
                 TargetDate = targetDate.ToString("yyyy-MM-dd"),
                 FormattedDate = targetDate.ToString("dddd, MMMM dd, yyyy"),
                 Items = result,
+                OvenItems = result.Where(row => row.EffectiveCookingStation == "Oven" && PeakWave(row)?.Day == targetDate)
+                    .Concat(priorDayOvenDepartures).ToList(),
                 NeedsAttentionDrafts = needsAttentionDrafts
             };
         }
@@ -1203,6 +1253,121 @@ namespace LechonSystem.Api.Services
             }
 
             return anchored;
+        }
+
+        public async Task SetCookingStationAsync(int scheduleId, CookingStationRequest request)
+        {
+            if (request.Station is not (null or "Oven" or "Charcoal"))
+                throw new ArgumentException("Choose Oven, Charcoal, or automatic assignment.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+            var orderId = await _context.OrderItemSchedules.Where(schedule => schedule.Id == scheduleId)
+                .Select(schedule => (int?)schedule.OrderItem!.OrderId).SingleOrDefaultAsync()
+                ?? throw new KeyNotFoundException("Schedule item was not found.");
+            var order = await LoadOrderWithRoastsAsync(orderId)
+                ?? throw new KeyNotFoundException("Order was not found.");
+            var belly = ExtractOrderedRoastUnits(order, isBelly: true).FirstOrDefault(unit => unit.Schedule.Id == scheduleId);
+            if (belly == null || !KitchenCapacityService.IsPeakOvenBelly(belly.Category))
+                throw new ArgumentException("Only Lechon Belly items can be assigned to the Peak Oven.");
+            var wave = PeakWave(order);
+            var branch = await _context.KitchenBranches.SingleOrDefaultAsync(candidate => candidate.Code == order.KitchenBranch);
+            if (wave == null || branch?.PeakOvenEnabled != true || !branch.IsActive ||
+                order.IsCancelled || order.IsDraft || order.IsTimeTbd)
+                throw new ArgumentException("The Peak Oven is unavailable for this order date and branch.");
+
+            var schedule = belly.Schedule;
+            if (schedule.CookingStationOverride == request.Station)
+                return;
+
+            var before = await _kitchenCapacity.GetPeakStationLoadAsync(branch, wave.Value.Day, wave.Value.Index, scheduleId);
+            if (request.Station == "Oven" && !before.IsInOven && before.OvenUsed >= branch.PeakOvenBellyCapacity &&
+                !request.AllowOverCapacityOverride)
+                throw new InvalidOperationException("The Peak Oven is full for this departure wave. Approve an Owner override to continue.");
+
+            if (request.Station == "Oven")
+            {
+                var targetDate = DateOnly.FromDateTime(order.TargetDeliveryTime!.Value);
+                var link = await _context.PiggybackPoleLinks.FirstOrDefaultAsync(link =>
+                    link.ScheduleDate == targetDate && link.BranchId == branch.Id &&
+                    (link.BellyScheduleId == scheduleId || (link.BellyOrderId == orderId && link.BellyUnitIndex == belly.OrderUnitIndex)));
+                var group = await _context.BellyPoleGroups.Include(group => group.Members).FirstOrDefaultAsync(group =>
+                    group.ScheduleDate == targetDate && group.BranchId == branch.Id && group.Members.Any(member =>
+                        member.BellyScheduleId == scheduleId || (member.BellyOrderId == orderId && member.BellyUnitIndex == belly.OrderUnitIndex)));
+                var affectedOrders = (group?.Members.Select(member => member.BellyOrderId) ?? [])
+                    .Concat(link is null ? [] : [link.HostOrderId]).Append(orderId).Distinct().OrderBy(id => id);
+                foreach (var affectedOrder in affectedOrders)
+                    await SplitRiderSchema.LockOrderAsync(_context, affectedOrder);
+
+                if (link != null)
+                {
+                    var hostOrder = link.HostOrderId == orderId ? order : await LoadOrderWithRoastsAsync(link.HostOrderId);
+                    var hostSchedule = hostOrder == null ? null : FindOrderSchedule(hostOrder, false, link.HostScheduleId, link.HostHeadIndex);
+                    if (hostSchedule != null)
+                        RestoreHostSchedule(hostSchedule, link);
+                    RestoreBellySchedule(schedule, link);
+                    _context.PiggybackPoleLinks.Remove(link);
+                    AddPoleAuditLog(link.HostOrderId, "Steel Pole Unlinked", $"Released {link.PoleLabel} for a Peak Oven move.", CurrentUser);
+                }
+                if (group != null)
+                    await DetachBellyFromGroupAsync(group, orderId, belly.OrderUnitIndex, scheduleId, "Moved to Peak Oven", false);
+                if (link != null)
+                {
+                    await _context.SaveChangesAsync();
+                    await ResequencePoleLabelsAsync(targetDate, branch.Id);
+                }
+            }
+
+            var previous = schedule.CookingStationOverride ?? "Automatic";
+            schedule.CookingStationOverride = request.Station;
+            await _context.SaveChangesAsync();
+            var after = await _kitchenCapacity.GetPeakStationLoadAsync(branch, wave.Value.Day, wave.Value.Index, scheduleId);
+            if (!request.AllowOverCapacityOverride &&
+                ((after.OvenUsed > branch.PeakOvenBellyCapacity && after.OvenUsed > before.OvenUsed) ||
+                 (after.Pits > branch.TotalPits && after.Pits > before.Pits)))
+                throw new InvalidOperationException("This move exceeds capacity for the departure wave. Approve an Owner override to continue.");
+
+            var approval = request.AllowOverCapacityOverride ? " Owner capacity override approved." : string.Empty;
+            AddPoleAuditLog(orderId, "Cooking Station Updated",
+                $"Belly unit {belly.OrderUnitIndex}: {previous} → {request.Station ?? "Automatic"}.{approval}", CurrentUser);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        public async Task<int> SyncOvenWaveSalangAsync(SyncOvenWaveSalangRequest request)
+        {
+            var day = request.Date.ToDateTime(TimeOnly.MinValue);
+            if (!KitchenPiggybackMatcher.IsPeakWaveDay(day) ||
+                !KitchenPiggybackMatcher.PeakDepartureWaves(day.Day == 25).Any(wave => wave.Code == request.WaveCode))
+                throw new ArgumentException("Select a Peak Oven departure wave.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+            var branch = await _context.KitchenBranches.SingleOrDefaultAsync(candidate => candidate.Code == request.BranchCode);
+            if (branch?.PeakOvenEnabled != true || !branch.IsActive)
+                throw new ArgumentException("The Peak Oven is disabled for this branch.");
+
+            var roster = await _kitchenCapacity.GetPeakKitchenRosterAsync(branch, day, day, CancellationToken.None);
+            var waveRows = roster.OvenBySchedule.Where(row => row.Key > 0 && row.Value.WaveCode == request.WaveCode)
+                .ToDictionary();
+            if (waveRows.Count == 0)
+                throw new ArgumentException("There are no Oven bellies in this wave.");
+
+            var ids = waveRows.Keys.ToList();
+            var schedules = await _context.OrderItemSchedules.Include(schedule => schedule.OrderItem)
+                .Where(schedule => ids.Contains(schedule.Id)).ToListAsync();
+            var salang = waveRows.Values.Min(row => row.Salang);
+            foreach (var schedule in schedules)
+            {
+                schedule.TahiStartTime = salang.AddHours(-1);
+                schedule.SalangStartTime = salang;
+                schedule.IsManualOverride = true;
+            }
+            foreach (var orderId in schedules.Select(schedule => schedule.OrderItem!.OrderId).Distinct())
+                AddPoleAuditLog(orderId, "Oven Wave Salang Synced", $"{request.WaveCode} oven load synced to {salang:h:mm tt}.", CurrentUser);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return schedules.Count;
         }
 
         public Task<OrderItemSchedule> OverrideScheduleAsync(int orderItemId, OverrideScheduleRequest request)
@@ -1286,6 +1451,13 @@ namespace LechonSystem.Api.Services
             var normalizedRequestedDeparture = requestedDeparture.HasValue
                 ? AnchorClockToTargetDate(requestedDeparture.Value, targetDeliveryTime)
                 : (DateTime?)null;
+            var unshiftedSalang = request.SalangStartTime.HasValue
+                ? NormalizeToLocalStoreTime(request.SalangStartTime.Value)
+                : oldSalang;
+            if (normalizedRequestedDeparture.HasValue && normalizedRequestedDeparture.Value != oldDeparture &&
+                normalizedRequestedDeparture.Value.Date == unshiftedSalang.Date &&
+                normalizedRequestedDeparture.Value < unshiftedSalang && request.ConfirmDepartureBeforeSalang == false)
+                throw new ArgumentException("Departure is earlier than Salang. Confirm the departure time to save it.");
             var effectiveDepartureForAnchoring = normalizedRequestedDeparture
                 ?? (scheduleOrder.RiderDepartureTime.HasValue
                     ? AnchorClockToTargetDate(scheduleOrder.RiderDepartureTime.Value, targetDeliveryTime)
@@ -1457,8 +1629,9 @@ namespace LechonSystem.Api.Services
                 scheduleOrder.RiderDepartureTime = normalizedRequestedDeparture.Value;
             }
 
-            if (!string.IsNullOrWhiteSpace(request.Remarks) && schedule.OrderItem?.Order != null)
-                schedule.OrderItem.Order.Remarks = request.Remarks;
+            if (!string.IsNullOrWhiteSpace(request.Remarks) || (request.Remarks != null &&
+                PeakWave(scheduleOrder).HasValue && IsBellyCategory((schedule.OrderItem?.FulfilledItemCategory ?? schedule.OrderItem?.ItemCategory)?.Name ?? string.Empty)))
+                scheduleOrder.Remarks = request.Remarks;
 
             if (request.RiderName != null)
             {
@@ -1476,7 +1649,8 @@ namespace LechonSystem.Api.Services
                 ? AnchorClockToTargetDate(request.TahiStartTime.Value, targetDeliveryTime, effectiveDepartureForAnchoring)
                 : (DateTime?)null;
             var requestedSalang = request.SalangStartTime.HasValue
-                ? AnchorClockToTargetDate(request.SalangStartTime.Value, targetDeliveryTime, effectiveDepartureForAnchoring)
+                ? AnchorClockToTargetDate(request.SalangStartTime.Value, targetDeliveryTime,
+                    request.ConfirmDepartureBeforeSalang == true ? null : effectiveDepartureForAnchoring)
                 : (DateTime?)null;
 
             if (request.PackagingStartTime.HasValue)
@@ -1754,16 +1928,24 @@ namespace LechonSystem.Api.Services
             // Load even inactive promo definitions: historical orders retain their
             // selected package and must continue contributing exact prep quantities.
             var referencedPromoCodes = activeOrders
-                .Select(order => order.PromoPackageCode)
-                .Where(code => !string.IsNullOrWhiteSpace(code))
-                .Cast<string>()
+                .SelectMany(order =>
+                {
+                    var codes = FreebiesHelper.ExtractPromoSplitCodes(order.FreebiesConfigJson);
+                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                        !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        codes.Add(order.PromoPackageCode.Trim());
+                    }
+                    return codes;
+                })
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var referencedPromos = referencedPromoCodes.Count == 0
+            var upperReferencedCodes = referencedPromoCodes.Select(c => c.ToUpperInvariant()).ToList();
+            var referencedPromos = upperReferencedCodes.Count == 0
                 ? new List<PromoPackage>()
                 : await _context.PromoPackages
                     .AsNoTracking()
-                    .Where(promo => referencedPromoCodes.Contains(promo.Code))
+                    .Where(promo => upperReferencedCodes.Contains(promo.Code.ToUpper()))
                     .ToListAsync();
             var promosByCode = referencedPromos.ToDictionary(
                 promo => promo.Code,
@@ -2069,22 +2251,125 @@ namespace LechonSystem.Api.Services
                 .ToList();
 
             PromoPackage? promoPackage = null;
-            if (!string.IsNullOrWhiteSpace(order.PromoPackageCode))
+            if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
             {
-                promosByCode.TryGetValue(order.PromoPackageCode, out promoPackage);
+                promosByCode.TryGetValue(order.PromoPackageCode.Trim(), out promoPackage);
             }
 
-            // Determine Freebie State. A persisted promo package is authoritative
+            var parsedSplits = FreebiesHelper.ParsePromoSplits(order.FreebiesConfigJson);
+            var hasPromoSplits = wholePigCount > 0 && parsedSplits.Count > 0;
+
+            // Determine Freebie State. A persisted promo package (or promoSplits) is authoritative
             // for Whole Lechon quantities; belly customization stays independent.
             var (isNoFreebies, isRawInnards, hasBellyCokeSwap, isPromoCustomized, counts, bellyCounts) =
-                ResolveFreebiesState(order, wholePigCount, bellyItems, promoPackage);
+                ResolveFreebiesState(order, wholePigCount, bellyItems, promoPackage, skipWholeTextFallback: hasPromoSplits);
 
             var pills = new List<PackItemPillDto>();
 
             // 1. Process Whole Lechon Freebies
             if (wholePigCount > 0)
             {
-                if (isNoFreebies && promoPackage == null)
+                if (hasPromoSplits)
+                {
+                    var splitNorm = FreebiesHelper.NormalizePromoSplits(parsedSplits, promosByCode);
+                    isNoFreebies = splitNorm.PigsWithFreebies == 0;
+                    var rawInnardsCount = splitNorm.RawInnardsCount;
+                    isRawInnards = rawInnardsCount > 0;
+                    isPromoCustomized = splitNorm.PromoCustomized;
+                    counts = splitNorm.CombinedCounts;
+
+                    int wholeFreebieSarsa = splitNorm.Splits
+                        .Where(r => r.DiscountAmount <= 0m)
+                        .Sum(r => r.Counts.GetValueOrDefault("Sarsa", 0));
+                    int guaranteedNoFreebiesSarsa = splitNorm.Splits
+                        .Where(r => r.DiscountAmount > 0m)
+                        .Sum(r => r.Counts.GetValueOrDefault("Sarsa", 0));
+                    var discountRowLabel = string.Join(" + ", splitNorm.Splits
+                        .Where(r => r.DiscountAmount > 0m)
+                        .Select(r => !string.IsNullOrWhiteSpace(r.PromoPackageLabel) ? r.PromoPackageLabel! : "No Freebies")
+                        .Distinct(StringComparer.OrdinalIgnoreCase));
+
+                    int cokeQty = counts.GetValueOrDefault("1.5L Coke", 0);
+                    int pancitQty = counts.GetValueOrDefault("Pancit", 0);
+                    int palabokQty = counts.GetValueOrDefault("Palabok", 0);
+                    int spagQty = counts.GetValueOrDefault("Spaghetti", 0);
+                    int putoQty = counts.GetValueOrDefault("Puto", 0);
+                    int friedChickenQty = counts.GetValueOrDefault("Fried Chicken", 0);
+                    int shanghaiQty = counts.GetValueOrDefault("Shanghai", 0);
+                    int bopisQty = counts.GetValueOrDefault("Bopis", 0);
+                    int dinuguanQty = counts.GetValueOrDefault("Dinuguan", 0);
+
+                    summary.Sarsa.WholeFreebies += wholeFreebieSarsa;
+                    summary.Sarsa.NoFreebiesSarsaGuaranteed += guaranteedNoFreebiesSarsa;
+                    summary.Coke15L.Freebies += cokeQty;
+                    summary.Pancit.Freebies += pancitQty;
+                    summary.Palabok.Freebies += palabokQty;
+                    summary.Spaghetti.Freebies += spagQty;
+                    summary.Puto.Freebies += putoQty;
+                    summary.FriedChicken.Freebies += friedChickenQty;
+                    summary.Shanghai.Freebies += shanghaiQty;
+                    summary.Bopis.Freebies += bopisQty;
+
+                    if (rawInnardsCount > 0)
+                    {
+                        summary.RawInnardsHilaw.Bags += rawInnardsCount;
+                        summary.Dinuguan.ExcludedRawInnardsOrders += rawInnardsCount;
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Raw Innards",
+                            Quantity = rawInnardsCount,
+                            BadgeType = "Special",
+                            Label = $"🥩 {rawInnardsCount}x Raw Innards (Hilaw - Do NOT Cook Dinuguan)"
+                        });
+                    }
+
+                    summary.Dinuguan.Freebies += dinuguanQty;
+                    if (dinuguanQty > 0)
+                    {
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Dinuguan",
+                            Quantity = dinuguanQty,
+                            BadgeType = "Freebie",
+                            Label = $"{dinuguanQty}x Dinuguan"
+                        });
+                    }
+
+                    if (wholeFreebieSarsa > 0)
+                    {
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Sarsa",
+                            Quantity = wholeFreebieSarsa,
+                            BadgeType = "Freebie",
+                            Label = $"{wholeFreebieSarsa}x Sarsa"
+                        });
+                    }
+
+                    if (guaranteedNoFreebiesSarsa > 0)
+                    {
+                        pills.Add(new PackItemPillDto
+                        {
+                            ItemName = "Sarsa",
+                            Quantity = guaranteedNoFreebiesSarsa,
+                            BadgeType = "NoFreebies",
+                            Label = wholeFreebieSarsa == 0
+                                ? $"{guaranteedNoFreebiesSarsa}x Sarsa Only"
+                                : $"{(string.IsNullOrWhiteSpace(discountRowLabel) ? "No Freebies" : discountRowLabel)} • {guaranteedNoFreebiesSarsa}x Sarsa Only"
+                        });
+                    }
+
+                    if (pancitQty > 0) pills.Add(new PackItemPillDto { ItemName = "Pancit", Quantity = pancitQty, BadgeType = "Freebie", Label = $"{pancitQty}x Pancit" });
+                    if (palabokQty > 0) pills.Add(new PackItemPillDto { ItemName = "Palabok", Quantity = palabokQty, BadgeType = "Freebie", Label = $"{palabokQty}x Palabok" });
+                    if (spagQty > 0) pills.Add(new PackItemPillDto { ItemName = "Spaghetti", Quantity = spagQty, BadgeType = "Freebie", Label = $"{spagQty}x Spaghetti" });
+                    if (putoQty > 0) pills.Add(new PackItemPillDto { ItemName = "Puto", Quantity = putoQty, BadgeType = "Freebie", Label = $"{putoQty}x Puto" });
+                    if (cokeQty > 0) pills.Add(new PackItemPillDto { ItemName = "1.5L Coke", Quantity = cokeQty, BadgeType = "Freebie", Label = $"{cokeQty}x 1.5L Coke" });
+                    if (friedChickenQty > 0) pills.Add(new PackItemPillDto { ItemName = "Fried Chicken", Quantity = friedChickenQty, BadgeType = "Freebie", Label = $"{friedChickenQty}x Fried Chicken" });
+                    if (shanghaiQty > 0) pills.Add(new PackItemPillDto { ItemName = "Shanghai", Quantity = shanghaiQty, BadgeType = "Freebie", Label = $"{shanghaiQty}x Shanghai" });
+                    if (bopisQty > 0) pills.Add(new PackItemPillDto { ItemName = "Bopis", Quantity = bopisQty, BadgeType = "Freebie", Label = $"{bopisQty}x Bopis" });
+                }
+                else if (isNoFreebies && promoPackage == null)
                 {
                     // Guarantees 1x Sarsa per whole pig even when opted out of the 7 freebies (Less ₱2k)
                     summary.Sarsa.NoFreebiesSarsaGuaranteed += wholePigCount;
@@ -2098,12 +2383,13 @@ namespace LechonSystem.Api.Services
                 }
                 else
                 {
-                    int sarsaQty = counts.GetValueOrDefault("Sarsa", wholePigCount);
-                    int cokeQty = counts.GetValueOrDefault("1.5L Coke", wholePigCount);
-                    int pancitQty = counts.GetValueOrDefault("Pancit", wholePigCount);
-                    int palabokQty = counts.GetValueOrDefault("Palabok", wholePigCount);
-                    int spagQty = counts.GetValueOrDefault("Spaghetti", wholePigCount);
-                    int putoQty = counts.GetValueOrDefault("Puto", wholePigCount);
+                    var defaultMissingQty = string.IsNullOrWhiteSpace(order.PromoPackageCode) ? wholePigCount : 0;
+                    int sarsaQty = counts.GetValueOrDefault("Sarsa", defaultMissingQty);
+                    int cokeQty = counts.GetValueOrDefault("1.5L Coke", defaultMissingQty);
+                    int pancitQty = counts.GetValueOrDefault("Pancit", defaultMissingQty);
+                    int palabokQty = counts.GetValueOrDefault("Palabok", defaultMissingQty);
+                    int spagQty = counts.GetValueOrDefault("Spaghetti", defaultMissingQty);
+                    int putoQty = counts.GetValueOrDefault("Puto", defaultMissingQty);
                     int friedChickenQty = counts.GetValueOrDefault("Fried Chicken", 0);
                     int shanghaiQty = counts.GetValueOrDefault("Shanghai", 0);
                     int bopisQty = counts.GetValueOrDefault("Bopis", 0);
@@ -2139,7 +2425,7 @@ namespace LechonSystem.Api.Services
                     }
                     else
                     {
-                        int dinuguanQty = counts.GetValueOrDefault("Dinuguan", wholePigCount);
+                        int dinuguanQty = counts.GetValueOrDefault("Dinuguan", defaultMissingQty);
                         summary.Dinuguan.Freebies += dinuguanQty;
                         if (dinuguanQty > 0)
                         {
@@ -2324,7 +2610,8 @@ namespace LechonSystem.Api.Services
                 IsRawInnards = isRawInnards,
                 HasBellyCokeSwap = hasBellyCokeSwap,
                 IsPromoCustomized = isPromoCustomized,
-                FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(order, promoPackage),
+                FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(order, promoPackage, promosByCode: promosByCode),
+                FreebiesConfigJson = order.FreebiesConfigJson,
                 PromoPackageCode = order.PromoPackageCode,
                 PromoPackageLabel = AppendCustomSwapBadge(
                     order.PromoPackageLabel ?? promoPackage?.Name,
@@ -2340,9 +2627,11 @@ namespace LechonSystem.Api.Services
                 Order order,
                 int wholePigCount,
                 List<OrderItem> bellyItems,
-                PromoPackage? promoPackage)
+                PromoPackage? promoPackage,
+                bool skipWholeTextFallback = false)
         {
             bool isNoFreebies = false;
+            int? parsedPigsWithFreebies = null;
             bool isRawInnards = false;
             bool hasBellyCokeSwap = false;
             bool promoCustomizationRequested = false;
@@ -2361,8 +2650,12 @@ namespace LechonSystem.Api.Services
                         isNoFreebies = true;
                     if (root.TryGetProperty("mode", out var modeProp) && modeProp.GetString()?.Equals("none", StringComparison.OrdinalIgnoreCase) == true)
                         isNoFreebies = true;
-                    if (root.TryGetProperty("pigsWithFreebies", out var pwfProp) && pwfProp.GetInt32() == 0 && wholePigCount > 0)
-                        isNoFreebies = true;
+                    if (root.TryGetProperty("pigsWithFreebies", out var pwfProp) && pwfProp.TryGetInt32(out var pwfVal))
+                    {
+                        parsedPigsWithFreebies = pwfVal;
+                        if (pwfVal == 0 && wholePigCount > 0)
+                            isNoFreebies = true;
+                    }
                     if (root.TryGetProperty("rawInnards", out var rawProp) && rawProp.GetBoolean())
                         isRawInnards = true;
 
@@ -2474,17 +2767,22 @@ namespace LechonSystem.Api.Services
 
             // Inspect FreebiesSummary and Remarks as secondary authority / fallback
             string combinedText = $"{order.FreebiesSummary ?? ""} {order.Remarks ?? ""}";
-            if (!isNoFreebies && Regex.IsMatch(combinedText, @"no\s*freebies|less\s*(?:₱\s*)?2(?:,000|k)?", RegexOptions.IgnoreCase))
+            if (!skipWholeTextFallback)
             {
-                isNoFreebies = true;
-            }
-            if (promoPackage != null)
-            {
-                isNoFreebies = promoPackage.DiscountAmount > 0;
-            }
-            if (!isRawInnards && Regex.IsMatch(combinedText, @"raw\s*innards|walang\s*dinuguan|hilaw|lamang-loob", RegexOptions.IgnoreCase))
-            {
-                isRawInnards = true;
+                if (!isNoFreebies &&
+                    !(parsedPigsWithFreebies > 0) &&
+                    Regex.IsMatch(combinedText, @"no\s*freebies|less\s*(?:₱\s*)?2(?:,000|k)?", RegexOptions.IgnoreCase))
+                {
+                    isNoFreebies = true;
+                }
+                if (promoPackage != null)
+                {
+                    isNoFreebies = promoPackage.DiscountAmount > 0;
+                }
+                if (!isRawInnards && Regex.IsMatch(combinedText, @"raw\s*innards|walang\s*dinuguan|hilaw|lamang-loob", RegexOptions.IgnoreCase))
+                {
+                    isRawInnards = true;
+                }
             }
             if (!hasBellyCokeSwap && Regex.IsMatch(combinedText, @"coke|bilao\s*swapped|4\s*pcs\s*1\.5\s*coke", RegexOptions.IgnoreCase))
             {
@@ -2734,6 +3032,8 @@ namespace LechonSystem.Api.Services
             var bellyUnit = ResolveUnit(bellyUnits, request.BellyUnitIndex, request.BellyScheduleId, "Belly unit");
             if (!IsBellyCategory(bellyUnit.Category.Name))
                 throw new ArgumentException($"Selected item '{bellyUnit.Category.Name}' is not a Lechon Belly.");
+            if (branch.PeakOvenEnabled && PeakWave(bellyOrder).HasValue && bellyUnit.Schedule.CookingStationOverride == "Oven")
+                throw new ArgumentException("Move this belly to Charcoal before locking it onto a steel pole.");
 
             var existingHostLink = await _context.PiggybackPoleLinks.AnyAsync(link =>
                 link.ScheduleDate == request.ScheduleDate &&
@@ -2971,6 +3271,10 @@ namespace LechonSystem.Api.Services
 
             var unitScheduleIds = resolvedUnits.Select(x => x.Unit.Schedule.Id).ToHashSet();
             var unitKeySet = resolvedUnits.Select(x => (x.Order.Id, x.Unit.OrderUnitIndex)).ToHashSet();
+            if (branch.PeakOvenEnabled && resolvedUnits.Any(entry =>
+                PeakWave(entry.Order).HasValue && entry.Unit.Schedule.CookingStationOverride == "Oven"))
+                throw new ArgumentException("Move Oven bellies to Charcoal before locking them onto a steel pole.");
+
             var dayLinks = await _context.PiggybackPoleLinks
                 .AsNoTracking()
                 .Where(link => link.ScheduleDate == request.ScheduleDate)

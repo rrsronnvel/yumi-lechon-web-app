@@ -11,6 +11,8 @@ public interface ISchedulingService
     Task SynchronizeItemSchedulesAsync(OrderItem item, Order order, ItemCategory category);
     Task<object> GetDailyRosterAsync(DateTime targetDate);
     Task<DailySheetsResponseDto> GetDailySheetsAsync(DateTime? date = null);
+    Task SetCookingStationAsync(int scheduleId, CookingStationRequest request);
+    Task<int> SyncOvenWaveSalangAsync(SyncOvenWaveSalangRequest request);
     Task<OrderItemSchedule> OverrideScheduleItemAsync(int orderItemId, OverrideScheduleRequest request);
     Task<OrderItemSchedule> OverrideScheduleAsync(int orderItemId, OverrideScheduleRequest request);
     Task<ResetScheduleAutoResponse> ResetSchedulesToAutoAsync(ResetScheduleAutoRequest request);

@@ -151,6 +151,11 @@ export interface RoastingScheduleItem extends SplitMotoAssignment {
   unitTotal?: number;
   orderUnitIndex?: number;
   isBelly?: boolean;
+  effectiveCookingStation?: CookingStation;
+  cookingStationOverride?: CookingStation | null;
+  peakOvenWaveCode?: string | null;
+  cookFinishTime?: string | null;
+  cookingDepartureTime?: string | null;
   isNonLechon?: boolean;
   suggestedPiggybackHost?: SuggestedPiggybackHost | null;
   suggestedPiggybackHosts?: SuggestedPiggybackHost[] | null;
@@ -191,6 +196,8 @@ export interface ScheduleUndoEntry {
   snapshots: ScheduleSnapshotRestorePayload[];
 }
 
+export type CookingStation = 'Oven' | 'Charcoal';
+
 export interface OverrideSchedulePayload {
   orderItemId: number;
   unitIndex?: number;
@@ -199,6 +206,7 @@ export interface OverrideSchedulePayload {
   packagingStartTime?: string;
   riderDepartureTime?: string;
   departureTime?: string;
+  confirmDepartureBeforeSalang?: boolean;
   riderName?: string;
   remarks?: string;
   customWeightDisplay?: string | null;
@@ -240,6 +248,7 @@ export interface DailySheetsResponse {
   targetDate: string;
   formattedDate: string;
   items: RoastingScheduleItem[];
+  ovenItems?: RoastingScheduleItem[];
   needsAttentionDrafts: DailySheetAttentionDraft[];
 }
 
@@ -353,6 +362,24 @@ const invalidateDispatchAndCapacity = (queryClient: ReturnType<typeof useQueryCl
     queryClient.invalidateQueries({ queryKey: ["order"] }),
     queryClient.invalidateQueries({ queryKey: ["orders"] }),
   ]);
+
+export function useCookingStationMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ scheduleId, ...data }: { scheduleId: number; station: CookingStation | null; allowOverCapacityOverride?: boolean }) =>
+      apiClient.post(`/schedules/items/${scheduleId}/cooking-station`, data),
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
+
+export function useSyncOvenWaveSalangMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: { date: string; branchCode: string; waveCode: string }) =>
+      apiClient.post("/schedules/oven/sync-salang", data),
+    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
+  });
+}
 
 export interface CreatePiggybackLinkPayload {
   scheduleDate: string;

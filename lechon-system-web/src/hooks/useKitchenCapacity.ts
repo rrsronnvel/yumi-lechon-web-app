@@ -19,6 +19,8 @@ export interface KitchenBranch {
   earliestSalangTime: string;
   isActive: boolean;
   isDefault: boolean;
+  peakOvenEnabled?: boolean;
+  peakOvenBellyCapacity?: number;
 }
 
 export interface KitchenBatchPreset {
@@ -36,6 +38,7 @@ export interface KitchenBatchPreset {
 }
 
 export interface CapacityRosterItem {
+  scheduleId?: number | null;
   groupKey?: string | null;
   orderId: number;
   orderReference: string;
@@ -76,6 +79,11 @@ export interface SuggestedPiggybackHost {
 }
 
 export interface CapacityBlock {
+  peakOvenEnabled?: boolean;
+  ovenUsedBellies?: number;
+  ovenCapacityBellies?: number;
+  ovenRemainingBellies?: number;
+  ovenItems?: CapacityRosterItem[] | null;
   departureRangeLabel?: string | null;
   zeroPitBellySlots?: number;
   batchCode: string;
@@ -291,6 +299,11 @@ export interface ConflictFreeDeparture {
 }
 
 export interface CapacityEvaluation {
+  isPeakOvenFit?: boolean;
+  peakOvenWaveLabel?: string | null;
+  peakOvenUsedBellies?: number;
+  peakOvenCapacityBellies?: number;
+  peakOvenRemainingBellies?: number;
   peakWaveLabel?: string | null;
   departureRangeLabel?: string | null;
   isPeakWaveMode?: boolean;
@@ -396,7 +409,7 @@ export function useChangeKitchenCapacityConfig() {
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: capacityKey }),
-        queryClient.invalidateQueries({ queryKey: ["schedules", "daily-sheets"] }),
+        queryClient.invalidateQueries({ queryKey: ["schedules"] }),
       ]);
     },
   });

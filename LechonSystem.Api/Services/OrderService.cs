@@ -47,13 +47,121 @@ namespace LechonSystem.Api.Services
             return 2000m;
         }
 
-        private async Task<PromoPackage?> LoadPromoPackageAsync(string? promoPackageCode)
+        private static string? TruncatePromoCode(string? value)
         {
-            if (string.IsNullOrWhiteSpace(promoPackageCode)) return null;
-            var code = promoPackageCode.Trim();
-            return await _context.PromoPackages
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            var trimmed = value.Trim();
+            return trimmed.Length > 100 ? trimmed[..100] : trimmed;
+        }
+
+        private static string? TruncatePromoLabel(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            var trimmed = value.Trim();
+            return trimmed.Length > 200 ? trimmed[..197] + "..." : trimmed;
+        }
+
+        private async Task<(List<PromoPackage> AllPromos, Dictionary<string, PromoPackage> ByCode)> LoadPromoCatalogAsync()
+        {
+            var allPromos = await _context.PromoPackages
                 .AsNoTracking()
-                .FirstOrDefaultAsync(p => p.Code == code || p.Code.ToUpper() == code.ToUpper());
+                .ToListAsync();
+            var byCode = allPromos.ToDictionary(p => p.Code, StringComparer.OrdinalIgnoreCase);
+            return (allPromos, byCode);
+        }
+
+        private async Task<Dictionary<string, PromoPackage>> LoadPromosForCodesAsync(IEnumerable<string> codes)
+        {
+            var distinctCodes = codes
+                .Where(c => !string.IsNullOrWhiteSpace(c) && !string.Equals(c, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                .Select(c => c.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            if (distinctCodes.Count == 0)
+            {
+                return new Dictionary<string, PromoPackage>(StringComparer.OrdinalIgnoreCase);
+            }
+
+            var upperCodes = distinctCodes.Select(c => c.ToUpperInvariant()).ToList();
+            var matched = await _context.PromoPackages
+                .AsNoTracking()
+                .Where(p => upperCodes.Contains(p.Code.ToUpper()))
+                .ToListAsync();
+
+            return matched.ToDictionary(p => p.Code, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static string? BuildSplitPromoLabel(
+            IReadOnlyList<PromoSplitRow> splits,
+            IReadOnlyDictionary<string, PromoPackage> promosByCode)
+        {
+            if (splits.Count == 0) return null;
+            var parts = splits
+                .Where(r => r.PigCount > 0)
+                .Select(r =>
+                {
+                    var label = !string.IsNullOrWhiteSpace(r.PromoPackageLabel)
+                        ? r.PromoPackageLabel.Trim()
+                        : (promosByCode.TryGetValue(r.PromoPackageCode ?? string.Empty, out var pkg)
+                            ? pkg.Name
+                            : r.PromoPackageCode);
+                    return $"{r.PigCount}× {label}";
+                })
+                .ToList();
+
+            return parts.Count > 0 ? TruncatePromoLabel(string.Join(" + ", parts)) : null;
+        }
+
+        private static void ValidatePromoAndSplits(
+            string? promoPackageCode,
+            IReadOnlyList<PromoSplitRow> splits,
+            DateTime? targetDeliveryTime,
+            IReadOnlyList<PromoPackage> allPromos,
+            IReadOnlyDictionary<string, PromoPackage> promosByCode,
+            bool validateSinglePromo,
+            bool validateAllSplits,
+            IReadOnlySet<string>? existingSplitCodes = null)
+        {
+            if (validateSinglePromo &&
+                !string.IsNullOrWhiteSpace(promoPackageCode) &&
+                !string.Equals(promoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+            {
+                promosByCode.TryGetValue(promoPackageCode.Trim(), out var singlePromo);
+                PromoDateRules.ValidateSelection(singlePromo, targetDeliveryTime, allPromos);
+            }
+
+            if (splits.Count == 0) return;
+
+            foreach (var row in splits)
+            {
+                var code = (row.PromoPackageCode ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(code))
+                {
+                    if (validateAllSplits || existingSplitCodes == null)
+                    {
+                        throw new ArgumentException("Each split promo row must specify a promo package code.");
+                    }
+                    continue;
+                }
+
+                var isExistingCode = existingSplitCodes != null && existingSplitCodes.Contains(code);
+                if (!validateAllSplits && isExistingCode)
+                {
+                    continue;
+                }
+
+                if (!promosByCode.TryGetValue(code, out var rowPromo))
+                {
+                    if (!isExistingCode)
+                    {
+                        throw new ArgumentException($"Promo package '{code}' was not found.");
+                    }
+                    continue;
+                }
+
+                PromoDateRules.ValidateSelection(rowPromo, targetDeliveryTime, allPromos);
+            }
         }
 
         private static (int WholePigCount, List<(int Kg, int Quantity)> BellyItems) ExtractCategoryCounts(
@@ -279,12 +387,8 @@ namespace LechonSystem.Api.Services
                 DownpaymentMethod = downpaymentMethod,
                 FreebiesSummary = request.FreebiesSummary,
                 FreebiesConfigJson = request.FreebiesConfigJson,
-                PromoPackageCode = string.IsNullOrWhiteSpace(request.PromoPackageCode)
-                    ? null
-                    : request.PromoPackageCode.Trim(),
-                PromoPackageLabel = string.IsNullOrWhiteSpace(request.PromoPackageLabel)
-                    ? null
-                    : request.PromoPackageLabel.Trim(),
+                PromoPackageCode = TruncatePromoCode(request.PromoPackageCode),
+                PromoPackageLabel = TruncatePromoLabel(request.PromoPackageLabel),
                 IsOwnerConfirmed = isOwnerConfirmed,
                 OwnerConfirmedAt = isOwnerConfirmed ? DateTime.UtcNow : null,
                 OwnerConfirmedBy = isOwnerConfirmed ? CurrentUser : null,
@@ -373,12 +477,53 @@ namespace LechonSystem.Api.Services
             else
             {
                 var (wholePigCount, bellyItems) = ExtractCategoryCounts(request.Items.Select(i => (i.ItemCategoryId, i.Quantity)), categories);
-                var promoPackage = await LoadPromoPackageAsync(order.PromoPackageCode);
-                PromoDateRules.ValidateSelection(promoPackage, effectiveTargetDeliveryTime);
-                if (promoPackage != null && string.IsNullOrWhiteSpace(order.PromoPackageLabel))
+                var createSplits = FreebiesHelper.ParsePromoSplits(order.FreebiesConfigJson);
+                if (createSplits.Count > 0 && string.IsNullOrWhiteSpace(order.PromoPackageCode))
                 {
-                    order.PromoPackageLabel = promoPackage.Name;
+                    order.PromoPackageCode = "MIXED_SPLIT";
                 }
+
+                var hasPromoSelection = !string.IsNullOrWhiteSpace(order.PromoPackageCode) || createSplits.Count > 0;
+                List<PromoPackage> allPromos = [];
+                var promosByCode = new Dictionary<string, PromoPackage>(StringComparer.OrdinalIgnoreCase);
+                PromoPackage? promoPackage = null;
+                if (hasPromoSelection)
+                {
+                    (allPromos, promosByCode) = await LoadPromoCatalogAsync();
+                    if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                        !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        promosByCode.TryGetValue(order.PromoPackageCode, out promoPackage);
+                    }
+
+                    ValidatePromoAndSplits(
+                        order.PromoPackageCode,
+                        createSplits,
+                        effectiveTargetDeliveryTime,
+                        allPromos,
+                        promosByCode,
+                        validateSinglePromo: true,
+                        validateAllSplits: true);
+                }
+
+                if (string.IsNullOrWhiteSpace(order.PromoPackageLabel))
+                {
+                    if (createSplits.Count > 0)
+                    {
+                        order.PromoPackageLabel = BuildSplitPromoLabel(createSplits, promosByCode);
+                    }
+                    else if (promoPackage != null)
+                    {
+                        order.PromoPackageLabel = TruncatePromoLabel(promoPackage.Name);
+                    }
+                }
+                else
+                {
+                    order.PromoPackageLabel = TruncatePromoLabel(order.PromoPackageLabel);
+                }
+
+                order.PromoPackageCode = TruncatePromoCode(order.PromoPackageCode);
+
                 var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
                 var (normalizedSummary, normalizedJson) = FreebiesHelper.NormalizeOrderFreebies(
                     order.FreebiesConfigJson,
@@ -388,7 +533,9 @@ namespace LechonSystem.Api.Services
                     promoPackage,
                     wholePigCount,
                     bellyItems,
-                    noFreebiesDiscount);
+                    noFreebiesDiscount,
+                    includeConfig: true,
+                    promosByCode: promosByCode);
                 order.FreebiesSummary = normalizedSummary;
                 order.FreebiesConfigJson = normalizedJson;
             }
@@ -799,25 +946,19 @@ namespace LechonSystem.Api.Services
             var paymentsByOrder = directoryPayments.ToLookup(p => p.OrderId);
 
             var promoCodes = directory
-                .Select(o => o.PromoPackageCode)
-                .Where(c => !string.IsNullOrWhiteSpace(c))
-                .Cast<string>()
+                .SelectMany(o =>
+                {
+                    var splitCodes = FreebiesHelper.ExtractPromoSplitCodes(o.FreebiesConfigJson);
+                    if (!string.IsNullOrWhiteSpace(o.PromoPackageCode) &&
+                        !string.Equals(o.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+                    {
+                        splitCodes.Add(o.PromoPackageCode.Trim());
+                    }
+                    return splitCodes;
+                })
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            var promosByCode = promoCodes.Count == 0
-                ? new Dictionary<string, PromoPackage>(StringComparer.OrdinalIgnoreCase)
-                : (await _context.PromoPackages
-                    .AsNoTracking()
-                    .Where(p => promoCodes.Contains(p.Code))
-                    .Select(p => new PromoPackage
-                    {
-                        Code = p.Code,
-                        DiscountAmount = p.DiscountAmount,
-                        IncludedItemsJson = p.IncludedItemsJson,
-                        SeasonScope = p.SeasonScope
-                    })
-                    .ToListAsync())
-                    .ToDictionary(p => p.Code, StringComparer.OrdinalIgnoreCase);
+            var promosByCode = await LoadPromosForCodesAsync(promoCodes);
             var hasFreebiesConfig = promoCodes.Count > 0 || directory.Any(o => !string.IsNullOrWhiteSpace(o.FreebiesConfigJson));
             var noFreebiesDiscount = hasFreebiesConfig ? await GetNoFreebiesDiscountPerPigAsync() : 2000m;
 
@@ -826,7 +967,8 @@ namespace LechonSystem.Api.Services
                 if (!string.IsNullOrWhiteSpace(item.PromoPackageCode) || !string.IsNullOrWhiteSpace(item.FreebiesConfigJson))
                 {
                     PromoPackage? promoPkg = null;
-                    if (!string.IsNullOrWhiteSpace(item.PromoPackageCode))
+                    if (!string.IsNullOrWhiteSpace(item.PromoPackageCode) &&
+                        !string.Equals(item.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
                     {
                         promosByCode.TryGetValue(item.PromoPackageCode, out promoPkg);
                     }
@@ -854,7 +996,8 @@ namespace LechonSystem.Api.Services
                         wholePigCount,
                         bellyItems,
                         noFreebiesDiscount,
-                        includeConfig: false);
+                        includeConfig: false,
+                        promosByCode: promosByCode);
                     if (!string.IsNullOrWhiteSpace(resolvedSummary))
                     {
                         item.FreebiesSummary = resolvedSummary;
@@ -1137,10 +1280,10 @@ namespace LechonSystem.Api.Services
 
             var effectivePromoCode = request.PromoPackageCode == null
                 ? order.PromoPackageCode
-                : (string.IsNullOrWhiteSpace(request.PromoPackageCode) ? null : request.PromoPackageCode.Trim());
+                : TruncatePromoCode(request.PromoPackageCode);
             var effectivePromoLabel = request.PromoPackageCode == null
                 ? order.PromoPackageLabel
-                : (string.IsNullOrWhiteSpace(request.PromoPackageLabel) ? null : request.PromoPackageLabel.Trim());
+                : TruncatePromoLabel(request.PromoPackageLabel);
             string? resolvedFreebiesSummary = null;
             string? resolvedFreebiesConfigJson = null;
 
@@ -1150,31 +1293,78 @@ namespace LechonSystem.Api.Services
                     request.Items.Select(i => (i.ItemCategoryId, i.Quantity)),
                     requestedCategories);
                 var (previousWholePigCount, previousBellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
+                var oldSplits = FreebiesHelper.ParsePromoSplits(order.FreebiesConfigJson);
+                var newSplits = FreebiesHelper.ParsePromoSplits(request.FreebiesConfigJson ?? order.FreebiesConfigJson);
+                var oldSplitCodeSet = oldSplits
+                    .Select(s => s.PromoPackageCode)
+                    .Where(c => !string.IsNullOrWhiteSpace(c))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var splitRowsChanged =
+                    oldSplits.Count != newSplits.Count ||
+                    newSplits.Any(s => string.IsNullOrWhiteSpace(s.PromoPackageCode) || !oldSplitCodeSet.Contains(s.PromoPackageCode));
+                var promoCodeChanged = !string.Equals(effectivePromoCode, order.PromoPackageCode, StringComparison.OrdinalIgnoreCase);
+                var needsSplitDateValidation = targetDeliveryTimeChanged && newSplits.Count > 0;
+                var needsSingleDateValidation = targetDeliveryTimeChanged &&
+                    request.PromoPackageCode != null &&
+                    !string.IsNullOrWhiteSpace(effectivePromoCode) &&
+                    !string.Equals(effectivePromoCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase);
+                var needsPromoValidation = promoCodeChanged || splitRowsChanged || needsSplitDateValidation || needsSingleDateValidation;
+
                 var freebiesEdited = (request.FreebiesConfigJson != null && request.FreebiesConfigJson != order.FreebiesConfigJson)
                     || (request.FreebiesSummary != null && request.FreebiesSummary != order.FreebiesSummary)
                     || effectivePromoCode != order.PromoPackageCode || effectivePromoLabel != order.PromoPackageLabel
                     || wholePigCount != previousWholePigCount || !bellyItems.SequenceEqual(previousBellyItems);
-                if (freebiesEdited)
-                {
-                    var effectivePromoPackage = await LoadPromoPackageAsync(effectivePromoCode);
-                    if (!string.Equals(effectivePromoCode, order.PromoPackageCode, StringComparison.OrdinalIgnoreCase))
-                        PromoDateRules.ValidateSelection(effectivePromoPackage, effectiveTargetDeliveryTime);
 
-                    if (string.IsNullOrWhiteSpace(effectivePromoLabel) && effectivePromoPackage != null)
+                if (freebiesEdited || needsPromoValidation)
+                {
+                    var (allPromos, promosByCode) = await LoadPromoCatalogAsync();
+                    PromoPackage? effectivePromoPackage = null;
+                    if (!string.IsNullOrWhiteSpace(effectivePromoCode) &&
+                        !string.Equals(effectivePromoCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
                     {
-                        effectivePromoLabel = effectivePromoPackage.Name;
+                        promosByCode.TryGetValue(effectivePromoCode, out effectivePromoPackage);
                     }
 
-                    var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
-                    (resolvedFreebiesSummary, resolvedFreebiesConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
-                        request.FreebiesConfigJson ?? order.FreebiesConfigJson,
-                        request.FreebiesSummary ?? order.FreebiesSummary,
-                        effectivePromoCode,
-                        effectivePromoLabel,
-                        effectivePromoPackage,
-                        wholePigCount,
-                        bellyItems,
-                        noFreebiesDiscount);
+                    if (needsPromoValidation)
+                    {
+                        ValidatePromoAndSplits(
+                            effectivePromoCode,
+                            newSplits,
+                            effectiveTargetDeliveryTime,
+                            allPromos,
+                            promosByCode,
+                            validateSinglePromo: promoCodeChanged || needsSingleDateValidation,
+                            validateAllSplits: needsSplitDateValidation,
+                            existingSplitCodes: oldSplitCodeSet);
+                    }
+
+                    if (freebiesEdited)
+                    {
+                        if (string.IsNullOrWhiteSpace(effectivePromoLabel))
+                        {
+                            if (newSplits.Count > 0)
+                            {
+                                effectivePromoLabel = BuildSplitPromoLabel(newSplits, promosByCode);
+                            }
+                            else if (effectivePromoPackage != null)
+                            {
+                                effectivePromoLabel = TruncatePromoLabel(effectivePromoPackage.Name);
+                            }
+                        }
+
+                        var noFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
+                        (resolvedFreebiesSummary, resolvedFreebiesConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
+                            request.FreebiesConfigJson ?? order.FreebiesConfigJson,
+                            request.FreebiesSummary ?? order.FreebiesSummary,
+                            effectivePromoCode,
+                            effectivePromoLabel,
+                            effectivePromoPackage,
+                            wholePigCount,
+                            bellyItems,
+                            noFreebiesDiscount,
+                            includeConfig: true,
+                            promosByCode: promosByCode);
+                    }
                 }
             }
 
@@ -1340,8 +1530,8 @@ namespace LechonSystem.Api.Services
                 }
                 if (request.PromoPackageCode != null)
                 {
-                    order.PromoPackageCode = effectivePromoCode;
-                    order.PromoPackageLabel = effectivePromoLabel;
+                    order.PromoPackageCode = TruncatePromoCode(effectivePromoCode);
+                    order.PromoPackageLabel = TruncatePromoLabel(effectivePromoLabel);
                 }
             }
             order.Discount = request.Discount;
@@ -1701,7 +1891,19 @@ namespace LechonSystem.Api.Services
                     ? order.RiderRemittedAmount.Value - order.RemittanceVariance
                     : Math.Max(0m, grossTotalForExpected - order.Downpayment - order.DeliveryFee);
 
-            var detailPromoPackage = await LoadPromoPackageAsync(order.PromoPackageCode);
+            var detailCodes = FreebiesHelper.ExtractPromoSplitCodes(order.FreebiesConfigJson);
+            if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+            {
+                detailCodes.Add(order.PromoPackageCode.Trim());
+            }
+            var detailPromosByCode = await LoadPromosForCodesAsync(detailCodes);
+            PromoPackage? detailPromoPackage = null;
+            if (!string.IsNullOrWhiteSpace(order.PromoPackageCode) &&
+                !string.Equals(order.PromoPackageCode, "MIXED_SPLIT", StringComparison.OrdinalIgnoreCase))
+            {
+                detailPromosByCode.TryGetValue(order.PromoPackageCode.Trim(), out detailPromoPackage);
+            }
             var (detailWholePigCount, detailBellyItems) = FreebiesHelper.ExtractOrderCategoryCounts(order.OrderItems);
             var detailNoFreebiesDiscount = await GetNoFreebiesDiscountPerPigAsync();
             var (detailSummary, detailConfigJson) = FreebiesHelper.NormalizeOrderFreebies(
@@ -1712,7 +1914,9 @@ namespace LechonSystem.Api.Services
                 detailPromoPackage,
                 detailWholePigCount,
                 detailBellyItems,
-                detailNoFreebiesDiscount);
+                detailNoFreebiesDiscount,
+                includeConfig: true,
+                promosByCode: detailPromosByCode);
 
             var dto = new OrderDetailsDto
             {

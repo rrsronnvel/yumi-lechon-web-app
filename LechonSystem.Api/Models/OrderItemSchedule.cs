@@ -25,6 +25,8 @@ namespace LechonSystem.Api.Models
 
 
         public bool IsManualOverride { get; set; } = false;
+        [System.ComponentModel.DataAnnotations.MaxLength(20)]
+        public string? CookingStationOverride { get; set; }
 
         // --- NEW: Live Execution Tracking Timestamps ---
         public ProductionStatus CurrentStatus { get; set; } = ProductionStatus.Defrosting;

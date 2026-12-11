@@ -15,7 +15,7 @@ import {
   PackItemPillDto,
 } from "@/hooks/useFreebiesPrep";
 import { Button } from "@/components/ui/button";
-import { formatPromoBadge } from "@/utils/freebiesHelper";
+import { formatPromoBadge, parsePromoSplits } from "@/utils/freebiesHelper";
 import { resolveCleanPrepGridCols } from "@/utils/dispatchExportPagination";
 
 export interface FreebiesPrepViewTabProps {
@@ -110,8 +110,6 @@ function ShiftBreakdown({
     </div>
   );
 }
-
-export const getCleanTotalsGridCols = resolveCleanPrepGridCols;
 
 export function FreebiesPrepViewTab({
   mode = "edit",
@@ -346,7 +344,7 @@ export function FreebiesPrepViewTab({
   const nonZeroCards = allCards.filter((card) => card.total > 0);
   // In Clean View / PNG export, hide 0-count category cards unless EVERY category is 0.
   const displayedCards = isClean && nonZeroCards.length > 0 ? nonZeroCards : allCards;
-  const cleanGridCols = getCleanTotalsGridCols(displayedCards.length);
+  const cleanGridCols = resolveCleanPrepGridCols(displayedCards.length);
 
   const handleDeletePaluto = async (id: number) => {
     if (isClean || deleteMutation.isPending) return;
@@ -496,10 +494,17 @@ export function FreebiesPrepViewTab({
   ) => {
     const isPaluto = row.isPrepRequest;
     const sanitizedRemarks = sanitizeMojibake(row.remarks);
+    const promoSplits = parsePromoSplits(row.freebiesConfigJson);
+    const isDiscountPromo =
+      row.isNoFreebies ||
+      row.promoPackageCode === "DEC_OPT3_LESS_2K" ||
+      row.promoPackageCode === "REGULAR_LESS_2K" ||
+      (promoSplits.length > 0 && promoSplits.every((r) => r.discountAmount > 0));
     const promoBadge = formatPromoBadge(
       row.promoPackageCode,
       row.promoPackageLabel,
       row.isPromoCustomized,
+      isDiscountPromo ? 2000 : 0,
     );
 
     return (
@@ -551,12 +556,41 @@ export function FreebiesPrepViewTab({
                 <span
                   className={
                     isClean
-                      ? "inline-flex items-center px-1.5 py-0.5 border border-black bg-emerald-100 text-[11px] font-black text-black"
-                      : "inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold text-emerald-900 shadow-xs"
+                      ? isDiscountPromo
+                        ? "inline-flex items-center px-1.5 py-0.5 border border-black bg-rose-50 text-[11px] font-black text-black"
+                        : promoSplits.length > 0
+                          ? "inline-flex items-center px-1.5 py-0.5 border border-black bg-amber-100 text-[11px] font-black text-black"
+                          : "inline-flex items-center px-1.5 py-0.5 border border-black bg-emerald-100 text-[11px] font-black text-black"
+                      : isDiscountPromo
+                        ? "inline-flex items-center gap-1 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[11px] font-bold text-rose-900 shadow-xs"
+                        : promoSplits.length > 0
+                          ? "inline-flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold text-amber-950 shadow-xs"
+                          : "inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[11px] font-bold text-emerald-900 shadow-xs"
                   }
                 >
                   {promoBadge}
                 </span>
+              )}
+              {promoSplits.length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-0.5">
+                  {promoSplits.map((split, idx) => (
+                    <span
+                      key={`${split.promoPackageCode}-${idx}`}
+                      className={
+                        isClean
+                          ? split.discountAmount > 0
+                            ? "inline-flex items-center px-1.5 py-0.5 border border-black bg-rose-50 text-[10px] font-black text-black"
+                            : "inline-flex items-center px-1.5 py-0.5 border border-black bg-emerald-50 text-[10px] font-black text-black"
+                          : split.discountAmount > 0
+                            ? "inline-flex items-center rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-900"
+                            : "inline-flex items-center rounded border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900"
+                      }
+                    >
+                      {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
+                      {split.rawInnards ? " • 🥩 Raw" : ""}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
             <span

@@ -149,7 +149,13 @@ export default function KitchenCapacityField({ capacity, isOwner, onPickBatch, o
           <Text style={styles.actionText}>Live capacity unavailable. Tap to retry.</Text>
         </Pressable>
       )}
-      {projection && isZeroPitBellyFit ? (
+      {projection?.isPeakOvenFit ? (
+        <View style={[styles.meter, styles.meterZeroPitFit]}>
+          <Text accessibilityLiveRegion="polite" style={styles.zeroPitFitText}>
+            {getCapacityMessage(projection, isOwner)}
+          </Text>
+        </View>
+      ) : projection && isZeroPitBellyFit ? (
         <View style={[styles.meter, styles.meterZeroPitFit]}>
           <Text accessibilityLiveRegion="polite" style={styles.zeroPitFitText}>
             {getZeroPitFitMessage(projection)}

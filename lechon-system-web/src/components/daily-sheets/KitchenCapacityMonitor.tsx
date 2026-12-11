@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 interface CapacityNavigation {
   kitchenRows?: RenderedKitchenRow[];
   onJumpToKitchen?: (target: KitchenRosterTarget) => void;
+  onJumpToOven?: (scheduleId: number) => void;
 }
 
 interface KitchenCapacityMonitorProps extends CapacityNavigation {
@@ -219,6 +220,10 @@ function useCapacityPopoverNavigation(navigation: CapacityNavigation) {
         jumped.current = true;
         navigation.onJumpToKitchen?.(target);
       }),
+      onJumpToOven: navigation.onJumpToOven && ((id: number) => {
+        jumped.current = true;
+        navigation.onJumpToOven?.(id);
+      }),
     },
     onOpenChange: (open: boolean) => { if (open) jumped.current = false; },
     finalFocus: () => !jumped.current,
@@ -238,6 +243,9 @@ function CapacitySlotCard({ block, label, forExport, navigation, peakMode = fals
     Limited: "border-amber-300 bg-amber-50 text-amber-950",
     Full: "border-rose-300 bg-rose-50 text-rose-950",
   };
+  const ovenEnabled = Boolean(peakMode && block.peakOvenEnabled);
+  const ovenFull = block.ovenRemainingBellies === 0;
+  const ovenLoad = `${block.ovenUsedBellies ?? 0}/${block.ovenCapacityBellies ?? 10}`;
   const contents = (
     <>
       <span className="flex flex-wrap items-baseline justify-between gap-x-2 font-bold">
@@ -246,8 +254,14 @@ function CapacitySlotCard({ block, label, forExport, navigation, peakMode = fals
       </span>
       {block.departureRangeLabel && <span className="mt-0.5 block text-[11px] font-medium">{block.departureRangeLabel}</span>}
       <span className="mt-0.5 block tabular-nums" title={block.piggybackBellySlotsFree ? `${block.piggybackBellySlotsFree} piggyback belly slots available` : undefined}>
-        {pitsFree} {pitsFree === 1 ? "pit" : "pits"} free ({peakMode ? `${peak}/${block.maxPits} used` : peak > block.maxPits && block.peakHourLabel ? `${peak}/${block.maxPits} @ ${block.peakHourLabel}` : `max ${peak}/${block.maxPits}`})
+        {ovenEnabled && "Charcoal · "}{pitsFree} {pitsFree === 1 ? "pit" : "pits"} free ({peakMode ? `${peak}/${block.maxPits} used` : peak > block.maxPits && block.peakHourLabel ? `${peak}/${block.maxPits} @ ${block.peakHourLabel}` : `max ${peak}/${block.maxPits}`})
       </span>
+      {ovenEnabled && (
+        <span className={cn("mt-1 flex flex-wrap items-center justify-between gap-1 rounded border px-1.5 py-0.5 font-black tabular-nums",
+          ovenFull ? "border-rose-300 bg-rose-100 text-rose-950" : "border-orange-300 bg-orange-50 text-orange-950")}>
+          <span>♨️ Oven: {ovenLoad} bellies</span><span>{ovenFull ? "FULL" : "OPEN"}</span>
+        </span>
+      )}
       <span className="mt-1 flex flex-wrap items-center gap-1.5">
         {block.fitsSummary && <span className="font-semibold">Fits: {block.fitsSummary}</span>}
         {block.spilloverPits > 0 && (
@@ -280,6 +294,24 @@ function CapacitySlotCard({ block, label, forExport, navigation, peakMode = fals
               <Popover.Close aria-label="Close pit breakdown" className="shrink-0 rounded p-0.5 text-stone-600 hover:bg-stone-100"><X className="size-4" /></Popover.Close>
             </div>
             <CapacityBreakdown title="Direct Orders" items={block.directOrders} navigation={popover.navigation} />
+            {ovenEnabled && <section aria-label="Oven Bellies" className="space-y-1 rounded-md border border-orange-200 bg-orange-50 p-2">
+              <h3 className="font-black text-orange-950">♨️ Oven Bellies ({ovenLoad})</h3>
+              {block.ovenItems?.length ? <ul>
+                {block.ovenItems.map((item) => {
+                  const details = `#${item.orderReference} · ${item.customerName} · ${item.size} · Salang ${formatCapacityTime(item.salangTime, true)}`;
+                  const scheduleId = item.scheduleId;
+                  return <li key={scheduleId ?? `${item.orderId}-${item.salangTime}`}>
+                    {scheduleId && scheduleId > 0 && popover.navigation.onJumpToOven ? (
+                      <Popover.Close type="button" title="Jump to Oven View"
+                        className="flex w-full items-center gap-1 rounded px-1.5 py-1 text-left font-semibold hover:bg-orange-100"
+                        onClick={() => popover.navigation.onJumpToOven?.(scheduleId)}>
+                        {details}<ArrowUpRight aria-hidden className="ml-auto size-3 shrink-0" />
+                      </Popover.Close>
+                    ) : <span className="block px-1.5 py-1">{details}</span>}
+                  </li>;
+                })}
+              </ul> : <p className="text-stone-600">No Oven bellies in this wave.</p>}
+            </section>}
             {block.lockedPoleItems !== undefined || block.standaloneBellies !== undefined || block.bellyPoleItems !== undefined ? (
               <>
                 <CapacityBreakdown title="🔒 Locked Steel Poles" items={block.lockedPoleItems ?? []} variant="locked" navigation={popover.navigation} />
@@ -714,9 +746,9 @@ function FireLoadPill({ load, halfHour, forExport, navigation, sharedBellyStarts
 
 const noCookingProfiles: readonly LevelingCookingProfile[] = [];
 
-export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onBranchChange, isError, forExport = false, kitchenRows, onJumpToKitchen, isOwner = false, cookingProfiles = noCookingProfiles }: KitchenCapacityMonitorProps) {
+export function KitchenCapacityMonitor({ day, branches = [], selectedBranch, onBranchChange, isError, forExport = false, kitchenRows, onJumpToKitchen, onJumpToOven, isOwner = false, cookingProfiles = noCookingProfiles }: KitchenCapacityMonitorProps) {
   const [stripInterval, setStripInterval] = useState<"1h" | "30m">("1h");
-  const navigation = { kitchenRows, onJumpToKitchen };
+  const navigation = { kitchenRows, onJumpToKitchen, onJumpToOven };
   const sharedBellyStarts = useMemo(() => getSharedBellyStarts(forExport ? [] : day?.batches ?? []), [day?.batches, forExport]);
   const timeline = useMemo(() => {
     if (!forExport && !day?.isPeakWaveMode && day?.hourlyLoads?.some((load) => load.peakPitsUsed > day.branch.totalPits))

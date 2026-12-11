@@ -134,7 +134,7 @@ export default function ManifestPage() {
       downpayments.filter(
         (item) =>
           Number(item.amount ?? item.downpaymentAmount ?? 0) > 0 &&
-          !Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner),
+          !(item.isRemittedToOwner ?? item.isDpRemittedToOwner),
       ).length,
     [downpayments],
   );

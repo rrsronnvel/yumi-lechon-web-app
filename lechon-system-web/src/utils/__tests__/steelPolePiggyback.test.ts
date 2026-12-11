@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { RoastingScheduleItem } from "../../hooks/useSchedules";
-import { getPoleColorPalette } from "../../components/daily-sheets/DispatchSizeBadge";
+import { getPoleColorPalette } from "../poleColorPalette";
 import {
   countKitchenRoster,
   groupRiderRoster,

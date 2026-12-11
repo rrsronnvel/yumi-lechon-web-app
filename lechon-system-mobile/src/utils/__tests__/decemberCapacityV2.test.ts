@@ -36,6 +36,26 @@ const open: CapacityEvaluation = {
 };
 
 describe('Mobile kitchen capacity V2', () => {
+  it('confirms a Peak Oven fit for Cashier and Owner when all 14 charcoal pits are occupied', () => {
+    const ovenFit: CapacityEvaluation = {
+      ...open,
+      currentPits: 14,
+      incomingPits: 0,
+      projectedPits: 14,
+      remainingAfter: 0,
+      status: 'Full',
+      isPeakOvenFit: true,
+      peakOvenWaveLabel: '2 PM',
+      peakOvenUsedBellies: 10,
+      peakOvenCapacityBellies: 10,
+      peakOvenRemainingBellies: 0,
+    };
+    for (const isOwner of [false, true]) {
+      assert.equal(isCapacityBlocked(ovenFit, isOwner, false), false);
+      assert.equal(getCapacityMessage(ovenFit, isOwner), '♨️ Fits in Peak Oven · 10/10 Bellies (2 PM Wave)');
+    }
+  });
+
   it('requires explicit owner approval for 2:00 AM Salang with open pits', () => {
     const early: CapacityEvaluation = {
       ...open,

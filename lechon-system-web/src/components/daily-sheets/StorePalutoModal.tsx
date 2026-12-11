@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useCallback } from "react";
 import {
   Dialog,
   DialogContent,
@@ -177,7 +177,7 @@ export function StorePalutoModal({
 
   const activeItemsSummary = useMemo(() => {
     return Object.entries(quantities)
-      .filter(([_, q]) => q > 0)
+      .filter(([, q]) => q > 0)
       .map(([k, q]) => `${q}x ${k}`);
   }, [quantities]);
 
@@ -203,7 +203,7 @@ export function StorePalutoModal({
     }));
   };
 
-  const handleResetAllItems = () => {
+  const handleResetAllItems = useCallback(() => {
     setQuantities({
       Pancit: 0,
       Palabok: 0,
@@ -216,21 +216,21 @@ export function StorePalutoModal({
       Shanghai: 0,
       Bopis: 0,
     });
-  };
+  }, []);
 
-  const resetForm = () => {
+  const resetForm = useCallback(() => {
     setCategory("Staff Meryenda");
     setRecipient("");
     setTimeNeeded("15:00");
     handleResetAllItems();
     setRemarks("");
-  };
+  }, [handleResetAllItems]);
 
   useEffect(() => {
     if (!isModalOpen) {
       resetForm();
     }
-  }, [isModalOpen]);
+  }, [isModalOpen, resetForm]);
 
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();

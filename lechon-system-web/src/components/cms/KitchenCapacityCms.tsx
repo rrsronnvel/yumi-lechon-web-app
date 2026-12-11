@@ -43,6 +43,8 @@ export default function KitchenCapacityCms() {
       ...branch,
       name: String(values.get("name")).trim(),
       totalPits: Number(values.get("totalPits")),
+      peakOvenEnabled: values.has("peakOvenEnabled"),
+      peakOvenBellyCapacity: Number(values.get("peakOvenBellyCapacity")),
       safeBelliesPerPit: Number(values.get("safeBelliesPerPit")),
       maxSqueezeBelliesPerPit: Number(values.get("maxSqueezeBelliesPerPit")),
       postDepartureBufferMinutes: 0,
@@ -109,6 +111,17 @@ export default function KitchenCapacityCms() {
                 <input type="checkbox" name="allowBellyPiggybackOnSmallMedium" defaultChecked={branch.allowBellyPiggybackOnSmallMedium} />
                 Share one pit with a belly per XXS, XS, S, or M whole lechon
               </label>
+              <fieldset className="grid gap-2 rounded-md border border-orange-200 bg-orange-50 p-2.5 sm:grid-cols-2">
+                <legend className="px-1 text-xs font-bold text-orange-950">Peak-Day Belly Oven (Dec 24, 25, 31)</legend>
+                <label className="flex items-center gap-2 text-xs font-semibold">
+                  <input type="checkbox" role="switch" name="peakOvenEnabled" defaultChecked={branch.peakOvenEnabled} />
+                  Peak Oven enabled
+                </label>
+                <label className="space-y-1 text-xs font-semibold">
+                  Max Bellies Per Oven Wave
+                  <Input name="peakOvenBellyCapacity" type="number" min={1} max={50} defaultValue={branch.peakOvenBellyCapacity ?? 10} required />
+                </label>
+              </fieldset>
               <Button type="submit" size="sm" disabled={change.isPending}>Save {branch.name}</Button>
             </form>
           ))}

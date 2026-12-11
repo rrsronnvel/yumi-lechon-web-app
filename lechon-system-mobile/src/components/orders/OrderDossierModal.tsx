@@ -30,7 +30,12 @@ import { generateBookingConfirmation } from '../../utils/messengerTemplates';
 import EditOrderModal from './EditOrderModal';
 import { QuickAssistedAdmin } from './AssistedByAdminField';
 import { useAuth } from '../../context/AuthContext';
-import { formatManifestFreebiesSummary } from '../../utils/freebiesHelper';
+import {
+  formatManifestFreebiesSummary,
+  formatPromoBadge,
+  parseFreebiesConfig,
+  type PromoPackageLike,
+} from '../../utils/freebiesHelper';
 import { sanitizeMojibake } from '../../utils/sanitizeDisplayText';
 import { describeSupportRider, supportRiderExpenseLabel } from '../../utils/riderAssignment';
 import { getPhilippineDateString } from '../../utils/dateNormalizer';
@@ -158,6 +163,13 @@ export default function OrderDossierModal({
   const supportRider = activeOrder && describeSupportRider(activeOrder);
   const promoCode = activeOrder?.promoPackageCode;
   const { data: promoCatalog } = usePromoCatalog(orderId !== null && Boolean(promoCode));
+  const promosByCode = useMemo(() => {
+    const map: Record<string, PromoPackageLike> = {};
+    for (const entry of promoCatalog || []) {
+      map[entry.code] = entry;
+    }
+    return map;
+  }, [promoCatalog]);
   const promoPackage = promoCatalog?.find((entry) => entry.code.toUpperCase() === promoCode?.toUpperCase());
   const wholePigCount = orderDetails?.orderItems?.reduce((count, item) =>
     (item.itemCategory?.minimumWeightKg ?? 0) >= 13 ? count + item.quantity : count, 0) ?? 0;
@@ -174,6 +186,34 @@ export default function OrderDossierModal({
     });
     return Array.from(grouped, ([kg, quantity]) => ({ kg, quantity }));
   }, [orderDetails?.orderItems]);
+  const parsedFreebiesConfig = useMemo(
+    () =>
+      parseFreebiesConfig(
+        activeOrder?.freebiesConfigJson,
+        wholePigCount,
+        bellyItems,
+        promosByCode,
+      ),
+    [activeOrder?.freebiesConfigJson, bellyItems, promosByCode, wholePigCount],
+  );
+  const promoSplits = parsedFreebiesConfig.promoSplits ?? [];
+  const promoBadgeText = useMemo(
+    () =>
+      sanitizeMojibake(
+        formatPromoBadge(
+          promoCode,
+          activeOrder?.promoPackageLabel || promoPackage?.name,
+          Boolean(parsedFreebiesConfig.promoCustomized),
+          promoPackage ? Number(promoPackage.discountAmount) : 0,
+        ),
+      ),
+    [
+      activeOrder?.promoPackageLabel,
+      parsedFreebiesConfig.promoCustomized,
+      promoCode,
+      promoPackage,
+    ],
+  );
   const sanitizedRemarks = sanitizeMojibake(orderDetails?.remarks || fallbackOrder?.remarks);
   const sanitizedFreebiesSummary = sanitizeMojibake(formatManifestFreebiesSummary({
     summary: activeOrder?.freebiesSummary,
@@ -185,6 +225,7 @@ export default function OrderDossierModal({
     discountAmount: promoPackage ? Number(promoPackage.discountAmount) : undefined,
     bellyItems,
     wholePigCount,
+    promosByCode,
   }));
   const isVisible = orderId !== null;
   const contactPhones = (activeOrder?.contactNumber || '')
@@ -1304,6 +1345,26 @@ export default function OrderDossierModal({
                     <Text style={styles.addOnsValue}>{orderDetails?.addOns}</Text>
                   </View>
                 )}
+                {Boolean(promoBadgeText) && (
+                  <View style={styles.promoPackageBadge}>
+                    <Text style={styles.promoPackageBadgeText}>{promoBadgeText}</Text>
+                  </View>
+                )}
+                {promoSplits.length > 0 && (
+                  <View style={styles.splitBreakdownWrap}>
+                    {promoSplits.map((split, splitIdx) => (
+                      <View key={`${split.promoPackageCode}-${splitIdx}`} style={styles.splitBreakdownPill}>
+                        <Text style={styles.splitBreakdownPillText}>
+                          {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
+                          {split.rawInnards ? ' • 🥩 Raw Innards' : ''}
+                          {split.discountAmount > 0
+                            ? ` • −₱${(split.discountAmount * split.pigCount).toLocaleString()}`
+                            : ''}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+                )}
                 {Boolean(sanitizedFreebiesSummary) && (
                   <View style={styles.freebiesBadge}>
                     <Text style={styles.freebiesBadgeText}>
@@ -1999,6 +2060,32 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   freebiesBadgeText: { color: '#92400E', fontSize: 11, fontWeight: '900' },
+  promoPackageBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#ECFDF5',
+    borderWidth: 1,
+    borderColor: '#6EE7B7',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    marginTop: 4,
+  },
+  promoPackageBadgeText: { color: '#065F46', fontSize: 11, fontWeight: '800' },
+  splitBreakdownWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 4,
+  },
+  splitBreakdownPill: {
+    backgroundColor: '#FAF5FF',
+    borderWidth: 1,
+    borderColor: '#D8B4FE',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  splitBreakdownPillText: { color: '#6B21A8', fontSize: 10, fontWeight: '800' },
   paymentAmountChannelWrap: { alignItems: 'flex-end', gap: 3 },
   paymentChannelBadge: {
     color: '#065F46',

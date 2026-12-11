@@ -3,7 +3,17 @@ type PromoDiscount = { code?: string | null; discountAmount?: number };
 type EditDiscountAction =
   | { type: 'hydrate'; discount: number }
   | { type: 'switchPromo'; previous: PromoDiscount; next: PromoDiscount; wholeQuantity: number }
-  | { type: 'changeWholeQuantity'; promo: PromoDiscount; previousQuantity: number; wholeQuantity: number; regularDiscountDelta: number }
+  | { type: 'switchSplit'; splitDiscountTotal: number }
+  | { type: 'changeSplitRows'; splitDiscountTotal: number }
+  | {
+      type: 'changeWholeQuantity';
+      promo: PromoDiscount;
+      previousQuantity: number;
+      wholeQuantity: number;
+      regularDiscountDelta: number;
+      isSplitMode?: boolean;
+      splitDiscountTotal?: number;
+    }
   | { type: 'changeRegularFreebies'; discountDelta: number };
 
 const getCashPerWhole = (promo: PromoDiscount) =>
@@ -19,8 +29,14 @@ export function updateEditOrderDiscount(current: string, action: EditDiscountAct
           (nextCashPerWhole === 0 && getCashPerWhole(action.previous) === 0)) return current;
       return String(nextCashPerWhole * action.wholeQuantity);
     }
+    case 'switchSplit':
+    case 'changeSplitRows':
+      return String(Math.max(0, action.splitDiscountTotal));
     case 'changeWholeQuantity': {
       if (action.previousQuantity === action.wholeQuantity) return current;
+      if (action.isSplitMode && action.splitDiscountTotal !== undefined) {
+        return String(Math.max(0, action.splitDiscountTotal));
+      }
       const cashPerWhole = getCashPerWhole(action.promo);
       return cashPerWhole > 0
         ? String(cashPerWhole * action.wholeQuantity)

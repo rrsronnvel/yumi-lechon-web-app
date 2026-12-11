@@ -11,6 +11,7 @@ public class OverrideScheduleRequest
     public DateTime? PackagingStartTime { get; set; }
     public DateTime? RiderDepartureTime { get; set; }
     public DateTime? DepartureTime { get; set; }
+    public bool? ConfirmDepartureBeforeSalang { get; set; }
     public string? RiderName { get; set; }
     public string? Remarks { get; set; }
     public string? CustomWeightDisplay { get; set; }
@@ -20,6 +21,10 @@ public class OverrideScheduleRequest
     public bool? IsManualOverride { get; set; }
     public List<ScheduleSnapshotRestoreDto>? RestoreSnapshots { get; set; }
 }
+
+public sealed record CookingStationRequest(string? Station, bool AllowOverCapacityOverride = false);
+
+public sealed record SyncOvenWaveSalangRequest(DateOnly Date, string BranchCode, string WaveCode);
 
 public sealed class ScheduleSnapshotRestoreDto
 {

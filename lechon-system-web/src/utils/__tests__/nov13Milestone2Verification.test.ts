@@ -302,7 +302,7 @@ describe("Milestone 2 Verification — Mutation Resolution & Downpayment Reducer
       return ["gcash", "directgcash", "manualgcash", "maya", "banktransfer"].includes(norm);
     };
 
-    const items: any[] = [];
+    const items: { downpaymentAmount: number; isDpRemittedToOwner: boolean; downpaymentMethod?: string }[] = [];
     const summary = items.reduce(
       (totals, item) => {
         const amount = Number(item.downpaymentAmount || 0);

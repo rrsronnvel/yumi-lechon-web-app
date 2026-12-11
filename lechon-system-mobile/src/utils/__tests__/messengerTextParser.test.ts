@@ -568,3 +568,111 @@ describe("Belly Liver Sauce Only auto-swap", () => {
     assert.strictEqual(d31Dinuguan.promoPackageCode, "DEC_PEAK_DINUGUAN");
   });
 });
+
+describe("Multi-line mixed whole-lechon split parsing (Precy Reyes & culinary exemption)", () => {
+  it("parses Precy Reyes multi-line Order/Size with typos (Chiken, Letson Only) and KGS range into promoSplitHints", () => {
+    const text = [
+      "Name: Precy Reyes",
+      "CP #: 09171234567",
+      "Date & Time: Dec 26, 2026 12:00 PM",
+      "Order/Size:",
+      "1. LARGE (25-27 KGS) WITH FREEBIES OPTION 2 (Chiken + Dinuguan) 13,500",
+      "2. LARGE (25-27 KGS) LETSON ONLY (NO FREEBIES) 11,500",
+      "Delivery Fee: 325",
+      "Downpayment: 1,000 GCash",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.strictEqual(draft.customerName, "Precy Reyes");
+    assert.strictEqual(draft.targetDeliveryTime, "2026-12-26T12:00:00");
+    assert.deepStrictEqual(draft.items, [{ itemCategoryId: 1, quantity: 2 }]);
+    assert.strictEqual(draft.freebiesOptOut, false);
+    assert.strictEqual(draft.discount, 2000);
+    assert.strictEqual(draft.deliveryFee, 325);
+    assert.strictEqual(draft.downpayment, 1000);
+    assert.strictEqual(draft.downpaymentMethod, "GCash");
+
+    assert.ok(draft.promoSplitHints);
+    assert.strictEqual(draft.promoSplitHints.length, 2);
+    assert.deepStrictEqual(draft.promoSplitHints[0], {
+      pigCount: 1,
+      promoKind: "option2",
+      preferredCode: "DEC_OPT2_CHICKEN_DINUGUAN",
+      preferredLabel: "Option 2 – Chicken + Dinuguan",
+      rawInnards: false,
+    });
+    assert.deepStrictEqual(draft.promoSplitHints[1], {
+      pigCount: 1,
+      promoKind: "noFreebies",
+      preferredCode: "DEC_OPT3_LESS_2K",
+      preferredLabel: "Option 3 – ₱2,000 Cash Discount",
+      rawInnards: false,
+    });
+  });
+
+  it("preserves explicit courtesy+promo Discount: 2400 via Math.max over computed split discount", () => {
+    const text = [
+      "Name: Precy Reyes",
+      "Date & Time: Dec 26, 2026 12:00 PM",
+      "Order/Size:",
+      "1. LARGE (25-27 KGS) WITH FREEBIES OPTION 2 (Chiken + Dinuguan) 13,500",
+      "2. LARGE (25-27 KGS) LETSON ONLY (NO FREEBIES) 11,500",
+      "Discount: 2,400",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.strictEqual(draft.discount, 2400);
+    assert.strictEqual(draft.promoSplitHints?.length, 2);
+  });
+
+  it("exempts Order/Size lines with Walang Dinuguan from premature culinary section termination", () => {
+    const text = [
+      "Name: Raw Innards Split QA",
+      "Date & Time: Dec 26, 2026 1:00 PM",
+      "Order/Size:",
+      "1. LARGE (25-27 KGS) WITH FREEBIES OPTION 2 (Chiken + Dinuguan) (Walang Dinuguan) 13,500",
+      "2. LARGE (25-27 KGS) LETSON ONLY (NO FREEBIES) 11,500",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.deepStrictEqual(draft.items, [{ itemCategoryId: 1, quantity: 2 }]);
+    assert.strictEqual(draft.rawInnards, true);
+    assert.strictEqual(draft.promoSplitHints?.length, 2);
+    assert.strictEqual(draft.promoSplitHints?.[0].rawInnards, true);
+    assert.strictEqual(draft.promoSplitHints?.[1].rawInnards, false);
+  });
+
+  it("parses non-December multi-line mixed whole-lechon orders with REGULAR_7 and REGULAR_LESS_2K hints", () => {
+    const text = [
+      "Name: Non-Dec Split QA",
+      "Date & Time: Jan 15, 2027 12:00 PM",
+      "Order/Size:",
+      "1. LARGE (25-27 KGS) WITH FREEBIES 13,500",
+      "2. LARGE (25-27 KGS) LETSON ONLY 11,500",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.deepStrictEqual(draft.items, [{ itemCategoryId: 1, quantity: 2 }]);
+    assert.strictEqual(draft.discount, 2000);
+    assert.strictEqual(draft.promoSplitHints?.length, 2);
+    assert.strictEqual(draft.promoSplitHints?.[0].preferredCode, "REGULAR_7");
+    assert.strictEqual(draft.promoSplitHints?.[1].preferredCode, "REGULAR_LESS_2K");
+  });
+
+  it("extracts leading quantity before size name when weight range uses kgs (2x LARGE (25-27 KGS))", () => {
+    const text = [
+      "Name: Multi Qty Kgs QA",
+      "Date & Time: Dec 26, 2026 12:00 PM",
+      "Order/Size:",
+      "2x LARGE (25-27 KGS) WITH FREEBIES OPTION 2 (Chiken + Dinuguan) 27,000",
+      "1x LARGE (25-27 KGS) LETSON ONLY (NO FREEBIES) 11,500",
+    ].join("\n");
+
+    const draft = parseMessengerTextToDraft(text, MOCK_CATEGORIES);
+    assert.deepStrictEqual(draft.items, [{ itemCategoryId: 1, quantity: 3 }]);
+    assert.strictEqual(draft.promoSplitHints?.length, 2);
+    assert.strictEqual(draft.promoSplitHints?.[0].pigCount, 2);
+    assert.strictEqual(draft.promoSplitHints?.[1].pigCount, 1);
+    assert.strictEqual(draft.discount, 2000);
+  });
+});
