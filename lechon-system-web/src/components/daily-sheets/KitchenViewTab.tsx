@@ -8,22 +8,19 @@ import { InlineRiderSelect, SplitRiderButton } from "./InlineRiderSelect";
 import { DispatchExtrasBadge, DispatchHeadPill, DispatchSizeBadge } from "./DispatchSizeBadge";
 import { getPoleColorPalette } from "@/utils/poleColorPalette";
 import { Pencil } from "lucide-react";
-import {
-  sanitizeFreebiesSummary,
-  formatPromoBadge,
-  parsePromoCustomization,
-  parsePromoSplits,
-  PROMO_FREEBIE_ITEMS,
-} from "@/utils/freebiesHelper";
-import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { countKitchenRoster, getKitchenRosterRows, groupRiderRoster, kitchenPoleKey, kitchenRowKey, rosterNeedsDownpayment, type RenderedKitchenRow } from "@/utils/dispatchRoster";
-import { formatDispatchLocation } from "@/utils/fulfillmentAddress";
 import { getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
 import { formatCapacityTime } from "@/utils/kitchenCapacity";
 import { readAuthState } from "@/services/authSession";
 import { BellyPoleBadgeControl, BellyPolePickerControl, LockedPoleBadgeControl } from "./PolePairingControls";
+import { CookingStationControls } from "./CookingStationButton";
+import {
+  DispatchKitchenTable, DispatchRemarksCell, DispatchLocationCell, DispatchFulfillmentBadge,
+} from "./DispatchKitchenTable";
+import { dispatchEditableCellClass, formatDispatchTime, formatDispatchWeight, getDispatchFulfillment } from "./dispatchTableFormatting";
+import type { CapacityBlock } from "@/hooks/useKitchenCapacity";
 
 interface KitchenViewTabProps {
   mode?: "edit" | "clean";
@@ -36,40 +33,10 @@ interface KitchenViewTabProps {
   rowEnd?: number | null;
   showFooter?: boolean;
   jumpTargets?: boolean;
+  ovenWaves?: CapacityBlock[];
   spotlightRows?: readonly string[];
   onPushUndo?: (entry: ScheduleUndoEntry) => void;
 }
-
-// Bulletproof Time Formatter
-const formatTime = (timeString?: string) => {
-  if (!timeString) return "-";
-
-  try {
-    if (timeString.length <= 8 && timeString.includes(":")) {
-      const [hours, minutes] = timeString.split(":");
-      const hourNum = parseInt(hours, 10);
-      const ampm = hourNum >= 12 ? "PM" : "AM";
-      const formattedHour = hourNum % 12 || 12;
-      return `${formattedHour}:${minutes} ${ampm}`;
-    }
-
-    const dateObj = new Date(timeString);
-    if (isNaN(dateObj.getTime())) return "Invalid";
-
-    return dateObj.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "Error";
-  }
-};
-
-const formatWeightDisplay = (weight?: string | null): string => {
-  if (!weight || weight === "-") return "-";
-  return weight
-    .replace(/\s*kg\b/gi, "")
-    .replace(/\.00\b/g, "")
-    .replace(/\.0\b/g, "")
-    .trim() || "-";
-};
 
 export function KitchenViewTab({
   mode = "edit",
@@ -82,6 +49,7 @@ export function KitchenViewTab({
   rowEnd,
   showFooter = true,
   jumpTargets = false,
+  ovenWaves,
   spotlightRows,
   onPushUndo,
 }: KitchenViewTabProps) {
@@ -163,48 +131,17 @@ export function KitchenViewTab({
     const displayTahiTime = item.piggybackLink?.syncedTahiTime ?? item.bellyPoleGroup?.syncedTahiTime ?? item.tahiStartTime;
     const displaySalangTime = item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime ?? item.salangStartTime;
     const editableCellClass = isEdit && hasTahi && !isTimeTbd
-      ? "cursor-pointer transition-colors hover:bg-amber-100/70 group"
+      ? dispatchEditableCellClass
       : "";
-    const freebiesSummary = sanitizeFreebiesSummary(item.freebiesSummary);
-    const promoCustomization = parsePromoCustomization(item.freebiesConfigJson);
-    const promoSplits = parsePromoSplits(item.freebiesConfigJson);
-    const isDiscountPromo =
-      item.promoPackageCode === "DEC_OPT3_LESS_2K" ||
-      item.promoPackageCode === "REGULAR_LESS_2K" ||
-      (promoSplits.length > 0 && promoSplits.every((r) => r.discountAmount > 0)) ||
-      (Boolean(item.promoPackageCode) &&
-        promoSplits.length === 0 &&
-        /sarsa\s*only|no\s*whole\s*lechon\s*freebies/i.test(freebiesSummary || ""));
-    const promoBadge = formatPromoBadge(
-      item.promoPackageCode,
-      item.promoPackageLabel,
-      promoCustomization.customized,
-      isDiscountPromo ? 2000 : 0,
-    );
-    const sanitizedRemarks = sanitizeMojibake(item.remarks);
     const sizeName = item.size || item.categoryName || "-";
     const minW = Number(item.minimumWeightKg ?? item.minWeight ?? 0);
     const displayWeight = minW > 0
-      ? formatWeightDisplay(item.customWeightDisplay || item.weightRange || item.weight)
+      ? formatDispatchWeight(item.customWeightDisplay || item.weightRange || item.weight)
       : "-";
     const isWalkIn = isWalkInOrder(item);
     const needsDpConfirmation = rosterNeedsDownpayment(item);
 
-    const isStorePickup =
-      item.fulfillment === 0 ||
-      item.fulfillmentType === "Pickup" ||
-      item.fulfillmentType === 0 ||
-      item.deliveryMethod === "Pickup" ||
-      item.deliveryMethod === "Store Pickup" ||
-      item.riderName === "Store Pickup";
-
-    const isLalamove =
-      item.fulfillment === 2 ||
-      item.fulfillmentType === "Lalamove" ||
-      item.fulfillmentType === 2 ||
-      item.deliveryMethod === "Lalamove" ||
-      item.riderName === "Lalamove" ||
-      item.riderName === "Lalamove Courier";
+    const { isStorePickup, isLalamove } = getDispatchFulfillment(item);
     const orderId = item.orderId;
     const reference = item.orderReference || String(orderId ?? item.id);
     const lead = namedRider(item.riderName);
@@ -231,7 +168,6 @@ export function KitchenViewTab({
       !item.isStandaloneBelly &&
       !showEditPicker &&
       piggybackHosts.length > 0;
-    const locationDisplay = formatDispatchLocation(item.location, isStorePickup, "Store Counter");
     const editHead = Boolean(lead && support && isWholeHead);
     const showSplit = editRiders && Boolean(support || (wholeHeadsByOrder.get(orderId) ?? 0) > 2);
     const openOrderRiders = () => setRiderOrderId(orderId ?? null);
@@ -285,7 +221,7 @@ export function KitchenViewTab({
             <span className="text-stone-400 font-semibold">—</span>
           ) : (
             <div className="flex items-center justify-center gap-1">
-              <span>{formatTime(displayTahiTime)}</span>
+              <span>{formatDispatchTime(displayTahiTime)}</span>
               {isEdit && hasTahi && (
                 <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0" />
               )}
@@ -304,7 +240,7 @@ export function KitchenViewTab({
             <span className="text-stone-400 font-semibold">—</span>
           ) : (
             <div className="flex items-center justify-center gap-1">
-              <span>{formatTime(displaySalangTime)}</span>
+              <span>{formatDispatchTime(displaySalangTime)}</span>
               {isEdit && hasTahi && (
                 <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0" />
               )}
@@ -459,6 +395,11 @@ export function KitchenViewTab({
               </span>
             </div>
           ))}
+          {isEdit && resolvedIsOwner && item.id > 0 && item.isBelly && minW >= 2 && minW <= 5 &&
+            item.peakOvenWaveCode && ovenWaves?.some((wave) => wave.peakOvenEnabled && wave.batchCode === item.peakOvenWaveCode) && (
+              <CookingStationControls item={item} station="Oven"
+                ovenFull={ovenWaves.some((wave) => wave.batchCode === item.peakOvenWaveCode && wave.ovenRemainingBellies === 0)} />
+            )}
           {item.bookedSizeName && mode !== "clean" && (
             <div className="text-[8px] font-semibold text-indigo-700">🔄 booked {item.bookedSizeName}</div>
           )}
@@ -489,7 +430,7 @@ export function KitchenViewTab({
             </span>
           ) : (
             <div className="flex items-center justify-center gap-1">
-              <span>{formatTime(item.riderDepartureTime ?? item.targetDeliveryTime)}</span>
+              <span>{formatDispatchTime(item.riderDepartureTime ?? item.targetDeliveryTime)}</span>
               {isEdit && hasTahi && (
                 <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0" />
               )}
@@ -524,95 +465,10 @@ export function KitchenViewTab({
             )}
         </td>
 
-        {/* 9. Remarks */}
-        <td
-          style={rowCellStyle()}
-          onClick={() => hasTahi && !isTimeTbd && handleCellClick(item)}
-          className={`px-1.5 py-2 text-slate-800 border-r border-slate-300 text-[10.5px] sm:text-[11px] font-medium leading-tight break-words ${editableCellClass}`}
-          title={[promoBadge, freebiesSummary && freebiesSummary !== promoBadge ? freebiesSummary : null, sanitizedRemarks].filter(Boolean).join(" • ") || undefined}
-        >
-          <div className="flex items-start justify-between gap-1">
-            <div className="space-y-1">
-              {promoBadge && (
-                <span
-                  className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
-                    isDiscountPromo
-                      ? "bg-rose-100 text-rose-800 border-rose-300"
-                      : promoSplits.length > 0
-                        ? "bg-amber-100 text-amber-950 border-amber-300"
-                        : "bg-emerald-100 text-emerald-800 border-emerald-300"
-                  }`}
-                >
-                  {promoBadge}
-                </span>
-              )}
-              {promoSplits.length > 0 && (
-                <span className="flex flex-wrap gap-1">
-                  {promoSplits.map((split, idx) => (
-                    <span
-                      key={`${split.promoPackageCode}-${idx}`}
-                      className={`inline-flex rounded border px-1 py-0.5 text-[8.5px] font-bold ${
-                        isClean
-                          ? split.discountAmount > 0
-                            ? "border-black bg-rose-50 text-black"
-                            : "border-black bg-emerald-50 text-black"
-                          : split.discountAmount > 0
-                            ? "border-rose-300 bg-rose-50 text-rose-900"
-                            : "border-emerald-300 bg-emerald-50 text-emerald-900"
-                      }`}
-                    >
-                      {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
-                      {split.rawInnards ? " • 🥩 Raw" : ""}
-                    </span>
-                  ))}
-                </span>
-              )}
-              {promoCustomization.customized && promoSplits.length === 0 && (
-                <span className="flex flex-wrap gap-0.5">
-                  {PROMO_FREEBIE_ITEMS.filter((name) => (promoCustomization.counts[name] ?? 0) > 0).map((name) => (
-                    <span key={name} className="inline-flex rounded border border-violet-200 bg-violet-50 px-1 py-0.5 text-[8px] font-semibold text-violet-900">
-                      {promoCustomization.counts[name]}x {name}
-                    </span>
-                  ))}
-                </span>
-              )}
-              {freebiesSummary && freebiesSummary !== promoBadge && (
-                <span
-                  className={`inline-flex rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${
-                    freebiesSummary.includes("🚫 No")
-                      ? "bg-rose-100 text-rose-800 border-rose-300"
-                      : freebiesSummary.includes("Raw Innards") ||
-                          freebiesSummary.includes(":")
-                        ? "bg-amber-100 text-amber-900 border-amber-300"
-                        : "bg-emerald-100 text-emerald-800 border-emerald-300"
-                  }`}
-                >
-                  {freebiesSummary}
-                </span>
-              )}
-              <span className="block break-words">{sanitizedRemarks || "-"}</span>
-            </div>
-            {isEdit && hasTahi && !isTimeTbd && (
-              <Pencil className="w-2.5 h-2.5 text-amber-600 opacity-40 group-hover:opacity-100 shrink-0 mt-0.5" />
-            )}
-          </div>
-        </td>
+        <DispatchRemarksCell item={item} style={rowCellStyle()} isClean={isClean}
+          onEdit={isEdit && hasTahi && !isTimeTbd ? () => handleCellClick(item) : undefined} />
 
-        {/* 10. Location */}
-        <td
-          style={rowCellStyle()}
-          className="px-1.5 py-2 text-slate-800 border-r border-slate-300 text-[10.5px] sm:text-[11px] font-medium leading-tight break-words"
-          title={locationDisplay.isMissing ? "Missing delivery address" : locationDisplay.text}
-        >
-          <div className={locationDisplay.isMissing ? "italic text-amber-800 font-semibold" : undefined}>
-            {locationDisplay.text}
-          </div>
-          {item.landmark && (
-            <div className="text-[9.5px] text-amber-800 font-semibold mt-0.5">
-              🧭 {item.landmark}
-            </div>
-          )}
-        </td>
+        <DispatchLocationCell item={item} isStorePickup={isStorePickup} style={rowCellStyle()} />
 
         {/* 11. Add-ons */}
         <td
@@ -630,7 +486,7 @@ export function KitchenViewTab({
           {isTimeTbd ? (
             <span className="text-stone-400 font-semibold">—</span>
           ) : (
-            formatTime(item.targetDeliveryTime)
+            formatDispatchTime(item.targetDeliveryTime)
           )}
         </td>
 
@@ -640,15 +496,7 @@ export function KitchenViewTab({
           className="px-1 py-2 text-center text-[11px] font-bold border-r border-slate-300"
         >
           <div className="flex min-w-0 flex-col items-center gap-1">
-            {isStorePickup ? (
-              <span className="bg-amber-50 text-amber-900 border border-amber-300 px-1.5 py-0.5 rounded text-[10.5px] font-bold whitespace-nowrap inline-flex items-center justify-center leading-none">
-                🏪 Store Pickup
-              </span>
-            ) : isLalamove ? (
-              <span className="bg-orange-50 text-orange-800 border border-orange-300 px-1.5 py-0.5 rounded text-[10.5px] font-bold whitespace-nowrap inline-flex items-center justify-center leading-none">
-                📦 Lalamove
-              </span>
-            ) : editRiders && orderId && (!support || editHead) ? (
+            {isStorePickup || isLalamove ? <DispatchFulfillmentBadge isStorePickup={isStorePickup} /> : editRiders && orderId && (!support || editHead) ? (
               <InlineRiderSelect
                 label={`Assign rider for order ${reference}, head ${item.unitIndex ?? 1}`}
                 current={editHead ? headRider.name : lead}
@@ -671,111 +519,73 @@ export function KitchenViewTab({
   return (
     <div className="space-y-3 w-full">
       {/* 100% Zero-Scroll Table Container */}
-      <div className={`w-full overflow-x-auto rounded-md border-2 border-black ${mode === "clean" ? "no-scrollbar" : ""} print:overflow-visible bg-white shadow-xs`}>
-        <table className={`w-full table-fixed border-collapse text-left text-xs ${mode === "clean" ? "min-w-[960px]" : "min-w-[1100px]"}`}>
-          {/* Proportional Column Allocation: Total = 100%, No Horizontal Overflow */}
-          <colgroup>
-            <col className="w-[8%] min-w-[115px]" />{/* 1. No. */}
-            <col className="w-[5.5%] min-w-[96px]" />{/* 2. Tahi */}
-            <col className="w-[5.5%] min-w-[96px]" />{/* 3. Salang */}
-            <col className={mode === "clean" ? "w-[6.5%] min-w-[82px]" : "w-[6%] min-w-[68px]"} />{/* 4. Priority */}
-            <col className="w-[9.5%] min-w-[96px]" />{/* 5. Size and head badge */}
-            <col className="w-[4.5%]" />{/* 6. Weight */}
-            <col className="w-[10%] min-w-[104px]" />{/* 7. Departure / Pickup */}
-            <col className="w-[9%]" />{/* 8. Customer Name */}
-            <col className="w-[10%]" />{/* 9. Remarks */}
-            <col className="w-[8.5%]" />{/* 10. Location */}
-            <col className="w-[4%]" />{/* 11. Add-ons */}
-            <col className="w-[5.5%] min-w-[96px]" />{/* 12. Delivery Time */}
-            <col className="w-[14%] min-w-[123px]" />{/* 13. Rider Name */}
-          </colgroup>
-
-          {/* High-Contrast Bold Table Header */}
-          <thead data-export-thead="true" className="bg-black text-white">
-            <tr className="border-b-2 border-black">
-              <th className="px-2 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 min-w-[115px] whitespace-nowrap font-mono font-bold">No.</th>
-              <th className="min-w-[96px] whitespace-nowrap px-3 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 bg-red-950 text-red-300">Tahi</th>
-              <th className="min-w-[96px] whitespace-nowrap px-3 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700">Salang</th>
-              <th className="px-1.5 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700">Priority</th>
-              <th className="px-1.5 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700 whitespace-nowrap">Size</th>
-              <th className="px-1.5 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700">Weight</th>
-              <th scope="col" className="min-w-[104px] whitespace-normal px-1.5 py-2.5 text-center font-black uppercase leading-tight text-[11px] border-r border-slate-700 bg-amber-950 text-amber-300">Departure /<br />Pickup</th>
-              <th className="px-1.5 py-2.5 text-left font-black uppercase text-[11px] border-r border-slate-700">Customer</th>
-              <th className="px-1.5 py-2.5 text-left font-black uppercase text-[11px] border-r border-slate-700">Remarks</th>
-              <th className="px-1.5 py-2.5 text-left font-black uppercase text-[11px] border-r border-slate-700">Location</th>
-              <th className="px-1.5 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700">Add-ons</th>
-              <th className="min-w-[96px] whitespace-nowrap px-3 py-2.5 text-center font-black uppercase text-[11px] border-r border-slate-700">Delivery</th>
-              <th className="px-1.5 py-2.5 text-center font-black uppercase text-[11px]">Rider</th>
-            </tr>
-          </thead>
-
-          {/* Table Body */}
-          <tbody className="divide-y divide-slate-300 bg-white">
-            {visibleRows.map((row, localIndex) => {
-              const globalRowIndex = rowIndexOffset + localIndex;
-              const { item, priority, isEarlyHostMod } = row;
-              const hasTahi = !!item.tahiStartTime;
-              const showModBadge = Boolean(item.isManualOverride || isEarlyHostMod);
-              const priorityNode = hasTahi && priority !== null ? (
-                isEdit ? (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-black text-[11px]">
-                    P{priority}
-                    {showModBadge && (
-                      <span
-                        className="bg-amber-600 text-white rounded text-[8px] px-1 font-bold"
-                        title={isEarlyHostMod ? "Host started early for steel-pole pairing" : "Manual override active"}
-                      >
-                        MOD
-                      </span>
-                    )}
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 font-black text-slate-900 text-[11px] sm:text-xs">
-                    Priority {priority}
-                    {isEarlyHostMod && (
-                      <span className="rounded bg-amber-600 px-1 text-[8px] font-bold text-white">MOD</span>
-                    )}
-                  </span>
-                )
+      <DispatchKitchenTable clean={isClean}>
+        {/* Table Body */}
+        <tbody className="divide-y divide-slate-300 bg-white">
+          {visibleRows.map((row, localIndex) => {
+            const globalRowIndex = rowIndexOffset + localIndex;
+            const { item, priority, isEarlyHostMod } = row;
+            const hasTahi = !!item.tahiStartTime;
+            const showModBadge = Boolean(item.isManualOverride || isEarlyHostMod);
+            const priorityNode = hasTahi && priority !== null ? (
+              isEdit ? (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-black text-[11px]">
+                  P{priority}
+                  {showModBadge && (
+                    <span
+                      className="bg-amber-600 text-white rounded text-[8px] px-1 font-bold"
+                      title={isEarlyHostMod ? "Host started early for steel-pole pairing" : "Manual override active"}
+                    >
+                      MOD
+                    </span>
+                  )}
+                </span>
               ) : (
-                <span className="font-bold text-slate-400 text-xs">-</span>
-              );
+                <span className="inline-flex items-center gap-1 font-black text-slate-900 text-[11px] sm:text-xs">
+                  Priority {priority}
+                  {isEarlyHostMod && (
+                    <span className="rounded bg-amber-600 px-1 text-[8px] font-bold text-white">MOD</span>
+                  )}
+                </span>
+              )
+            ) : (
+              <span className="font-bold text-slate-400 text-xs">-</span>
+            );
 
-              return renderKitchenRow(row, priorityNode, globalRowIndex);
-            })}
-          </tbody>
+            return renderKitchenRow(row, priorityNode, globalRowIndex);
+          })}
+        </tbody>
 
-          {/* Clean High-Contrast Footer Summary */}
-          {showFooter && (
-            <tfoot data-export-tfoot="true" className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
-              <tr>
-                <td colSpan={4} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">
-                  <div>Total Roasts / Heads: {totals.heads}</div>
-                  <div>Orders: {totals.orders}</div>
-                </td>
-                <td colSpan={6} className="px-3 py-2.5 text-left font-bold border-r border-slate-300">
-                  First Tahi: <span className="text-red-700 font-black">{formatTime(
-                    sortedScheduledOrders
-                      .map((r) => r.tahiStartTime)
-                      .filter((v): v is string => Boolean(v))
-                      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
-                  )}</span>
-                  <span className="mx-2 text-slate-400">|</span>
-                  First Salang: <span className="text-black font-black">{formatTime(
-                    sortedScheduledOrders
-                      .map((r) => r.salangStartTime)
-                      .filter((v): v is string => Boolean(v))
-                      .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
-                  )}</span>
-                </td>
-                <td colSpan={3} className="px-3 py-2.5 text-right font-black uppercase text-slate-700">
-                  YUMI LECHON KITCHEN
-                </td>
-              </tr>
-            </tfoot>
-          )}
-        </table>
-      </div>
+        {/* Clean High-Contrast Footer Summary */}
+        {showFooter && (
+          <tfoot data-export-tfoot="true" className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
+            <tr>
+              <td colSpan={4} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">
+                <div>Total Roasts / Heads: {totals.heads}</div>
+                <div>Orders: {totals.orders}</div>
+              </td>
+              <td colSpan={6} className="px-3 py-2.5 text-left font-bold border-r border-slate-300">
+                First Tahi: <span className="text-red-700 font-black">{formatDispatchTime(
+                  sortedScheduledOrders
+                    .map((r) => r.tahiStartTime)
+                    .filter((v): v is string => Boolean(v))
+                    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
+                )}</span>
+                <span className="mx-2 text-slate-400">|</span>
+                First Salang: <span className="text-black font-black">{formatDispatchTime(
+                  sortedScheduledOrders
+                    .map((r) => r.salangStartTime)
+                    .filter((v): v is string => Boolean(v))
+                    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0],
+                )}</span>
+              </td>
+              <td colSpan={3} className="px-3 py-2.5 text-right font-black uppercase text-slate-700">
+                YUMI LECHON KITCHEN
+              </td>
+            </tr>
+          </tfoot>
+        )}
+      </DispatchKitchenTable>
 
       {/* Inline Schedule Override Modal */}
       <InlineScheduleEditorModal

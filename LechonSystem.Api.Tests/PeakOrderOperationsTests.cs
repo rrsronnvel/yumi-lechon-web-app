@@ -1,4 +1,14 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text.Encodings.Web;
+using LechonSystem.Api.Controllers;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.DTOs;
 using LechonSystem.Api.Models;
@@ -511,6 +521,275 @@ public class PeakOrderOperationsTests
         Assert.Equal("cashier", rows[1].CreatedBy);
         Assert.Equal(DateTimeKind.Utc, rows[1].CreatedAt.Kind);
         Assert.Equal(utcStart, rows[1].CreatedAt);
+    }
+
+    [Fact]
+    public async Task PeakOvenBranchSettingsRequireOwnerAndPreserveOmittedFields()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(fixture.Db);
+        builder.Services.AddSingleton(fixture.Capacity);
+        builder.Services.AddSingleton<ISchedulingService>(fixture.Scheduling);
+        builder.Services.AddSingleton(new SplitRiderService(fixture.Db));
+        builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestRoleAuthentication>("Test", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(KitchenCapacityController).Assembly);
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var branch = await fixture.Db.KitchenBranches.SingleAsync();
+        var url = $"/api/kitchen-capacity/branches/{branch.Id}";
+
+        client.DefaultRequestHeaders.Add("Test-Role", "Cashier");
+        var enabled = new KitchenBranchSettingsRequest
+        {
+            Code = branch.Code, Name = "Carmona", IsActive = true, IsDefault = true, PeakOvenEnabled = true, PeakOvenBellyCapacity = 12
+        };
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync(url, enabled)).StatusCode);
+        Assert.False(branch.PeakOvenEnabled);
+
+        client.DefaultRequestHeaders.Remove("Test-Role");
+        client.DefaultRequestHeaders.Add("Test-Role", "Owner");
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(url, enabled)).StatusCode);
+        Assert.True(branch.PeakOvenEnabled);
+        Assert.Equal(12, branch.PeakOvenBellyCapacity);
+        enabled.PeakOvenBellyCapacity = 51;
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PutAsJsonAsync(url, enabled)).StatusCode);
+        enabled.PeakOvenEnabled = null;
+        enabled.PeakOvenBellyCapacity = null;
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync(url, enabled)).StatusCode);
+        Assert.True(branch.PeakOvenEnabled);
+        Assert.Equal(12, branch.PeakOvenBellyCapacity);
+
+        var date = new DateTime(2026, 12, 31, 14, 0, 0);
+        var whole = PeakRoast(date, 7, 1, date.AddHours(-4));
+        var regular = PeakRoast(date.AddDays(-1), 10, 1, date.AddDays(-1).AddMinutes(-150));
+        fixture.Db.Orders.AddRange(whole, regular);
+        await fixture.Db.SaveChangesAsync();
+        foreach (var order in new[] { whole, regular })
+        {
+            var scheduleId = order.OrderItems[0].OrderItemSchedules[0].Id;
+            var response = await client.PostAsJsonAsync($"/api/schedules/items/{scheduleId}/cooking-station", new CookingStationRequest("Oven"));
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task Dec31OvenFillsOnlyAfterCharcoalAndPosBlocksWhenBothAreFull()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var branch = await fixture.Db.KitchenBranches.SingleAsync();
+        branch.PeakOvenEnabled = true;
+        var departure = new DateTime(2026, 12, 31, 14, 0, 0);
+        var day = DateOnly.FromDateTime(departure);
+        var whole = PeakRoast(departure, 7, 13, departure.AddHours(-4));
+        fixture.Db.Orders.Add(whole);
+        await fixture.Db.SaveChangesAsync();
+
+        Task<KitchenCapacityEvaluation> Evaluate(int categoryId) => fixture.Capacity.EvaluateAsync(departure, departure,
+            FulfillmentType.Pickup, "CARMONA", null, [new(categoryId, 1)], null);
+        var charcoalFit = await Evaluate(10);
+        Assert.Equal(14, charcoalFit.ProjectedPits);
+        Assert.False(charcoalFit.IsPeakOvenFit);
+        Assert.False(charcoalFit.RequiresOwnerOverride);
+
+        whole.OrderItems[0].Quantity++;
+        whole.OrderItems[0].OrderItemSchedules.Add(new OrderItemSchedule
+        {
+            UnitIndex = 14, UnitTotal = 14, TargetDeliveryTime = departure, SalangStartTime = departure.AddHours(-4),
+            TahiStartTime = departure.AddHours(-5), PackagingStartTime = departure.AddMinutes(-30)
+        });
+        await fixture.Db.SaveChangesAsync();
+        var wholeBlocked = await Evaluate(7);
+        Assert.True(wholeBlocked.RequiresOwnerOverride);
+        Assert.False(wholeBlocked.IsPeakOvenFit);
+
+        for (var filled = 0; filled < 10; filled++)
+        {
+            var fit = await Evaluate(13);
+            Assert.True(fit.IsPeakOvenFit);
+            Assert.False(fit.RequiresOwnerOverride);
+            Assert.Equal("2 PM", fit.PeakOvenWaveLabel);
+            Assert.Equal(filled + 1, fit.PeakOvenUsedBellies);
+            Assert.Equal(9 - filled, fit.PeakOvenRemainingBellies);
+            Assert.Equal(14, fit.ProjectedPits);
+
+            var belly = PeakRoast(departure, 13, 1, departure.AddMinutes(-165));
+            belly.OrderItems[0].OrderItemSchedules[0].IsManualOverride = false;
+            fixture.Db.Orders.Add(belly);
+            await fixture.Db.SaveChangesAsync();
+            var wave = (await fixture.Capacity.GetDayAsync(day, "CARMONA", default)).Batches[2];
+            Assert.Equal(14, wave.UsedPits);
+            Assert.Equal(filled + 1, wave.OvenUsedBellies);
+            Assert.All(wave.OvenItems!, item => Assert.Equal("Belly 5kg", item.Size));
+        }
+        var overbook = await Evaluate(10);
+        Assert.True(overbook.RequiresOwnerOverride);
+        Assert.False(overbook.IsPeakOvenFit);
+        var sheet = await fixture.Scheduling.GetDailySheetsAsync(departure);
+        Assert.Equal(10, sheet.OvenItems.Count);
+        Assert.All(sheet.OvenItems, row =>
+        {
+            Assert.Equal(departure.AddMinutes(-165), row.SalangStartTime);
+            Assert.Equal(departure.AddMinutes(-225), row.TahiStartTime);
+        });
+        Assert.Equal(Enumerable.Range(1, 14), sheet.Items.Where(row => row.EffectiveCookingStation == "Charcoal")
+            .Select(row => row.Priority!.Value));
+        Assert.Equal(24, sheet.Items.Select(row => row.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task StationSwapRestoresLockedHostAndKeepsUnifiedPrepAndRiderData()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        fixture.SetRole("Owner");
+        (await fixture.Db.KitchenBranches.SingleAsync()).PeakOvenEnabled = true;
+        var date = new DateTime(2026, 12, 31);
+        var host = PeakRoast(date.AddHours(17), 4, 1, date.AddHours(14));
+        var belly = PeakRoast(date.AddHours(16), 12, 1, date.AddHours(13.5));
+        var regular = PeakRoast(date.AddDays(-1).AddHours(16), 12, 1, date.AddDays(-1).AddHours(13.5));
+        fixture.Db.Orders.AddRange(host, belly, regular);
+        await fixture.Db.SaveChangesAsync();
+        var hostId = host.OrderItems[0].OrderItemSchedules[0].Id;
+        var bellyId = belly.OrderItems[0].OrderItemSchedules[0].Id;
+        var regularId = regular.OrderItems[0].OrderItemSchedules[0].Id;
+        var link = await fixture.Scheduling.CreatePiggybackPoleLinkAsync(new(
+            DateOnly.FromDateTime(date), host.Id, 1, belly.Id, 1, hostId, bellyId));
+        var invalid = await Assert.ThrowsAsync<ArgumentException>(() => fixture.Scheduling.SetCookingStationAsync(hostId, new("Oven")));
+        Assert.Equal("Only Lechon Belly items can be assigned to the Peak Oven.", invalid.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => fixture.Scheduling.SetCookingStationAsync(regularId, new("Oven")));
+        var prepBefore = await fixture.Scheduling.GetFreebiesPrepSheetAsync(date);
+
+        await fixture.Scheduling.SetCookingStationAsync(bellyId, new("Oven"));
+        Assert.False(await fixture.Db.PiggybackPoleLinks.AnyAsync());
+        var roster = await fixture.Scheduling.GetDailySheetsAsync(date);
+        Assert.Equal(bellyId, Assert.Single(roster.OvenItems).Id);
+        Assert.Equal(link.OriginalHostSalangTime, Assert.Single(roster.Items, row => row.EffectiveCookingStation == "Charcoal").SalangStartTime);
+        Assert.Equal(new[] { hostId, bellyId }.Order(), roster.Items.Select(row => row.Id).Order());
+        Assert.Contains(await fixture.Db.OrderAuditLogs.ToListAsync(), entry =>
+            entry.OrderId == belly.Id && entry.ActionType == "Cooking Station Updated");
+        var prepAfter = await fixture.Scheduling.GetFreebiesPrepSheetAsync(date);
+        Assert.Equal(prepBefore.Roster.Count, prepAfter.Roster.Count);
+        Assert.Equal(prepBefore.Summary.Sarsa.Total, prepAfter.Summary.Sarsa.Total);
+
+        await fixture.Scheduling.SetCookingStationAsync(bellyId, new("Charcoal"));
+        Assert.Empty((await fixture.Scheduling.GetDailySheetsAsync(date)).OvenItems);
+        Assert.Equal("Charcoal", (await fixture.Db.OrderItemSchedules.FindAsync(bellyId))!.CookingStationOverride);
+        await fixture.Scheduling.SetCookingStationAsync(bellyId, new(null));
+        Assert.Null((await fixture.Db.OrderItemSchedules.FindAsync(bellyId))!.CookingStationOverride);
+    }
+
+    [Fact]
+    public async Task UnchangedPosBookingKeepsItsCrossWaveCharcoalLock()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        fixture.SetRole("Owner");
+        (await fixture.Db.KitchenBranches.SingleAsync()).PeakOvenEnabled = true;
+        var date = new DateTime(2026, 12, 31);
+        var departure = date.AddHours(16);
+        var salang = departure.AddMinutes(-150);
+        var host = PeakRoast(date.AddHours(17), 4, 1, salang);
+        var belly = PeakRoast(departure, 12, 1, salang);
+        fixture.Db.Orders.AddRange(host, belly, PeakRoast(departure, 7, 14, departure.AddHours(-4)));
+        await fixture.Db.SaveChangesAsync();
+        var slot = belly.OrderItems[0];
+        await fixture.Scheduling.CreatePiggybackPoleLinkAsync(new(DateOnly.FromDateTime(date),
+            host.Id, 1, belly.Id, 1, host.OrderItems[0].OrderItemSchedules[0].Id, slot.OrderItemSchedules[0].Id));
+
+        var projected = await fixture.Capacity.EvaluateAsync(departure, departure, FulfillmentType.Pickup,
+            "CARMONA", null, [new(12, 1, OrderItemId: slot.Id)], belly.Id);
+        Assert.Equal(14, projected.ProjectedPits);
+        Assert.False(projected.IsPeakOvenFit);
+        Assert.Equal(0, projected.PeakOvenUsedBellies);
+        Assert.False(projected.RequiresOwnerOverride);
+    }
+
+    [Fact]
+    public async Task NewYearsDayDeliveryAppearsInTheDec31OvenAndItsOwnRiderDate()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        fixture.SetRole("Owner");
+        (await fixture.Db.KitchenBranches.SingleAsync()).PeakOvenEnabled = true;
+        var date = new DateTime(2026, 12, 31);
+        var departure = date.AddHours(22);
+        var order = PeakRoast(departure, 10, 1, departure.AddMinutes(-150));
+        order.TargetDeliveryTime = date.AddDays(1).AddHours(2);
+        order.Fulfillment = FulfillmentType.Lalamove;
+        order.OrderItems[0].OrderItemSchedules[0].TargetDeliveryTime = order.TargetDeliveryTime.Value;
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+        var scheduleId = order.OrderItems[0].OrderItemSchedules[0].Id;
+        await fixture.Scheduling.SetCookingStationAsync(scheduleId, new("Oven"));
+
+        var kitchenDate = await fixture.Scheduling.GetDailySheetsAsync(date);
+        var targetDate = await fixture.Scheduling.GetDailySheetsAsync(date.AddDays(1));
+        Assert.Equal(scheduleId, Assert.Single(kitchenDate.OvenItems).Id);
+        Assert.Empty(kitchenDate.Items);
+        Assert.Empty(targetDate.OvenItems);
+        Assert.Equal(scheduleId, Assert.Single(targetDate.Items).Id);
+    }
+
+    [Fact]
+    public async Task ConfirmedDepartureBeforeSalangIsIntentionalAndDoesNotSilentlyShiftTheCookDate()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        fixture.SetRole("Owner");
+        var date = new DateTime(2026, 12, 31);
+        var order = PeakRoast(date.AddHours(23), 12, 1, date.AddHours(21));
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+
+        var request = new OverrideScheduleRequest
+        {
+            UnitIndex = 1, DepartureTime = date.AddHours(2), SalangStartTime = date.AddHours(21),
+            ConfirmDepartureBeforeSalang = false
+        };
+        var itemId = order.OrderItems[0].Id;
+        await Assert.ThrowsAsync<ArgumentException>(() => fixture.Scheduling.OverrideScheduleItemAsync(itemId, request));
+        request.ConfirmDepartureBeforeSalang = true;
+        var updated = await fixture.Scheduling.OverrideScheduleItemAsync(itemId, request);
+        Assert.Equal(date.AddHours(21), updated.SalangStartTime);
+        Assert.Equal(date.AddHours(2), updated.OrderItem!.Order!.RiderDepartureTime);
+    }
+
+    [Theory]
+    [InlineData(28, "Standard")]
+    [InlineData(26, "Weekend")]
+    public async Task OvenSettingsHaveNoEffectOutsidePeakWaves(int day, string mode)
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var branch = await fixture.Db.KitchenBranches.SingleAsync();
+        branch.PeakOvenEnabled = true;
+        var departure = new DateTime(2026, 12, day, 14, 0, 0);
+        var belly = PeakRoast(departure, 10, 1, departure.AddMinutes(-150));
+        belly.OrderItems[0].OrderItemSchedules[0].CookingStationOverride = "Oven";
+        fixture.Db.Orders.Add(belly);
+        await fixture.Db.SaveChangesAsync();
+
+        var summary = await fixture.Capacity.GetDayAsync(DateOnly.FromDateTime(departure), "CARMONA", default);
+        Assert.Equal(mode, summary.Mode);
+        Assert.False(summary.IsPeakWaveMode);
+        Assert.All(summary.Batches, wave => Assert.False(wave.PeakOvenEnabled));
+        var roster = await fixture.Scheduling.GetDailySheetsAsync(departure);
+        Assert.Empty(roster.OvenItems);
+        Assert.Equal(1, Assert.Single(roster.Items).Priority);
+    }
+
+    private sealed class TestRoleAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger, UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var role = Request.Headers["Test-Role"].ToString();
+            var principal = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, role)], Scheme.Name));
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));
+        }
     }
 
     private sealed class TestDatabase : IAsyncDisposable

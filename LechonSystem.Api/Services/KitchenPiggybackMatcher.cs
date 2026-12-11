@@ -179,17 +179,21 @@ internal static class KitchenPiggybackMatcher
     internal static IReadOnlyList<MatchResult> Match(
         IReadOnlyList<Window> bellies,
         IReadOnlyList<Window> hosts,
-        TimeSpan earliestSalangTimeOfDay)
+        TimeSpan earliestSalangTimeOfDay,
+        bool exactHostsOnly = false,
+        Func<int, int, SteelPoleSyncResult, bool>? canShareTip = null)
     {
         if (bellies.Count == 0 || hosts.Count == 0)
             return [];
 
-        var candidates = bellies.Select(belly => hosts
+        var candidates = bellies.Select((belly, bellyIndex) => hosts
             .Select((host, index) => (
                 Host: host,
                 Index: index,
                 Sync: EvaluateSteelPoleSync(host.Tahi, host.Salang, belly.Salang, 120, earliestSalangTimeOfDay)))
             .Where(candidate => candidate.Sync.IsValid
+                && (!exactHostsOnly || candidate.Sync.MatchType == PiggybackMatchType.HostExact)
+                && (canShareTip == null || canShareTip(bellyIndex, candidate.Index, candidate.Sync))
                 && candidate.Host.Salang < candidate.Host.Departure
                 && belly.Salang < belly.Departure)
             .OrderBy(candidate => Math.Abs((belly.Salang - candidate.Host.Salang).Ticks))

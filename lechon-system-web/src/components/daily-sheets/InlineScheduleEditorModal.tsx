@@ -22,6 +22,7 @@ import { useMenuCategories } from "@/hooks/useCms";
 import { useRidersQuery } from "@/hooks/useRiders";
 import type { RenderedKitchenRow } from "@/utils/dispatchRoster";
 import { getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
+import { formatCapacityTime } from "@/utils/kitchenCapacity";
 import { Clock, User, MapPin, Package, FileText, Calendar } from "lucide-react";
 
 import axios from "axios";
@@ -329,10 +330,13 @@ export function InlineScheduleEditorModal({
   const { data: registeredRiders = [] } = useRidersQuery();
   const { data: menuCategories = [] } = useMenuCategories();
   const shiftPoleCheckboxId = useId();
+  const confirmDepartureId = useId();
 
   const [tahiTime, setTahiTime] = useState("");
   const [salangTime, setSalangTime] = useState("");
   const [departureTime, setDepartureTime] = useState("");
+  const [confirmedDeparturePair, setConfirmedDeparturePair] = useState("");
+  const [ovenRider, setOvenRider] = useState("");
   const [remarks, setRemarks] = useState("");
   const [customWeightDisplay, setCustomWeightDisplay] = useState("");
   const [fulfilledCategoryId, setFulfilledCategoryId] = useState<number | null>(null);
@@ -356,8 +360,10 @@ export function InlineScheduleEditorModal({
       setTahiTime(initialTahi);
       setSalangTime(initialSalang);
       setDepartureTime(
-        formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime)
+        formatToHHMM(item.cookingDepartureTime ?? item.riderDepartureTime ?? item.targetDeliveryTime)
       );
+      setConfirmedDeparturePair("");
+      setOvenRider(namedRider(item.riderName) ?? "");
       setRemarks(item.remarks || "");
       setCustomWeightDisplay(item.customWeightDisplay || "");
       setFulfilledCategoryId(item.fulfilledItemCategoryId ?? null);
@@ -384,7 +390,20 @@ export function InlineScheduleEditorModal({
   const initialSalangHHMM = formatToHHMM(
     item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime ?? item.salangStartTime
   );
-  const initialDepartureHHMM = formatToHHMM(item.riderDepartureTime ?? item.targetDeliveryTime);
+  const originalDeparture = item.cookingDepartureTime ?? item.riderDepartureTime ?? item.targetDeliveryTime;
+  const initialDepartureHHMM = formatToHHMM(originalDeparture);
+  const refDate = item.targetDeliveryTime || undefined;
+  const effectiveSalang = item.piggybackLink?.syncedSalangTime ?? item.bellyPoleGroup?.syncedSalangTime ?? item.salangStartTime;
+  const departureStamp = departureTime === initialDepartureHHMM ? buildIsoTime(originalDeparture, departureTime) : buildIsoTime(refDate, departureTime);
+  const salangStamp = buildIsoTime(salangTime === initialSalangHHMM ? effectiveSalang || refDate : refDate, salangTime);
+  const departureBeforeSalang = Boolean(departureStamp && salangStamp &&
+    departureStamp.slice(0, 10) === salangStamp.slice(0, 10) && departureStamp < salangStamp);
+  const departureMinutes = timeToMinutes(departureTime);
+  const oppositeMeridiem = departureMinutes !== null && departureMinutes < 720 ? "PM" : "AM";
+  const oppositeClock = departureMinutes === null ? "" : minutesToTime((departureMinutes + 720) % 1440);
+  const departurePair = `${departureStamp}|${salangStamp}`;
+  const departureConfirmed = confirmedDeparturePair === departurePair;
+  const isOven = item.effectiveCookingStation === "Oven";
 
   const isMemberClockShifted = (member: {
     effectiveCategoryId?: number;
@@ -533,6 +552,7 @@ export function InlineScheduleEditorModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (departureBeforeSalang && !departureConfirmed) return;
 
     const salangChanged = salangTime !== initialSalangHHMM;
     const tahiChanged = tahiTime !== initialTahiHHMM;
@@ -542,19 +562,20 @@ export function InlineScheduleEditorModal({
     const pendingUndo = actionNoun ? buildUndoEntry(actionNoun, willShiftPole) : null;
 
     try {
-      const refDate = item.targetDeliveryTime || undefined;
-      const formattedDeparture = buildIsoTime(refDate, departureTime);
+      const formattedDeparture = isOven && !departureChanged ? undefined : departureStamp;
 
       await overrideMutation.mutateAsync({
         orderItemId: targetId,
         unitIndex: editHead ? item.unitIndex : undefined,
-        tahiStartTime: buildIsoTime(refDate, tahiTime),
-        salangStartTime: buildIsoTime(refDate, salangTime),
+        tahiStartTime: !isOven || tahiChanged ? buildIsoTime(refDate, tahiTime) : undefined,
+        salangStartTime: !isOven || salangChanged ? salangStamp : undefined,
         riderDepartureTime: formattedDeparture,
         departureTime: formattedDeparture,
-        remarks: remarks.trim() || undefined,
-        customWeightDisplay,
-        fulfilledItemCategoryId: fulfilledCategoryId ?? 0,
+        confirmDepartureBeforeSalang: departureBeforeSalang && departureConfirmed,
+        remarks: isOven ? remarks.trim() : remarks.trim() || undefined,
+        riderName: isOven && item.fulfillment === 1 && ovenRider !== (namedRider(item.riderName) ?? "") ? ovenRider : undefined,
+        customWeightDisplay: isOven ? undefined : customWeightDisplay,
+        fulfilledItemCategoryId: isOven ? undefined : fulfilledCategoryId ?? 0,
         shiftEntirePole: Boolean(poleContext && shiftEntirePole),
         poleScheduleIds: poleContext && shiftEntirePole ? poleContext.poleScheduleIds : undefined,
       });
@@ -741,7 +762,7 @@ export function InlineScheduleEditorModal({
                 id="salangTime"
                 type="time"
                 value={salangTime}
-                onChange={(e) => handleSalangChange(e.target.value)}
+                onChange={(e) => { handleSalangChange(e.target.value); setConfirmedDeparturePair(""); }}
                 className="font-mono text-sm"
               />
             </div>
@@ -754,11 +775,40 @@ export function InlineScheduleEditorModal({
                 id="departureTime"
                 type="time"
                 value={departureTime}
-                onChange={(e) => setDepartureTime(e.target.value)}
+                onChange={(e) => { setDepartureTime(e.target.value); setConfirmedDeparturePair(""); }}
                 className="font-mono text-sm border-amber-300"
               />
             </div>
           </div>
+
+          {departureBeforeSalang && departureStamp && salangStamp && (
+            <div className="space-y-2 rounded-md border border-red-300 bg-red-50 p-3 text-sm text-red-900">
+              <p role="alert" className="font-black">
+                ⚠️ {formatCapacityTime(departureStamp, true)} is earlier than Salang ({formatCapacityTime(salangStamp, true)}) — did you mean {oppositeMeridiem}?
+              </p>
+              <Button type="button" size="sm" variant="outline" onClick={() => {
+                setDepartureTime(oppositeClock);
+                setConfirmedDeparturePair("");
+              }}>Switch to {oppositeMeridiem}</Button>
+              <label htmlFor={confirmDepartureId} className="flex items-center gap-2 text-xs font-bold">
+                <input id={confirmDepartureId} type="checkbox" checked={departureConfirmed}
+                  onChange={(event) => setConfirmedDeparturePair(event.target.checked ? departurePair : "")} />
+                I intentionally want Departure earlier than Salang
+              </label>
+            </div>
+          )}
+
+          {isOven && item.fulfillment === 1 && (
+            <label className="block space-y-1 text-xs font-semibold">
+              Rider
+              <select className="block w-full rounded-md border p-2" value={ovenRider} onChange={(event) => setOvenRider(event.target.value)}>
+                <option value="">Unassigned</option>
+                {ovenRider && !registeredRiders.some((rider) => sameRider(rider.fullName, ovenRider)) && <option>{ovenRider}</option>}
+                {registeredRiders.filter((rider) => rider.isActive || sameRider(rider.fullName, ovenRider))
+                  .map((rider) => <option key={rider.id} value={rider.fullName}>{rider.fullName}</option>)}
+              </select>
+            </label>
+          )}
 
           <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-3">
             <div className="flex items-center justify-between gap-2">
@@ -885,7 +935,7 @@ export function InlineScheduleEditorModal({
             </Button>
             <Button
               type="submit"
-              disabled={isBusy}
+              disabled={isBusy || (departureBeforeSalang && !departureConfirmed)}
               className="bg-amber-600 hover:bg-amber-700 text-white"
             >
               {overrideMutation.isPending ? "Saving..." : "Save Overrides"}

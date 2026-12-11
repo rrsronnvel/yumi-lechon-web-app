@@ -22,4 +22,7 @@ public class KitchenBranch
     public int PostDepartureBufferMinutes { get; set; }
     public bool IsActive { get; set; }
     public bool IsDefault { get; set; }
+    public bool PeakOvenEnabled { get; set; }
+    [Range(1, 50)]
+    public int PeakOvenBellyCapacity { get; set; } = 10;
 }

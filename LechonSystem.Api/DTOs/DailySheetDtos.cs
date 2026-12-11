@@ -8,6 +8,7 @@ public class DailySheetsResponseDto
     public string TargetDate { get; set; } = string.Empty;
     public string FormattedDate { get; set; } = string.Empty;
     public List<DailySheetItemDto> Items { get; set; } = new();
+    public List<DailySheetItemDto> OvenItems { get; set; } = new();
     public IReadOnlyList<DailySheetAttentionDraftDto> NeedsAttentionDrafts { get; set; } = [];
 }
 
@@ -44,6 +45,11 @@ public class DailySheetItemDto
     public int UnitTotal { get; set; } = 1;
     public int OrderUnitIndex { get; set; } = 1;
     public bool IsBelly { get; set; }
+    public string? EffectiveCookingStation { get; set; }
+    public string? CookingStationOverride { get; set; }
+    public string? PeakOvenWaveCode { get; set; }
+    public DateTime? CookFinishTime { get; set; }
+    public DateTime? CookingDepartureTime { get; set; }
     public bool IsNonLechon { get; set; }
     public int BookedItemCategoryId { get; set; }
     public int? FulfilledItemCategoryId { get; set; }

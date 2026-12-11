@@ -218,7 +218,8 @@ export function sortAndNumberKitchenRoster(items: RoastingScheduleItem[]): Rende
 }
 
 export const getKitchenRosterRows = (items: RoastingScheduleItem[], branch?: string) =>
-  sortAndNumberKitchenRoster(filterKitchenBranch(items, branch).filter((item) => !item.isTimeTbd));
+  sortAndNumberKitchenRoster(filterKitchenBranch(items, branch)
+    .filter((item) => !item.isTimeTbd && item.effectiveCookingStation !== "Oven"));
 
 export const kitchenRowKey = (item: RoastingScheduleItem) =>
   item.isNonLechon ? `extras-${item.orderId ?? item.id}` : `roast-${item.id}`;

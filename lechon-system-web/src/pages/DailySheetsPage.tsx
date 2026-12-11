@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import PrintLayout from "@/components/daily-sheets/PrintLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { KitchenViewTab } from "@/components/daily-sheets/KitchenViewTab";
+import { OvenViewTab } from "@/components/daily-sheets/OvenViewTab";
 import { KitchenCapacityMonitor } from "@/components/daily-sheets/KitchenCapacityMonitor";
 import { DispatchAttentionPanel } from "@/components/daily-sheets/DispatchAttentionPanel";
 import { RiderViewTab } from "@/components/daily-sheets/RiderViewTab";
@@ -42,6 +43,7 @@ import {
 } from "lucide-react";
 
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const dispatchTabClass = "min-h-10 min-w-0 gap-1 whitespace-normal rounded-lg px-2 py-1.5 text-center text-[11px] leading-tight font-semibold text-stone-600 data-[state=active]:bg-white data-[state=active]:text-stone-900 sm:text-xs";
 
 const waitForNextPaint = () =>
   new Promise<void>((resolve) => {
@@ -159,6 +161,8 @@ export default function DailySheetsPage() {
   const [capacityJump, setCapacityJump] = useState<{ date: string; branch?: string; target: KitchenRosterTarget }>();
   const [undoStack, setUndoStack] = useState<ScheduleUndoEntry[]>([]);
   const kitchenPanelRef = useRef<HTMLDivElement>(null);
+  const ovenPanelRef = useRef<HTMLDivElement>(null);
+  const [ovenJump, setOvenJump] = useState<{ date: string; branch?: string; id: number }>();
   const exportSheetRef = useRef<HTMLDivElement>(null);
   const exportPageRef = useRef<HTMLDivElement>(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -168,15 +172,49 @@ export default function DailySheetsPage() {
   const tomorrow = addDays(philippineToday, 1);
   const { data: dailySheets } = useDailySheets(selectedDate);
   const attentionDrafts = dailySheets?.targetDate === selectedDate ? dailySheets.needsAttentionDrafts ?? [] : [];
-  const showCapacity = mode === "edit" || activeTab === "kitchen";
-  const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, showCapacity);
+  const peakDate = /-12-(24|25|31)$/.test(selectedDate);
+  const showCapacity = mode === "edit" || activeTab === "kitchen" || activeTab === "oven";
+  const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, showCapacity || peakDate);
   const activeBranches = defaultCapacity.data?.activeBranches ?? [];
   const alternateBranch = activeBranches.find((branch) => branch.code === selectedBranch && !branch.isDefault)?.code;
-  const branchCapacity = useKitchenCapacityDay(selectedDate, alternateBranch, showCapacity && Boolean(alternateBranch));
+  const branchCapacity = useKitchenCapacityDay(selectedDate, alternateBranch, (showCapacity || peakDate) && Boolean(alternateBranch));
   const capacity = alternateBranch ? branchCapacity : defaultCapacity;
   const hasOvercap = capacity.data?.hourlyLoads?.some((load) => load.peakPitsUsed > load.maxPits) ?? false;
   const { data: cookingProfiles } = useMenuCategories(mode === "edit" && hasOvercap);
   const kitchenBranch = alternateBranch ?? defaultCapacity.data?.branch.code;
+  const ovenRows = dailySheets?.targetDate === selectedDate
+    ? (dailySheets.ovenItems ?? dailySheets.items).filter((row) => row.effectiveCookingStation === "Oven" && (row.kitchenBranch ?? "CARMONA") === (kitchenBranch ?? "CARMONA"))
+    : [];
+  const ovenWaves = capacity.data?.date === selectedDate && capacity.data.isPeakWaveMode ? capacity.data.batches : [];
+  const showOven = peakDate && (ovenWaves.some((wave) => wave.peakOvenEnabled) || ovenRows.length > 0);
+  const activeOvenJump = activeTab === "oven" && ovenJump?.date === selectedDate && ovenJump.branch === kitchenBranch ? ovenJump : undefined;
+
+  const jumpToOven = (scheduleId: number) => {
+    setOvenJump({ date: selectedDate, branch: kitchenBranch, id: scheduleId });
+    setActiveTab("oven");
+  };
+
+  useEffect(() => {
+    if (!activeOvenJump) return;
+    const frame = requestAnimationFrame(() => {
+      const row = ovenPanelRef.current?.querySelector<HTMLTableRowElement>(`[data-oven-row="${activeOvenJump.id}"]`);
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    });
+    const timeout = window.setTimeout(() => setOvenJump(undefined), 2800);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timeout);
+    };
+  }, [activeOvenJump]);
+
+  useEffect(() => {
+    if (activeTab === "oven" && (!peakDate || (capacity.data?.date === selectedDate && !showOven))) {
+      setActiveTab("kitchen");
+    }
+  }, [activeTab, peakDate, capacity.data?.date, selectedDate, showOven]);
+
+  const ovenProps = { rows: ovenRows, waves: ovenWaves, date: selectedDate, branch: kitchenBranch ?? "CARMONA" };
   const kitchenRows = useMemo(() => getKitchenRosterRows(
     dailySheets?.targetDate === selectedDate ? dailySheets.items : [], kitchenBranch,
   ), [dailySheets, selectedDate, kitchenBranch]);
@@ -250,16 +288,18 @@ export default function DailySheetsPage() {
     window.print();
   };
 
-  const tabSlug = activeTab === "freebies" ? "Freebies-Prep" : activeTab;
+  const tabSlug = activeTab === "freebies" ? "Freebies-Prep" : activeTab === "oven" ? "Oven" : activeTab;
   const sheetTitle =
     activeTab === "kitchen"
       ? "Kitchen Production Roster"
+      : activeTab === "oven" ? "Peak Oven Production Roster"
       : activeTab === "rider"
       ? "Rider Logistics & Settlement Manifest"
       : "Freebies & Sides Prep Sheet";
   const sheetCopyLabel =
     activeTab === "kitchen"
       ? "Roasting Pit Copy"
+      : activeTab === "oven" ? "Oven Copy · Belly Only"
       : activeTab === "rider"
       ? "Logistics Settlement Copy"
       : "Kitchen Prep & Packing Copy";
@@ -463,6 +503,10 @@ export default function DailySheetsPage() {
                 >
                   <UtensilsCrossed className="h-3.5 w-3.5" /> Kitchen Sheet
                 </button>
+                {showOven && <button type="button" onClick={() => setActiveTab("oven")}
+                  className={`rounded-md px-3 py-1 font-bold ${activeTab === "oven" ? "bg-white text-stone-900 shadow-xs" : "text-stone-600"}`}>
+                  ♨️ Oven Sheet
+                </button>}
                 <button
                   type="button"
                   onClick={() => setActiveTab("rider")}
@@ -614,11 +658,7 @@ export default function DailySheetsPage() {
                   YUMI LECHON
                 </span>
                 <h1 className="text-xl font-black uppercase tracking-tight text-black sm:text-2xl">
-                  {activeTab === "kitchen"
-                    ? "Kitchen Production Roster"
-                    : activeTab === "rider"
-                    ? "Rider Logistics & Settlement Manifest"
-                    : "Freebies & Sides Prep Sheet"}
+                  {sheetTitle}
                 </h1>
               </div>
               <p className="mt-1 text-xs font-bold text-slate-700">
@@ -627,11 +667,7 @@ export default function DailySheetsPage() {
             </div>
             <div className="text-right">
               <span className="inline-block border-2 border-black bg-slate-50 px-2.5 py-1 text-xs font-black uppercase tracking-wide text-black">
-                {activeTab === "kitchen"
-                  ? "Roasting Pit Copy"
-                  : activeTab === "rider"
-                  ? "Logistics Settlement Copy"
-                  : "Kitchen Prep & Packing Copy"}
+                {sheetCopyLabel}
               </span>
             </div>
           </div>
@@ -652,24 +688,20 @@ export default function DailySheetsPage() {
 
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           {mode === "edit" && (
-            <TabsList className="mx-auto mb-4 grid h-auto w-full max-w-2xl grid-cols-3 gap-1.5 rounded-xl bg-stone-200/60 p-1.5">
-              <TabsTrigger
-                value="kitchen"
-                className="min-w-0 px-2 py-1.5 text-[11px] font-semibold text-stone-600 transition-all data-[state=active]:bg-white data-[state=active]:text-stone-900 data-[state=active]:shadow-sm sm:px-4 sm:text-xs"
-              >
-                <UtensilsCrossed className="h-3.5 w-3.5" /> Kitchen View (Timings)
+            <TabsList className={`mx-auto mb-4 grid w-full min-w-0 max-w-4xl items-stretch ${showOven ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-1 rounded-xl bg-stone-200/60 p-2 sm:gap-2`}>
+              <TabsTrigger value="kitchen" className={dispatchTabClass}>
+                <UtensilsCrossed className="h-3.5 w-3.5" /> <span className="min-w-0">Kitchen View (Timings)</span>
               </TabsTrigger>
-              <TabsTrigger
-                value="rider"
-                className="min-w-0 px-2 py-1.5 text-[11px] font-semibold text-stone-600 transition-all data-[state=active]:bg-white data-[state=active]:text-stone-900 data-[state=active]:shadow-sm sm:px-4 sm:text-xs"
-              >
-                <Truck className="h-3.5 w-3.5" /> Rider View (Cash Splits)
+              {showOven && (
+                <TabsTrigger value="oven" className={dispatchTabClass}>
+                  <span className="min-w-0">♨️ Oven View (Belly Only)</span>
+                </TabsTrigger>
+              )}
+              <TabsTrigger value="rider" className={dispatchTabClass}>
+                <Truck className="h-3.5 w-3.5" /> <span className="min-w-0">Rider View (Cash Splits)</span>
               </TabsTrigger>
-              <TabsTrigger
-                value="freebies"
-                className="min-w-0 px-2 py-1.5 text-[11px] font-semibold text-stone-600 transition-all data-[state=active]:bg-white data-[state=active]:text-stone-900 data-[state=active]:shadow-sm sm:px-4 sm:text-xs"
-              >
-                <Gift className="h-3.5 w-3.5" /> 🎁 Freebies & Prep Sheet
+              <TabsTrigger value="freebies" className={dispatchTabClass}>
+                <Gift className="h-3.5 w-3.5" /> <span className="min-w-0">🎁 Freebies & Prep Sheet</span>
               </TabsTrigger>
             </TabsList>
           )}
@@ -686,12 +718,20 @@ export default function DailySheetsPage() {
               cookingProfiles={cookingProfiles}
               kitchenRows={mode === "edit" ? kitchenRows : undefined}
               onJumpToKitchen={mode === "edit" ? jumpToKitchen : undefined}
+              onJumpToOven={mode === "edit" && showOven ? jumpToOven : undefined}
             />
           )}
           <TabsContent ref={kitchenPanelRef} value="kitchen" className="mt-0 focus-visible:outline-none">
             <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} isOwner={isOwner} canAssignRiders={canAssignRiders} branch={kitchenBranch}
-              jumpTargets={mode === "edit"} spotlightRows={activeJump?.target.rowKeys} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
+              ovenWaves={ovenWaves} jumpTargets={mode === "edit"} spotlightRows={activeJump?.target.rowKeys} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
           </TabsContent>
+
+          {showOven && (
+            <TabsContent ref={ovenPanelRef} value="oven" className="mt-0 focus-visible:outline-none">
+              <OvenViewTab {...ovenProps} mode={mode} canEdit={isOwner} canAssignRiders={canAssignRiders} spotlightId={activeOvenJump?.id}
+                onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
+            </TabsContent>
+          )}
 
           <TabsContent value="rider" className="mt-0 focus-visible:outline-none">
             <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} canAssignRiders={canAssignRiders} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
@@ -746,6 +786,8 @@ export default function DailySheetsPage() {
               </div>
               <KitchenViewTab mode="clean" selectedDate={selectedDate} canEdit={false} branch={kitchenBranch} />
             </>
+          ) : activeTab === "oven" ? (
+            <OvenViewTab {...ovenProps} />
           ) : activeTab === "rider" ? (
             <RiderViewTab mode="clean" selectedDate={selectedDate} canEdit={false} />
           ) : (
@@ -803,6 +845,8 @@ export default function DailySheetsPage() {
                   showFooter={activeExportPage.includeFooter}
                 />
               </>
+            ) : activeTab === "oven" ? (
+              <OvenViewTab {...ovenProps} rowStart={activeExportPage.rowStart} rowEnd={activeExportPage.rowEnd} />
             ) : activeTab === "rider" ? (
               <RiderViewTab
                 mode="clean"

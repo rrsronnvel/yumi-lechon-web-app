@@ -169,6 +169,43 @@ public class SchedulesController : ControllerBase
         }
     }
 
+    [HttpPost("items/{scheduleId:int}/cooking-station")]
+    [Authorize(Roles = "Owner")]
+    public async Task<IActionResult> SetCookingStation(int scheduleId, CookingStationRequest request)
+    {
+        try
+        {
+            await _schedulingService.SetCookingStationAsync(scheduleId, request);
+            return NoContent();
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+    }
+
+    [HttpPost("oven/sync-salang")]
+    [Authorize(Roles = "Owner")]
+    public async Task<IActionResult> SyncOvenWaveSalang(SyncOvenWaveSalangRequest request)
+    {
+        try
+        {
+            return Ok(new { syncedCount = await _schedulingService.SyncOvenWaveSalangAsync(request) });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     [HttpPost("items/reset-auto")]
     [ProducesResponseType(typeof(ResetScheduleAutoResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

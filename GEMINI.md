@@ -15,6 +15,12 @@
 
 ---
 
+## Peak-Day Belly Oven and AM/PM departure guard
+
+- Local Promo checkpoint `d4c20cc` on `feat/unified-promo-campaigns-and-multi-pig-splits` also removed `publish.zip`. Start the development API on port 5199 with `SkipDatabaseStartup=false` and `SeedQaFixtures=false` to apply the Promo and Oven columns.
+- Carmona defaults to 10 Oven bellies per wave. Enable and size the branch Oven in Kitchen Pits & Batches as Owner. For Dec 24, 25 and 31, the allocator fits 2–5 kg bellies on charcoal first and sends overflow to the wave Oven. Owner station pins and locked charcoal poles take priority.
+- Check Oven View in Daily Sheets for the wave load time, station swap and Sync Wave Salang. Clean View, Print / PDF and 4K PNG use the same roster. A same-day departure before Salang requires confirmation in the schedule editor, which offers a one-click meridiem switch.
+
 ## December 11, 2026 Peak Waves, Order Repair, and Created Today
 
 - Peak capacity uses independent PH departure/pickup ranges on Dec 24, 25 and 31. Departures before 10 AM are in the 7 AM wave, including pre-3 AM times. Each subsequent wave starts at 10 AM, 2 PM, 5 PM or 8 PM and stops at the next boundary. Dec 25 has four waves and uses its 5 PM wave for all later departures. Existing locked poles retain their members and day-wide labels across the range changes. The Dispatch Planner labels the continuous hourly strip **Fire Timeline (Reference)**. Owner approval for Jumbo or S. Jumbo above the XXL cap is explicit and audited.

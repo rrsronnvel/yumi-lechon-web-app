@@ -3,6 +3,23 @@ using LechonSystem.Api.Models;
 
 namespace LechonSystem.Api.DTOs;
 
+public sealed class KitchenBranchSettingsRequest
+{
+    public int Id { get; set; }
+    [Required, MaxLength(50)] public string Code { get; set; } = string.Empty;
+    [Required, MaxLength(100)] public string Name { get; set; } = string.Empty;
+    [Range(1, 1000)] public int TotalPits { get; set; } = 14;
+    [Range(1, 4)] public int SafeBelliesPerPit { get; set; } = 3;
+    [Range(1, 4)] public int MaxSqueezeBelliesPerPit { get; set; } = 4;
+    public bool AllowBellyPiggybackOnSmallMedium { get; set; } = true;
+    [Required, MaxLength(10)] public string EarliestSalangTime { get; set; } = "03:00";
+    [Range(0, 1440)] public int PostDepartureBufferMinutes { get; set; }
+    public bool IsActive { get; set; }
+    public bool IsDefault { get; set; }
+    public bool? PeakOvenEnabled { get; set; }
+    [Range(1, 50)] public int? PeakOvenBellyCapacity { get; set; }
+}
+
 public sealed class KitchenCapacityRequest
 {
     public DateOnly Date { get; set; }
@@ -32,7 +49,9 @@ public sealed record KitchenCapacityLoad(
     IReadOnlyList<KitchenCapacityBreakdownItem>? LockedPoleItems = null,
     IReadOnlyList<KitchenCapacityBreakdownItem>? StandaloneBellies = null,
     IReadOnlyList<KitchenCapacityBreakdownItem>? BellyPoleItems = null,
-    KitchenNextOpenWave? NextOpenWave = null, int ZeroPitBellySlots = 0, string? DepartureRangeLabel = null);
+    KitchenNextOpenWave? NextOpenWave = null, int ZeroPitBellySlots = 0, string? DepartureRangeLabel = null,
+    bool PeakOvenEnabled = false, int OvenUsedBellies = 0, int OvenCapacityBellies = 0, int OvenRemainingBellies = 0,
+    IReadOnlyList<KitchenCapacityBreakdownItem>? OvenItems = null);
 
 public sealed record KitchenCapacityBreakdownItem(
     int OrderId, string OrderReference, string CustomerName, string Size, long Quantity,
@@ -42,7 +61,8 @@ public sealed record KitchenCapacityBreakdownItem(
     string? MatchType = null, int? HostShiftMinutes = null, int? BellyShiftMinutes = null,
     string? BellyPriorityLabel = null, bool IsExplicitStandalone = false,
     bool IsAutoGrouped = false, bool IsSqueeze = false, int? MemberCount = null,
-    int? SafeCapacity = null, string? GroupSummary = null, DateTime? CookFinishTime = null, string? GroupKey = null);
+    int? SafeCapacity = null, string? GroupSummary = null, DateTime? CookFinishTime = null, string? GroupKey = null,
+    int? ScheduleId = null);
 
 public sealed record SuggestedPiggybackHost(
     string PriorityLabel, string HostSize, DateTime HostSalangTime, string HostOrderReference, string HostCustomerName,
@@ -139,7 +159,8 @@ public sealed record KitchenCapacityEvaluation(
     DateTime? ZeroPitFitDepartureWindowEnd = null,
     bool IsPeakWaveMode = false, bool SizeCapBlocked = false, string? MaxAllowedPeakSize = null,
     IReadOnlyList<string>? BlockedHeavyweightSizes = null, string? PeakWaveLabel = null,
-    string? DepartureRangeLabel = null);
+    string? DepartureRangeLabel = null, bool IsPeakOvenFit = false, string? PeakOvenWaveLabel = null,
+    int PeakOvenUsedBellies = 0, int PeakOvenCapacityBellies = 0, int PeakOvenRemainingBellies = 0);
 
 public sealed record KitchenSlotRecommendation(string SlotCode, string Label, DateTime DepartureTime,
     DateTime SuggestedDeliveryTime, string Status, long ProjectedPeakPits, int MaxPits, string Reason,

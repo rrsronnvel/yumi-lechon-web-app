@@ -119,6 +119,10 @@ export function KitchenCapacityGuard({ capacity, onScheduleChange }: KitchenCapa
       <div aria-live="polite">
         {isChecking ? (
           <p className="font-semibold text-stone-600">Checking pit capacity…</p>
+        ) : result?.isPeakOvenFit ? (
+          <p role="status" className="rounded-md border border-orange-300 bg-orange-50 p-2 font-bold text-orange-950">
+            ♨️ Fits in Peak Oven · {result.peakOvenUsedBellies}/{result.peakOvenCapacityBellies} Bellies ({result.peakOvenWaveLabel} Wave)
+          </p>
         ) : result && isZeroPitBellyFit ? (
           <div className="space-y-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-emerald-950">
             <p className="font-bold">

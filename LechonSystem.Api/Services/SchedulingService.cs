@@ -233,7 +233,8 @@ namespace LechonSystem.Api.Services
         public async Task<DailySheetsResponseDto> GetDailySheetsAsync(DateTime? date = null)
         {
             var targetDate = (date ?? PhilippineTime.Today).Date;
-
+            var includeNextDayOvenDepartures = KitchenPiggybackMatcher.IsPeakWaveDay(targetDate);
+            var nextDate = targetDate.AddDays(1);
             var roastItems = await _context.OrderItemSchedules
                 .AsNoTracking()
                 .Include(s => s.OrderItem)
@@ -251,7 +252,12 @@ namespace LechonSystem.Api.Services
                          && !s.OrderItem.Order.IsTimeTbd
                          && !s.OrderItem.Order.IsCancelled
                          && s.OrderItem.Order.TargetDeliveryTime.HasValue
-                         && s.OrderItem.Order.TargetDeliveryTime.Value.Date == targetDate)
+                         && (s.OrderItem.Order.TargetDeliveryTime.Value.Date == targetDate ||
+                             (includeNextDayOvenDepartures && s.OrderItem.Order.TargetDeliveryTime.Value.Date == nextDate &&
+                              s.OrderItem.Order.RiderDepartureTime.HasValue &&
+                              s.OrderItem.Order.RiderDepartureTime.Value.Date == targetDate &&
+                              (s.OrderItem.Order.Fulfillment == FulfillmentType.Delivery ||
+                               s.OrderItem.Order.Fulfillment == FulfillmentType.Lalamove))))
                 .OrderBy(s => s.OrderItemId).ThenBy(s => s.UnitIndex)
                 .Select(s => new
                 {
@@ -333,6 +339,7 @@ namespace LechonSystem.Api.Services
 
                     status = s.CurrentStatus.ToString(),
                     isManualOverride = s.IsManualOverride,
+                    cookingStationOverride = s.CookingStationOverride,
                     capacityOverrideApproved = s.OrderItem.Order.CapacityOverrideApproved
                 })
                 .ToListAsync();
@@ -341,6 +348,7 @@ namespace LechonSystem.Api.Services
                 s => s.id,
                 s => s.capacityOverrideApproved || s.isManualOverride);
 
+            var nextDayOvenOnlyIds = roastItems.Where(row => row.targetDeliveryTime?.Date == nextDate).Select(row => row.id).ToHashSet();
             var result = roastItems.Select(s =>
             {
                 var standardWeightRange = (s.minWeight > 0 || s.maxWeight > 0)
@@ -414,6 +422,7 @@ namespace LechonSystem.Api.Services
                     SupportRiderExpenseLogged = s.supportRiderExpenseLogged,
                     Status = s.status,
                     IsManualOverride = s.isManualOverride,
+                    CookingStationOverride = s.cookingStationOverride,
                     IsTimeTbd = false
                 };
             }).ToList();
@@ -485,6 +494,28 @@ namespace LechonSystem.Api.Services
                 var sheetRows = sheet.Rows.ToList();
                 var peakRoster = sheet.Rows.Key.HasValue ? peakRosters.GetValueOrDefault(sheet.Branch) : null;
                 branchesByCode.TryGetValue(sheet.Branch, out var branch);
+                var ovenRows = new List<DailySheetItemDto>();
+                if (peakRoster != null && branch?.PeakOvenEnabled == true)
+                {
+                    foreach (var row in sheetRows)
+                    {
+                        row.EffectiveCookingStation = "Charcoal";
+                        var wave = PeakWave(row)!.Value;
+                        row.PeakOvenWaveCode = KitchenPiggybackMatcher.PeakDepartureWaves(wave.Day.Day == 25)[wave.Index].Code;
+                        if (peakRoster.OvenBySchedule.TryGetValue(row.Id, out var oven))
+                        {
+                            row.EffectiveCookingStation = "Oven";
+                            row.PeakOvenWaveCode = oven.WaveCode;
+                            row.TahiStartTime = oven.Tahi;
+                            row.SalangStartTime = oven.Salang;
+                            row.CookFinishTime = oven.CookFinish;
+                            row.CookingDepartureTime = oven.Departure;
+                            row.PackagingStartTime = oven.Departure.AddMinutes(-KitchenCapacityService.PackagingMinutes);
+                            ovenRows.Add(row);
+                        }
+                    }
+                    sheetRows.RemoveAll(row => row.EffectiveCookingStation == "Oven");
+                }
                 var branchId = branch?.Id ?? 1;
                 var branchLinks = activeLinks.Where(link => link.BranchId == branchId).ToList();
                 var branchStandalones = standaloneRows.Where(row => row.BranchId == branchId).ToList();
@@ -988,10 +1019,15 @@ namespace LechonSystem.Api.Services
 
                 branchPriorities[sheet.Branch] = branchPriorities.GetValueOrDefault(sheet.Branch) + orderedBranch.Count;
                 orderedRoasts.AddRange(orderedBranch);
+                orderedRoasts.AddRange(ovenRows);
             }
 
             result = orderedRoasts.GroupBy(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase)
                 .SelectMany(rows => peakRosters.ContainsKey(rows.Key) ? rows.OrderBy(row => row.Priority) : rows.AsEnumerable()).ToList();
+
+            var priorDayOvenDepartures = result.Where(row => nextDayOvenOnlyIds.Contains(row.Id) &&
+                row.EffectiveCookingStation == "Oven" && row.CookingDepartureTime?.Date == targetDate).ToList();
+            result.RemoveAll(row => nextDayOvenOnlyIds.Contains(row.Id));
 
             var datedOrders = await _context.Orders
                 .AsNoTracking()
@@ -1151,6 +1187,8 @@ namespace LechonSystem.Api.Services
                 TargetDate = targetDate.ToString("yyyy-MM-dd"),
                 FormattedDate = targetDate.ToString("dddd, MMMM dd, yyyy"),
                 Items = result,
+                OvenItems = result.Where(row => row.EffectiveCookingStation == "Oven" && PeakWave(row)?.Day == targetDate)
+                    .Concat(priorDayOvenDepartures).ToList(),
                 NeedsAttentionDrafts = needsAttentionDrafts
             };
         }
@@ -1215,6 +1253,121 @@ namespace LechonSystem.Api.Services
             }
 
             return anchored;
+        }
+
+        public async Task SetCookingStationAsync(int scheduleId, CookingStationRequest request)
+        {
+            if (request.Station is not (null or "Oven" or "Charcoal"))
+                throw new ArgumentException("Choose Oven, Charcoal, or automatic assignment.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+            var orderId = await _context.OrderItemSchedules.Where(schedule => schedule.Id == scheduleId)
+                .Select(schedule => (int?)schedule.OrderItem!.OrderId).SingleOrDefaultAsync()
+                ?? throw new KeyNotFoundException("Schedule item was not found.");
+            var order = await LoadOrderWithRoastsAsync(orderId)
+                ?? throw new KeyNotFoundException("Order was not found.");
+            var belly = ExtractOrderedRoastUnits(order, isBelly: true).FirstOrDefault(unit => unit.Schedule.Id == scheduleId);
+            if (belly == null || !KitchenCapacityService.IsPeakOvenBelly(belly.Category))
+                throw new ArgumentException("Only Lechon Belly items can be assigned to the Peak Oven.");
+            var wave = PeakWave(order);
+            var branch = await _context.KitchenBranches.SingleOrDefaultAsync(candidate => candidate.Code == order.KitchenBranch);
+            if (wave == null || branch?.PeakOvenEnabled != true || !branch.IsActive ||
+                order.IsCancelled || order.IsDraft || order.IsTimeTbd)
+                throw new ArgumentException("The Peak Oven is unavailable for this order date and branch.");
+
+            var schedule = belly.Schedule;
+            if (schedule.CookingStationOverride == request.Station)
+                return;
+
+            var before = await _kitchenCapacity.GetPeakStationLoadAsync(branch, wave.Value.Day, wave.Value.Index, scheduleId);
+            if (request.Station == "Oven" && !before.IsInOven && before.OvenUsed >= branch.PeakOvenBellyCapacity &&
+                !request.AllowOverCapacityOverride)
+                throw new InvalidOperationException("The Peak Oven is full for this departure wave. Approve an Owner override to continue.");
+
+            if (request.Station == "Oven")
+            {
+                var targetDate = DateOnly.FromDateTime(order.TargetDeliveryTime!.Value);
+                var link = await _context.PiggybackPoleLinks.FirstOrDefaultAsync(link =>
+                    link.ScheduleDate == targetDate && link.BranchId == branch.Id &&
+                    (link.BellyScheduleId == scheduleId || (link.BellyOrderId == orderId && link.BellyUnitIndex == belly.OrderUnitIndex)));
+                var group = await _context.BellyPoleGroups.Include(group => group.Members).FirstOrDefaultAsync(group =>
+                    group.ScheduleDate == targetDate && group.BranchId == branch.Id && group.Members.Any(member =>
+                        member.BellyScheduleId == scheduleId || (member.BellyOrderId == orderId && member.BellyUnitIndex == belly.OrderUnitIndex)));
+                var affectedOrders = (group?.Members.Select(member => member.BellyOrderId) ?? [])
+                    .Concat(link is null ? [] : [link.HostOrderId]).Append(orderId).Distinct().OrderBy(id => id);
+                foreach (var affectedOrder in affectedOrders)
+                    await SplitRiderSchema.LockOrderAsync(_context, affectedOrder);
+
+                if (link != null)
+                {
+                    var hostOrder = link.HostOrderId == orderId ? order : await LoadOrderWithRoastsAsync(link.HostOrderId);
+                    var hostSchedule = hostOrder == null ? null : FindOrderSchedule(hostOrder, false, link.HostScheduleId, link.HostHeadIndex);
+                    if (hostSchedule != null)
+                        RestoreHostSchedule(hostSchedule, link);
+                    RestoreBellySchedule(schedule, link);
+                    _context.PiggybackPoleLinks.Remove(link);
+                    AddPoleAuditLog(link.HostOrderId, "Steel Pole Unlinked", $"Released {link.PoleLabel} for a Peak Oven move.", CurrentUser);
+                }
+                if (group != null)
+                    await DetachBellyFromGroupAsync(group, orderId, belly.OrderUnitIndex, scheduleId, "Moved to Peak Oven", false);
+                if (link != null)
+                {
+                    await _context.SaveChangesAsync();
+                    await ResequencePoleLabelsAsync(targetDate, branch.Id);
+                }
+            }
+
+            var previous = schedule.CookingStationOverride ?? "Automatic";
+            schedule.CookingStationOverride = request.Station;
+            await _context.SaveChangesAsync();
+            var after = await _kitchenCapacity.GetPeakStationLoadAsync(branch, wave.Value.Day, wave.Value.Index, scheduleId);
+            if (!request.AllowOverCapacityOverride &&
+                ((after.OvenUsed > branch.PeakOvenBellyCapacity && after.OvenUsed > before.OvenUsed) ||
+                 (after.Pits > branch.TotalPits && after.Pits > before.Pits)))
+                throw new InvalidOperationException("This move exceeds capacity for the departure wave. Approve an Owner override to continue.");
+
+            var approval = request.AllowOverCapacityOverride ? " Owner capacity override approved." : string.Empty;
+            AddPoleAuditLog(orderId, "Cooking Station Updated",
+                $"Belly unit {belly.OrderUnitIndex}: {previous} → {request.Station ?? "Automatic"}.{approval}", CurrentUser);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
+
+        public async Task<int> SyncOvenWaveSalangAsync(SyncOvenWaveSalangRequest request)
+        {
+            var day = request.Date.ToDateTime(TimeOnly.MinValue);
+            if (!KitchenPiggybackMatcher.IsPeakWaveDay(day) ||
+                !KitchenPiggybackMatcher.PeakDepartureWaves(day.Day == 25).Any(wave => wave.Code == request.WaveCode))
+                throw new ArgumentException("Select a Peak Oven departure wave.");
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
+            await KitchenCapacitySchema.LockAsync(_context);
+            var branch = await _context.KitchenBranches.SingleOrDefaultAsync(candidate => candidate.Code == request.BranchCode);
+            if (branch?.PeakOvenEnabled != true || !branch.IsActive)
+                throw new ArgumentException("The Peak Oven is disabled for this branch.");
+
+            var roster = await _kitchenCapacity.GetPeakKitchenRosterAsync(branch, day, day, CancellationToken.None);
+            var waveRows = roster.OvenBySchedule.Where(row => row.Key > 0 && row.Value.WaveCode == request.WaveCode)
+                .ToDictionary();
+            if (waveRows.Count == 0)
+                throw new ArgumentException("There are no Oven bellies in this wave.");
+
+            var ids = waveRows.Keys.ToList();
+            var schedules = await _context.OrderItemSchedules.Include(schedule => schedule.OrderItem)
+                .Where(schedule => ids.Contains(schedule.Id)).ToListAsync();
+            var salang = waveRows.Values.Min(row => row.Salang);
+            foreach (var schedule in schedules)
+            {
+                schedule.TahiStartTime = salang.AddHours(-1);
+                schedule.SalangStartTime = salang;
+                schedule.IsManualOverride = true;
+            }
+            foreach (var orderId in schedules.Select(schedule => schedule.OrderItem!.OrderId).Distinct())
+                AddPoleAuditLog(orderId, "Oven Wave Salang Synced", $"{request.WaveCode} oven load synced to {salang:h:mm tt}.", CurrentUser);
+            await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
+            return schedules.Count;
         }
 
         public Task<OrderItemSchedule> OverrideScheduleAsync(int orderItemId, OverrideScheduleRequest request)
@@ -1298,6 +1451,13 @@ namespace LechonSystem.Api.Services
             var normalizedRequestedDeparture = requestedDeparture.HasValue
                 ? AnchorClockToTargetDate(requestedDeparture.Value, targetDeliveryTime)
                 : (DateTime?)null;
+            var unshiftedSalang = request.SalangStartTime.HasValue
+                ? NormalizeToLocalStoreTime(request.SalangStartTime.Value)
+                : oldSalang;
+            if (normalizedRequestedDeparture.HasValue && normalizedRequestedDeparture.Value != oldDeparture &&
+                normalizedRequestedDeparture.Value.Date == unshiftedSalang.Date &&
+                normalizedRequestedDeparture.Value < unshiftedSalang && request.ConfirmDepartureBeforeSalang == false)
+                throw new ArgumentException("Departure is earlier than Salang. Confirm the departure time to save it.");
             var effectiveDepartureForAnchoring = normalizedRequestedDeparture
                 ?? (scheduleOrder.RiderDepartureTime.HasValue
                     ? AnchorClockToTargetDate(scheduleOrder.RiderDepartureTime.Value, targetDeliveryTime)
@@ -1469,8 +1629,9 @@ namespace LechonSystem.Api.Services
                 scheduleOrder.RiderDepartureTime = normalizedRequestedDeparture.Value;
             }
 
-            if (!string.IsNullOrWhiteSpace(request.Remarks) && schedule.OrderItem?.Order != null)
-                schedule.OrderItem.Order.Remarks = request.Remarks;
+            if (!string.IsNullOrWhiteSpace(request.Remarks) || (request.Remarks != null &&
+                PeakWave(scheduleOrder).HasValue && IsBellyCategory((schedule.OrderItem?.FulfilledItemCategory ?? schedule.OrderItem?.ItemCategory)?.Name ?? string.Empty)))
+                scheduleOrder.Remarks = request.Remarks;
 
             if (request.RiderName != null)
             {
@@ -1488,7 +1649,8 @@ namespace LechonSystem.Api.Services
                 ? AnchorClockToTargetDate(request.TahiStartTime.Value, targetDeliveryTime, effectiveDepartureForAnchoring)
                 : (DateTime?)null;
             var requestedSalang = request.SalangStartTime.HasValue
-                ? AnchorClockToTargetDate(request.SalangStartTime.Value, targetDeliveryTime, effectiveDepartureForAnchoring)
+                ? AnchorClockToTargetDate(request.SalangStartTime.Value, targetDeliveryTime,
+                    request.ConfirmDepartureBeforeSalang == true ? null : effectiveDepartureForAnchoring)
                 : (DateTime?)null;
 
             if (request.PackagingStartTime.HasValue)
@@ -2870,6 +3032,8 @@ namespace LechonSystem.Api.Services
             var bellyUnit = ResolveUnit(bellyUnits, request.BellyUnitIndex, request.BellyScheduleId, "Belly unit");
             if (!IsBellyCategory(bellyUnit.Category.Name))
                 throw new ArgumentException($"Selected item '{bellyUnit.Category.Name}' is not a Lechon Belly.");
+            if (branch.PeakOvenEnabled && PeakWave(bellyOrder).HasValue && bellyUnit.Schedule.CookingStationOverride == "Oven")
+                throw new ArgumentException("Move this belly to Charcoal before locking it onto a steel pole.");
 
             var existingHostLink = await _context.PiggybackPoleLinks.AnyAsync(link =>
                 link.ScheduleDate == request.ScheduleDate &&
@@ -3107,6 +3271,10 @@ namespace LechonSystem.Api.Services
 
             var unitScheduleIds = resolvedUnits.Select(x => x.Unit.Schedule.Id).ToHashSet();
             var unitKeySet = resolvedUnits.Select(x => (x.Order.Id, x.Unit.OrderUnitIndex)).ToHashSet();
+            if (branch.PeakOvenEnabled && resolvedUnits.Any(entry =>
+                PeakWave(entry.Order).HasValue && entry.Unit.Schedule.CookingStationOverride == "Oven"))
+                throw new ArgumentException("Move Oven bellies to Charcoal before locking them onto a steel pole.");
+
             var dayLinks = await _context.PiggybackPoleLinks
                 .AsNoTracking()
                 .Where(link => link.ScheduleDate == request.ScheduleDate)

@@ -58,7 +58,7 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
 
     [HttpPut("branches/{id:int}")]
     [Authorize(Roles = "Owner")]
-    public async Task<ActionResult<KitchenBranch>> UpdateBranch(int id, KitchenBranch input, CancellationToken cancellationToken)
+    public async Task<ActionResult<KitchenBranch>> UpdateBranch(int id, KitchenBranchSettingsRequest input, CancellationToken cancellationToken)
     {
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
         await KitchenCapacitySchema.LockAsync(context);
@@ -91,6 +91,8 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
         branch.PostDepartureBufferMinutes = 0;
         branch.IsActive = input.IsActive;
         branch.IsDefault = input.IsDefault;
+        branch.PeakOvenEnabled = input.PeakOvenEnabled ?? branch.PeakOvenEnabled;
+        branch.PeakOvenBellyCapacity = input.PeakOvenBellyCapacity ?? branch.PeakOvenBellyCapacity;
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return Ok(branch);

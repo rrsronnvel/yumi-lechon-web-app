@@ -253,6 +253,11 @@ interface CrossBatchCollision {
 }
 
 export interface CapacityEvaluation {
+  isPeakOvenFit?: boolean;
+  peakOvenWaveLabel?: string | null;
+  peakOvenUsedBellies?: number;
+  peakOvenCapacityBellies?: number;
+  peakOvenRemainingBellies?: number;
   peakWaveLabel?: string | null;
   departureRangeLabel?: string | null;
   isPeakWaveMode?: boolean;
@@ -357,6 +362,9 @@ export const isCapacityBlocked = (
 ): boolean => needsCapacityApproval(evaluation) && !(isOwner && approved);
 
 export function getCapacityMessage(evaluation: CapacityEvaluation, isOwner: boolean): string {
+  if (evaluation.isPeakOvenFit) {
+    return `♨️ Fits in Peak Oven · ${evaluation.peakOvenUsedBellies}/${evaluation.peakOvenCapacityBellies} Bellies (${evaluation.peakOvenWaveLabel} Wave)`;
+  }
   const { projectedPits, maxPits, remainingAfter, status, requiresOwnerOverride } = evaluation;
   const used = `${projectedPits}/${maxPits} pits`;
   if (requiresOwnerOverride && projectedPits > maxPits) {
