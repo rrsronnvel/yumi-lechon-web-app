@@ -1,3 +1,4 @@
+import { hasRole, roleAccess } from "@/utils/roles";
 import { memo, useCallback, useMemo, useState } from "react";
 import { useAssignHeadRider, useDailySheets, type RoastingScheduleItem, type ScheduleUndoEntry } from "@/hooks/useSchedules";
 import { useRidersQuery } from "@/hooks/useRiders";
@@ -54,7 +55,7 @@ export function KitchenViewTab({
   onPushUndo,
 }: KitchenViewTabProps) {
   const storedRole = readAuthState().session?.user?.role;
-  const resolvedIsOwner = isOwner ?? (canEdit && (!storedRole || storedRole === "Owner"));
+  const resolvedIsOwner = isOwner ?? (canEdit && (!storedRole || hasRole(storedRole, roleAccess.owner)));
   const { data: dailySheets, isLoading, isError } = useDailySheets(selectedDate);
   const [selectedItem, setSelectedItem] = useState<RoastingScheduleItem | null>(null);
   const [isEditorOpen, setIsEditorOpen] = useState(false);
@@ -167,6 +168,7 @@ export function KitchenViewTab({
         open={isEditorOpen}
         onOpenChange={setIsEditorOpen}
         editHead
+        canSubstitute={resolvedIsOwner}
         allRows={renderedRows}
         onPushUndo={onPushUndo}
       />
@@ -516,9 +518,9 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
             </span>
           </div>
         ))}
-        {isEdit && resolvedIsOwner && item.id > 0 && item.isBelly && minW >= 2 && minW <= 5 &&
+        {isEdit && item.id > 0 && item.isBelly && minW >= 2 && minW <= 5 &&
           ovenWave && (
-            <CookingStationControls item={item} station="Oven"
+            <CookingStationControls item={item} station="Oven" canOverride={resolvedIsOwner}
               ovenFull={ovenWave.ovenRemainingBellies === 0} />
           )}
         {item.bookedSizeName && mode !== "clean" && (

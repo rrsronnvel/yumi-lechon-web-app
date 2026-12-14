@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using System.Globalization;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.DTOs;
@@ -11,7 +12,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/kitchen-capacity")]
-[Authorize(Roles = "Owner,Cashier")]
+[Authorize(Roles = AppRoles.Operations)]
 public sealed class KitchenCapacityController(KitchenCapacityService capacity, LechonDbContext context) : ControllerBase
 {
     [HttpGet("day")]
@@ -43,21 +44,20 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
     }
 
     [HttpGet("config")]
-    [Authorize(Roles = "Owner")]
     public async Task<ActionResult<KitchenCapacityConfig>> Config(CancellationToken cancellationToken)
     {
         var branches = await context.KitchenBranches.AsNoTracking()
             .OrderByDescending(branch => branch.IsDefault).ThenBy(branch => branch.Name).ToListAsync(cancellationToken);
         foreach (var branch in branches)
             branch.PostDepartureBufferMinutes = 0;
-        var batches = await context.KitchenBatchPresets.AsNoTracking()
-            .OrderBy(batch => batch.BranchCode).ThenBy(batch => batch.ScheduleType)
-            .ThenBy(batch => batch.SortOrder).ThenBy(batch => batch.AnchorTime).ToListAsync(cancellationToken);
+        var presets = await context.KitchenBatchPresets.AsNoTracking().ToListAsync(cancellationToken);
+        var batches = presets.OrderBy(batch => batch.BranchCode).ThenBy(batch => batch.ScheduleType)
+            .ThenBy(batch => batch.SortOrder).ThenBy(batch => batch.AnchorTime).ToList();
         return Ok(new KitchenCapacityConfig(branches, batches));
     }
 
     [HttpPut("branches/{id:int}")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<ActionResult<KitchenBranch>> UpdateBranch(int id, KitchenBranchSettingsRequest input, CancellationToken cancellationToken)
     {
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
@@ -99,12 +99,12 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
     }
 
     [HttpPut("batches/{id:int}")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public Task<ActionResult<KitchenBatchPreset>> UpdateBatch(
         int id, KitchenBatchPreset batch, CancellationToken cancellationToken) => SaveBatch(id, batch, cancellationToken);
 
     [HttpPost("batches")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public Task<ActionResult<KitchenBatchPreset>> AddBatch(
         KitchenBatchPreset batch, CancellationToken cancellationToken) => SaveBatch(null, batch, cancellationToken);
 
@@ -158,7 +158,7 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
     }
 
     [HttpDelete("batches/{id:int}")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> DeleteBatch(int id, CancellationToken cancellationToken)
     {
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);

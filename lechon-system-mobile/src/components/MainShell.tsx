@@ -1,3 +1,4 @@
+import { roleBadge } from "../utils/roles";
 import React, { useCallback, useMemo, useState } from 'react';
 import { Keyboard, StyleSheet, View, Text, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -29,6 +30,7 @@ function TabPanel({ active, children }: { active: boolean; children: React.React
 
 export default function MainShell() {
   const { user, isOwner, isAuthenticated, apiEnv, logout } = useAuth();
+  const badge = roleBadge(user?.role);
   const [{ activeTab, visited }, setTabs] = useState<{
     activeTab: ActiveTab;
     visited: Record<ActiveTab, boolean>;
@@ -87,16 +89,16 @@ export default function MainShell() {
             <View
               style={[
                 styles.rolePill,
-                isOwner ? styles.rolePillOwner : styles.rolePillCashier,
+                { backgroundColor: badge.backgroundColor, borderColor: badge.color },
               ]}
             >
               <Text
                 style={[
                   styles.rolePillText,
-                  isOwner ? styles.roleTextOwner : styles.roleTextCashier,
+                  { color: badge.color },
                 ]}
               >
-                {isOwner ? '👑 Owner' : '🧑‍💼 Cashier'}
+                {badge.label}
               </Text>
             </View>
 
@@ -276,23 +278,9 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: 1,
   },
-  rolePillOwner: {
-    backgroundColor: 'rgba(147, 51, 234, 0.25)',
-    borderColor: '#A855F7',
-  },
-  rolePillCashier: {
-    backgroundColor: 'rgba(37, 99, 235, 0.25)',
-    borderColor: '#3B82F6',
-  },
   rolePillText: {
     fontSize: 10,
     fontWeight: '800',
-  },
-  roleTextOwner: {
-    color: '#E9D5FF',
-  },
-  roleTextCashier: {
-    color: '#BFDBFE',
   },
   apiIndicatorPill: {
     backgroundColor: '#15100F',

@@ -1,3 +1,5 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { hasRole, roleAccess } from "../utils/roles";
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import * as SecureStore from 'expo-secure-store';
 import apiClient, {
@@ -15,7 +17,7 @@ export interface UserProfile {
   id?: number;
   username: string;
   fullName: string;
-  role: 'Owner' | 'Cashier' | string;
+  role: string;
 }
 
 interface LoginResponse {
@@ -41,6 +43,7 @@ export interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -50,7 +53,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setActiveToken(null);
     setToken(null);
     setUser(null);
-  }, []);
+    queryClient.clear();
+  }, [queryClient]);
 
   useEffect(() => {
     registerUnauthorizedHandler(() => {
@@ -142,7 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [clearSessionState]);
 
   const isAuthenticated = Boolean(token && user);
-  const isOwner = user?.role === 'Owner';
+  const isOwner = hasRole(user?.role, roleAccess.owner);
 
   return (
     <AuthContext.Provider

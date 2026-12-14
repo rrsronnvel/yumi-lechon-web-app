@@ -1,3 +1,4 @@
+import { canManageStaffAccount, hasRole, roleAccess, roleBadge } from "@/utils/roles";
 import { useState, useMemo, useEffect } from "react";
 import {
   useMenuCategories,
@@ -76,7 +77,8 @@ import {
 type FilterStatus = "all" | "active" | "hidden";
 
 export default function CmsPage() {
-  const { isOwner, user: currentUser } = useAuth();
+  const { user: currentUser } = useAuth();
+  const canEditSettings = hasRole(currentUser?.role, roleAccess.settings);
   const [activeMainTab, setActiveMainTab] = useState<"catalog" | "promos" | "kitchen" | "riders" | "staff" | "sales-admins">("catalog");
   const { data: users = [], isLoading: isLoadingUsers } = useUsersQuery();
   const toggleUserStatusMutation = useToggleUserStatusMutation();
@@ -149,7 +151,7 @@ export default function CmsPage() {
   const sampleComputedFee = Math.round(parsedPreviewKm * parsedRatePerKm + parsedBaseFare);
 
   const handleSaveDeliveryPricing = () => {
-    if (!isOwner) return;
+    if (!canEditSettings) return;
     updateDeliveryPricingMutation.mutate({
       baseFare: parsedBaseFare,
       ratePerKm: parsedRatePerKm,
@@ -327,7 +329,7 @@ export default function CmsPage() {
           <span>Menu Catalog &amp; Delivery Pricing</span>
         </button>
 
-        {isOwner && (
+        {canEditSettings && (
           <button
             type="button"
             onClick={() => setActiveMainTab("promos")}
@@ -342,7 +344,7 @@ export default function CmsPage() {
           </button>
         )}
 
-        {isOwner && (
+        {canEditSettings && (
           <button
             type="button"
             onClick={() => setActiveMainTab("kitchen")}
@@ -356,7 +358,7 @@ export default function CmsPage() {
           </button>
         )}
 
-        {isOwner && (
+        {canEditSettings && (
           <button
             type="button"
             onClick={() => setActiveMainTab("riders")}
@@ -374,7 +376,7 @@ export default function CmsPage() {
           </button>
         )}
 
-        {isOwner && (
+        {canEditSettings && (
           <button
             type="button"
             onClick={() => setActiveMainTab("sales-admins")}
@@ -441,7 +443,7 @@ export default function CmsPage() {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {!isOwner && (
+                  {!canEditSettings && (
                     <Badge
                       variant="outline"
                       className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] font-medium hidden sm:flex items-center gap-1"
@@ -474,7 +476,7 @@ export default function CmsPage() {
                           type="number"
                           step="100"
                           min="0"
-                          disabled={!isOwner || updateDeliveryPricingMutation.isPending}
+                          disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
                           value={noFreebiesDiscountInput}
                           onChange={(e) => setNoFreebiesDiscountInput(e.target.value)}
                           className="h-10 pl-8 font-mono text-sm bg-white border-stone-300 focus-visible:ring-emerald-500"
@@ -521,7 +523,7 @@ export default function CmsPage() {
                     <div className="lg:col-span-3 flex flex-col justify-end self-end pt-1">
                       <Button
                         type="button"
-                        disabled={!isOwner || updateDeliveryPricingMutation.isPending}
+                        disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
                         onClick={handleSaveDeliveryPricing}
                         className="w-full h-10 bg-[#C81E1E] hover:bg-[#A81818] text-white font-semibold text-xs shadow-sm transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5"
                       >
@@ -566,7 +568,7 @@ export default function CmsPage() {
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {!isOwner && (
+                  {!canEditSettings && (
                     <Badge
                       variant="outline"
                       className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] font-medium hidden sm:flex items-center gap-1"
@@ -599,7 +601,7 @@ export default function CmsPage() {
                           type="number"
                           step="5"
                           min="0"
-                          disabled={!isOwner || updateDeliveryPricingMutation.isPending}
+                          disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
                           value={baseFareInput}
                           onChange={(e) => setBaseFareInput(e.target.value)}
                           className="h-10 pl-8 font-mono text-sm bg-white border-stone-300 focus-visible:ring-amber-500"
@@ -623,7 +625,7 @@ export default function CmsPage() {
                           type="number"
                           step="1"
                           min="0"
-                          disabled={!isOwner || updateDeliveryPricingMutation.isPending}
+                          disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
                           value={ratePerKmInput}
                           onChange={(e) => setRatePerKmInput(e.target.value)}
                           className="h-10 pl-8 font-mono text-sm bg-white border-stone-300 focus-visible:ring-amber-500"
@@ -668,7 +670,7 @@ export default function CmsPage() {
                     <div className="lg:col-span-2 flex flex-col justify-end self-end pt-1">
                       <Button
                         type="button"
-                        disabled={!isOwner || updateDeliveryPricingMutation.isPending}
+                        disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
                         onClick={handleSaveDeliveryPricing}
                         className="w-full h-10 bg-[#C81E1E] hover:bg-[#A81818] text-white font-semibold text-xs shadow-sm transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5"
                       >
@@ -925,11 +927,11 @@ export default function CmsPage() {
         </>
       )}
 
-      {activeMainTab === "promos" && isOwner && <PromoPackagesCms />}
-      {activeMainTab === "kitchen" && isOwner && <KitchenCapacityCms />}
-      {activeMainTab === "sales-admins" && isOwner && <SalesAdminsCms />}
+      {activeMainTab === "promos" && canEditSettings && <PromoPackagesCms />}
+      {activeMainTab === "kitchen" && canEditSettings && <KitchenCapacityCms />}
+      {activeMainTab === "sales-admins" && canEditSettings && <SalesAdminsCms />}
 
-      {activeMainTab === "riders" && isOwner && (
+      {activeMainTab === "riders" && canEditSettings && (
         <Card className="overflow-hidden rounded-xl border-stone-200/90 bg-white shadow-sm">
           <CardHeader className="border-b border-stone-100 pb-4">
             <CardTitle className="flex items-center gap-2 text-lg font-bold text-stone-900">
@@ -1056,6 +1058,7 @@ export default function CmsPage() {
                   </TableHeader>
                   <TableBody>
                     {users.map((u) => {
+                      const canManage = canManageStaffAccount(currentUser?.role, u.role);
                       const isSelf = u.username.toLowerCase() === currentUser?.username.toLowerCase();
                       const formattedDate = new Date(u.createdAt).toLocaleDateString("en-PH", {
                         month: "short",
@@ -1082,19 +1085,7 @@ export default function CmsPage() {
                             @{u.username}
                           </TableCell>
                           <TableCell className="py-3.5">
-                            {u.role === "Owner" ? (
-                              <Badge className="bg-purple-100 text-purple-800 border-purple-200 hover:bg-purple-100 font-semibold text-xs">
-                                👑 Owner
-                              </Badge>
-                            ) : u.role === "Accountant" ? (
-                              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-100 font-semibold text-xs">
-                                📒 Accountant
-                              </Badge>
-                            ) : (
-                              <Badge className="bg-blue-100 text-blue-800 border-blue-200 hover:bg-blue-100 font-semibold text-xs">
-                                🧑‍💼 Cashier
-                              </Badge>
-                            )}
+                            <Badge className={roleBadge(u.role).style}>{roleBadge(u.role).label}</Badge>
                           </TableCell>
                           <TableCell className="py-3.5">
                             {u.isActive ? (
@@ -1115,6 +1106,7 @@ export default function CmsPage() {
                               <Button
                                 size="sm"
                                 variant="outline"
+                                disabled={!canManage}
                                 onClick={() => {
                                   setSelectedEditUser(u);
                                   setIsEditUserModalOpen(true);
@@ -1126,6 +1118,7 @@ export default function CmsPage() {
                               <Button
                                 size="sm"
                                 variant="outline"
+                                disabled={!canManage}
                                 onClick={() => {
                                   setSelectedResetUser(u);
                                   setIsResetPasswordModalOpen(true);
@@ -1139,10 +1132,10 @@ export default function CmsPage() {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={isSelf || toggleUserStatusMutation.isPending}
+                                  disabled={!canManage || isSelf || toggleUserStatusMutation.isPending}
                                   title={
                                     isSelf
-                                      ? "Cannot deactivate your own active Owner account"
+                                      ? "Cannot deactivate your own account"
                                       : "Revoke terminal sign-in access"
                                   }
                                   onClick={() => {
@@ -1160,7 +1153,7 @@ export default function CmsPage() {
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={toggleUserStatusMutation.isPending}
+                                  disabled={!canManage || toggleUserStatusMutation.isPending}
                                   onClick={() => {
                                     setStatusConfirmUser({ user: u, targetActive: true });
                                   }}
@@ -1257,7 +1250,7 @@ export default function CmsPage() {
                     }
                   );
                 }}
-                disabled={toggleUserStatusMutation.isPending}
+                disabled={!statusConfirmUser || !canManageStaffAccount(currentUser?.role, statusConfirmUser.user.role) || toggleUserStatusMutation.isPending}
                 className={
                   statusConfirmUser.targetActive
                     ? "bg-emerald-700 hover:bg-emerald-800 text-white"

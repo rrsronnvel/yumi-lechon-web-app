@@ -1,3 +1,4 @@
+import { hasRole, roleAccess } from "@/utils/roles";
 import { getPhilippineDateString } from "@/utils/dateNormalizer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -147,8 +148,9 @@ function ScheduleUndoButton({
 
 export default function DailySheetsPage() {
   const { user } = useAuth();
-  const isOwner = user?.role === "Owner";
-  const canAssignRiders = isOwner || user?.role === "Cashier";
+  const isOwner = hasRole(user?.role, roleAccess.owner);
+  const canEditSchedule = hasRole(user?.role, roleAccess.settings);
+  const canAssignRiders = canEditSchedule;
   const [mode, setMode] = useState<"edit" | "clean">("edit");
   const [activeTab, setActiveTab] = useState<string>("kitchen");
   const [isStorePalutoOpen, setIsStorePalutoOpen] = useState(false);
@@ -586,12 +588,12 @@ export default function DailySheetsPage() {
               {isSavingImage ? "Preparing PNG…" : "📸 Save as Image"}
             </Button>
 
-            {mode === "edit" && isOwner && (
+            {mode === "edit" && canEditSchedule && (
               <ScheduleUndoButton undoStack={undoStack} onPopUndo={popUndoEntry} />
             )}
 
             <div className="inline-flex rounded-lg border border-stone-300 bg-stone-100 p-0.5 shadow-xs">
-              {isOwner && <Button
+              {canEditSchedule && <Button
                 type="button"
                 size="sm"
                 variant={mode === "edit" ? "default" : "ghost"}
@@ -704,7 +706,7 @@ export default function DailySheetsPage() {
           </div>
         )}
 
-        {mode === "edit" && isOwner && (
+        {mode === "edit" && canEditSchedule && (
           <div className="mb-4 flex items-center justify-between rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
             <div className="flex min-w-0 items-start gap-2">
               <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-900">
@@ -753,26 +755,26 @@ export default function DailySheetsPage() {
             />
           )}
           <TabsContent ref={kitchenPanelRef} value="kitchen" className="mt-0 focus-visible:outline-none">
-            <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} isOwner={isOwner} canAssignRiders={canAssignRiders} branch={kitchenBranch}
-              ovenWaves={ovenWaves} jumpTargets={mode === "edit"} spotlightRows={activeJump?.target.rowKeys} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
+            <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={canEditSchedule} isOwner={isOwner} canAssignRiders={canAssignRiders} branch={kitchenBranch}
+              ovenWaves={ovenWaves} jumpTargets={mode === "edit"} spotlightRows={activeJump?.target.rowKeys} onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
           </TabsContent>
 
           {showOven && (
             <TabsContent ref={ovenPanelRef} value="oven" className="mt-0 focus-visible:outline-none">
-              <OvenViewTab {...ovenProps} mode={mode} canEdit={isOwner} canAssignRiders={canAssignRiders} spotlightId={activeOvenJump?.id}
-                onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
+              <OvenViewTab {...ovenProps} mode={mode} canEdit={canEditSchedule} canAssignRiders={canAssignRiders} spotlightId={activeOvenJump?.id}
+                onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
             </TabsContent>
           )}
 
           <TabsContent value="rider" className="mt-0 focus-visible:outline-none">
-            <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={isOwner} canAssignRiders={canAssignRiders} onPushUndo={mode === "edit" && isOwner ? pushUndoEntry : undefined} />
+            <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={canEditSchedule} canAssignRiders={canAssignRiders} onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
           </TabsContent>
 
           <TabsContent value="freebies" className="mt-0 focus-visible:outline-none">
             <FreebiesPrepViewTab
               mode={mode}
               selectedDate={selectedDate}
-              canEdit={isOwner}
+              canEdit={canEditSchedule}
               onAddStorePaluto={() => setIsStorePalutoOpen(true)}
             />
           </TabsContent>

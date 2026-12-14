@@ -1,3 +1,4 @@
+import { roleAccess } from "@/utils/roles";
 import { lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Toaster } from "@/components/ui/sonner";
@@ -38,18 +39,18 @@ export default function App() {
                 </ProtectedRoute>
               }
             >
-              <Route index element={<DashboardPage />} />
-              <Route path="orders" element={<OrdersPage />} />
-              <Route path="kitchen" element={<KitchenPage />} />
-              <Route path="logistics" element={<LogisticsPage />} />
-              <Route path="inventory" element={<InventoryPage />} />
-              <Route path="manifest" element={<ManifestPage />} />
-              <Route path="analytics" element={<AnalyticsPage />} />
+              <Route index element={<ProtectedRoute allowedRoles={roleAccess.operations}><DashboardPage /></ProtectedRoute>} />
+              <Route path="orders" element={<ProtectedRoute allowedRoles={roleAccess.operations}><OrdersPage /></ProtectedRoute>} />
+              <Route path="kitchen" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><KitchenPage /></ProtectedRoute>} />
+              <Route path="logistics" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><LogisticsPage /></ProtectedRoute>} />
+              <Route path="inventory" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><InventoryPage /></ProtectedRoute>} />
+              <Route path="manifest" element={<ProtectedRoute allowedRoles={roleAccess.operations}><ManifestPage /></ProtectedRoute>} />
+              <Route path="analytics" element={<ProtectedRoute allowedRoles={roleAccess.owner}><AnalyticsPage /></ProtectedRoute>} />
 
               <Route
                 path="expenses"
                 element={
-                  <ProtectedRoute allowedRoles={["Owner", "Accountant"]}>
+                  <ProtectedRoute allowedRoles={roleAccess.expenses}>
                     <ExpensesPage />
                   </ProtectedRoute>
                 }
@@ -58,7 +59,7 @@ export default function App() {
               <Route
                 path="reports"
                 element={
-                  <ProtectedRoute allowedRoles={["Owner"]}>
+                  <ProtectedRoute allowedRoles={roleAccess.owner}>
                     <ReportsPage />
                   </ProtectedRoute>
                 }
@@ -68,7 +69,7 @@ export default function App() {
               <Route
                 path="cms"
                 element={
-                  <ProtectedRoute allowedRoles={["Owner"]}>
+                  <ProtectedRoute allowedRoles={roleAccess.settings}>
                     <CmsPage />
                   </ProtectedRoute>
                 }
@@ -76,7 +77,7 @@ export default function App() {
               <Route
                 path="settings"
                 element={
-                  <ProtectedRoute allowedRoles={["Owner"]}>
+                  <ProtectedRoute allowedRoles={roleAccess.settings}>
                     <CmsPage />
                   </ProtectedRoute>
                 }
@@ -87,7 +88,7 @@ export default function App() {
             <Route
               path="/daily-sheets"
               element={
-                <ProtectedRoute>
+                <ProtectedRoute allowedRoles={roleAccess.dispatch}>
                   <DailySheetsPage />
                 </ProtectedRoute>
               }
@@ -95,7 +96,7 @@ export default function App() {
             <Route
               path="/settings"
               element={
-                <ProtectedRoute allowedRoles={["Owner"]}>
+                <ProtectedRoute allowedRoles={roleAccess.settings}>
                   <CmsPage />
                 </ProtectedRoute>
               }
@@ -103,7 +104,7 @@ export default function App() {
             <Route
               path="/cms"
               element={
-                <ProtectedRoute allowedRoles={["Owner"]}>
+                <ProtectedRoute allowedRoles={roleAccess.settings}>
                   <CmsPage />
                 </ProtectedRoute>
               }

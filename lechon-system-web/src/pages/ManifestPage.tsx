@@ -1,3 +1,4 @@
+import { canViewFinancialTotals, hasRole, roleAccess } from "@/utils/roles";
 import { useState, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -117,7 +118,8 @@ export default function ManifestPage() {
     params.set("tab", tab);
     setSearchParams(params, { replace: true });
   };
-  const canCollectRiderShortages = isOwner || user?.role === "Cashier";
+  const canCollectRiderShortages = hasRole(user?.role, roleAccess.operations);
+  const showTotals = canViewFinancialTotals(user?.role);
   const { data: openRiderShortages = [] } = useOpenRiderShortages(activeTab === "riders" && canCollectRiderShortages);
   const [shortageToCollect, setShortageToCollect] = useState<RiderShortage | null>(null);
   const [pickupOwnerVerifyOrderId, setPickupOwnerVerifyOrderId] = useState<
@@ -158,8 +160,8 @@ export default function ManifestPage() {
     pendingDigitalCount,
   } =
     useMemo(() => {
-      return computeCustodyMetrics(drops, pickupDrops);
-    }, [drops, pickupDrops]);
+      return computeCustodyMetrics(drops, pickupDrops, showTotals);
+    }, [drops, pickupDrops, showTotals]);
 
   const [selectedCustodian, setSelectedCustodian] = useState<string | null>(null);
 
@@ -187,12 +189,12 @@ export default function ManifestPage() {
     const map = new Map<string, { name: string; amount: number; count: number }>();
     for (const item of inDrawerItems) {
       const existing = map.get(item.custodian) || { name: item.custodian, amount: 0, count: 0 };
-      existing.amount += item.amount;
+      if (showTotals) existing.amount += item.amount;
       existing.count += 1;
       map.set(item.custodian, existing);
     }
     return Array.from(map.values()).sort((a, b) => b.amount - a.amount);
-  }, [inDrawerItems]);
+  }, [inDrawerItems, showTotals]);
 
   const visibleDrops = useMemo(() => {
     let list = drops;
@@ -310,6 +312,7 @@ export default function ManifestPage() {
   };
 
   const handleOpenStaffToOwner = (drop: PendingSettlementDrop) => {
+    if (!isOwner) return;
     setQrModalData({
       open: true,
       orderId: drop.orderId || drop.id,
@@ -413,7 +416,7 @@ export default function ManifestPage() {
       </div>
 
       {/* REFINED EXECUTIVE FINANCIAL SCOREBOARD */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {showTotals && <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Card 1: In Staff Drawer */}
         <section aria-labelledby="physical-cash-heading" className="bg-gradient-to-br from-[#1C1917] via-[#24201D] to-[#1C1917] border border-amber-500/40 rounded-2xl p-5 shadow-lg relative overflow-hidden">
           <div className="absolute -top-12 -right-12 w-44 h-44 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
@@ -534,7 +537,25 @@ export default function ManifestPage() {
             Hop 1 • Road delivery collections &amp; awaiting counter store pickups
           </p>
         </div>
-      </div>
+      </div>}
+
+      {!showTotals && <div className="flex flex-wrap gap-2">
+        <Button variant="outline" size="sm" disabled={pendingDigitalCount === 0}
+          aria-pressed={filterPendingDigital} onClick={handleTogglePendingDigitalCheck}>
+          Pending digital check ({pendingDigitalCount})
+        </Button>
+        <Button variant="outline" size="sm" onClick={() => setSelectedCustodian(null)}>All Custodians</Button>
+        {custodianBreakdown.map((custodian) => (
+          <Button key={custodian.name} variant="outline" size="sm"
+            aria-pressed={selectedCustodian === custodian.name}
+            onClick={() => {
+              setFilterPendingDigital(false);
+              setSelectedCustodian(selectedCustodian === custodian.name ? null : custodian.name);
+            }}>
+            {custodian.name} ({custodian.count})
+          </Button>
+        ))}
+      </div>}
 
       {/* Active Filter Indicator Banner */}
       {filterPendingDigital && (
@@ -653,7 +674,7 @@ export default function ManifestPage() {
             <Card className="gap-3 border-amber-300 bg-amber-50 px-4 py-3 text-amber-950">
               <h3 className="flex items-center gap-2 text-sm font-bold">
                 <AlertTriangle className="h-4 w-4 shrink-0" />
-                Open Rider Shortages ({openRiderShortages.length} • {peso(openRiderShortages.reduce((total, shortage) => total + shortage.shortageAmount, 0))})
+                Open Rider Shortages ({openRiderShortages.length}{showTotals && " • " + peso(openRiderShortages.reduce((total, shortage) => total + shortage.shortageAmount, 0))})
               </h3>
               <ul className="divide-y divide-amber-200">
                 {openRiderShortages.map((shortage) => (
@@ -810,7 +831,7 @@ export default function ManifestPage() {
                                 </span>
                               )}
                               {backupLabel && <span className="mt-1 block break-words font-bold text-amber-900">{backupLabel}</span>}
-                              {custodyStatus === "Uncollected" && !isAwaitingOwner && (isOwner || user?.role === "Cashier") && (
+                              {custodyStatus === "Uncollected" && !isAwaitingOwner && hasRole(user?.role, roleAccess.dispatch) && (
                                 <button type="button" className="mt-1 rounded text-[11px] font-semibold text-blue-800 underline-offset-2 hover:underline" onClick={() => setRiderAssignmentOrderId(drop.orderId || drop.id)}>
                                   Assign / Change Rider
                                 </button>
@@ -924,7 +945,7 @@ export default function ManifestPage() {
                               <div className="w-[152px] flex items-center justify-end gap-1.5 ml-auto">
                                 {isAwaitingOwner ? (
                                   <>
-                                    {!isAwaitingDigital || isOwner ? (
+                                    {isOwner ? (
                                       isAwaitingDigital ? (
                                         <Button
                                           size="sm"

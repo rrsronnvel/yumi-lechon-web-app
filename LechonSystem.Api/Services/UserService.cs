@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -23,7 +24,7 @@ public class UserService : IUserService
     {
         return await _context.Users
             .AsNoTracking()
-            .OrderBy(u => u.Role == "Owner" ? 0 : 1)
+            .OrderBy(u => u.Role == AppRoles.Owner ? 0 : 1)
             .ThenBy(u => u.CreatedAt)
             .Select(u => new UserListItemDto
             {
@@ -37,7 +38,7 @@ public class UserService : IUserService
             .ToListAsync();
     }
 
-    public async Task<UserListItemDto> CreateUserAsync(CreateUserRequest request, string currentUsername)
+    public async Task<UserListItemDto> CreateUserAsync(CreateUserRequest request, bool actorIsOwner)
     {
         if (request == null)
         {
@@ -60,7 +61,8 @@ public class UserService : IUserService
             throw new ArgumentException("Password must be at least 6 characters.");
         }
 
-        var normalizedRole = NormalizeRole(request.Role);
+        var normalizedRole = AppRoles.Normalize(request.Role);
+        ProtectOwnerAccount(normalizedRole, actorIsOwner);
 
         bool usernameExists = await _context.Users
             .AnyAsync(u => u.Username.ToLower() == username);
@@ -95,25 +97,27 @@ public class UserService : IUserService
         };
     }
 
-    public async Task<UserListItemDto> UpdateUserAsync(int userId, UpdateUserRequest request, string currentUsername)
+    public async Task<UserListItemDto> UpdateUserAsync(int userId, UpdateUserRequest request, string currentUsername, bool actorIsOwner)
     {
         if (request == null) throw new ArgumentException("Request body cannot be null.");
         if (string.IsNullOrWhiteSpace(request.FullName)) throw new ArgumentException("Full name is required.");
 
         var user = await _context.Users.FirstOrDefaultAsync(candidate => candidate.Id == userId)
             ?? throw new KeyNotFoundException($"User with ID {userId} was not found.");
-        var normalizedRole = NormalizeRole(request.Role);
+        ProtectOwnerAccount(user.Role, actorIsOwner);
+        var normalizedRole = AppRoles.Normalize(request.Role);
+        ProtectOwnerAccount(normalizedRole, actorIsOwner);
 
         if (string.Equals(user.Username, currentUsername, StringComparison.OrdinalIgnoreCase) &&
-            normalizedRole != "Owner")
+            user.Role == AppRoles.Owner && normalizedRole != AppRoles.Owner)
         {
             throw new InvalidOperationException("You cannot remove the Owner role from your own account.");
         }
 
-        if (user.Role == "Owner" && normalizedRole != "Owner" && user.IsActive)
+        if (user.Role == AppRoles.Owner && normalizedRole != AppRoles.Owner && user.IsActive)
         {
             var otherActiveOwners = await _context.Users.CountAsync(candidate =>
-                candidate.Id != user.Id && candidate.Role == "Owner" && candidate.IsActive);
+                candidate.Id != user.Id && candidate.Role == AppRoles.Owner && candidate.IsActive);
             if (otherActiveOwners == 0)
             {
                 throw new InvalidOperationException("At least one active Owner account must remain.");
@@ -136,7 +140,7 @@ public class UserService : IUserService
         };
     }
 
-    public async Task UpdatePasswordAsync(int userId, string newPassword)
+    public async Task UpdatePasswordAsync(int userId, string newPassword, bool actorIsOwner)
     {
         if (string.IsNullOrWhiteSpace(newPassword) || newPassword.Length < 6)
         {
@@ -149,13 +153,14 @@ public class UserService : IUserService
             throw new KeyNotFoundException($"User with ID {userId} was not found.");
         }
 
+        ProtectOwnerAccount(user.Role, actorIsOwner);
         user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword);
         user.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
     }
 
-    public async Task<UserListItemDto> ToggleUserStatusAsync(int userId, bool isActive, string currentUsername)
+    public async Task<UserListItemDto> ToggleUserStatusAsync(int userId, bool isActive, string currentUsername, bool actorIsOwner)
     {
         var user = await _context.Users.FindAsync(userId);
         if (user == null)
@@ -163,16 +168,18 @@ public class UserService : IUserService
             throw new KeyNotFoundException($"User with ID {userId} was not found.");
         }
 
+        ProtectOwnerAccount(user.Role, actorIsOwner);
+
         // Self-Preservation Guard
         if (!isActive && string.Equals(user.Username, currentUsername, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException("You cannot deactivate your own active Owner account.");
+            throw new InvalidOperationException("You cannot deactivate your own account.");
         }
 
-        if (!isActive && user.IsActive && user.Role == "Owner")
+        if (!isActive && user.IsActive && user.Role == AppRoles.Owner)
         {
             var otherActiveOwners = await _context.Users.CountAsync(candidate =>
-                candidate.Id != user.Id && candidate.Role == "Owner" && candidate.IsActive);
+                candidate.Id != user.Id && candidate.Role == AppRoles.Owner && candidate.IsActive);
             if (otherActiveOwners == 0)
             {
                 throw new InvalidOperationException("At least one active Owner account must remain.");
@@ -195,12 +202,9 @@ public class UserService : IUserService
         };
     }
 
-    private static string NormalizeRole(string? role)
+    private static void ProtectOwnerAccount(string targetRole, bool actorIsOwner)
     {
-        var value = role?.Trim() ?? string.Empty;
-        if (string.Equals(value, "Owner", StringComparison.OrdinalIgnoreCase)) return "Owner";
-        if (string.Equals(value, "Cashier", StringComparison.OrdinalIgnoreCase)) return "Cashier";
-        if (string.Equals(value, "Accountant", StringComparison.OrdinalIgnoreCase)) return "Accountant";
-        throw new ArgumentException("Role must be 'Owner', 'Cashier', or 'Accountant'.");
+        if (!actorIsOwner && targetRole == AppRoles.Owner)
+            throw new UnauthorizedAccessException("Only an Owner can manage an Owner account.");
     }
 }

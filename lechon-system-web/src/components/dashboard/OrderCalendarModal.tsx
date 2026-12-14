@@ -38,7 +38,7 @@ const slotColors = {
   full: "border-red-300 bg-red-100 text-red-950",
 };
 
-export function OrderCalendarModal({ onClose }: { onClose: () => void }) {
+export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: () => void; canOpenDailySheets: boolean }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const breakdownRef = useRef<HTMLElement>(null);
   const pressedOutside = useRef(false);
@@ -238,13 +238,13 @@ export function OrderCalendarModal({ onClose }: { onClose: () => void }) {
                   </ul>
                 </div>
               )}
-                <Link
+                {canOpenDailySheets && <Link
                   to={`/daily-sheets?date=${selectedDay.date}`}
                   onClick={dismiss}
                   className="inline-flex items-center justify-center rounded-md bg-stone-900 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700"
                 >
                   Open Daily Sheets →
-                </Link>
+                </Link>}
               {selectedDay.wholeHeadsCount === 0 && selectedDay.bellyCount === 0 ? (
                 <p className="text-xs font-medium text-stone-600">
                   No committed whole lechon or belly orders on this date.

@@ -90,6 +90,26 @@ builder.Services.AddAuthentication(options =>
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
         ClockSkew = TimeSpan.Zero
     };
+    options.Events = new JwtBearerEvents
+    {
+        OnTokenValidated = async context =>
+        {
+            var principal = context.Principal;
+            var claimedRole = principal?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+            if (!int.TryParse(principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var id))
+            {
+                context.Fail("The session does not identify a staff account.");
+                return;
+            }
+
+            var db = context.HttpContext.RequestServices.GetRequiredService<LechonDbContext>();
+            var currentRole = await db.Users.AsNoTracking().Where(user => user.Id == id && user.IsActive)
+                .Select(user => user.Role).SingleOrDefaultAsync(context.HttpContext.RequestAborted);
+            if (currentRole == null || currentRole != claimedRole)
+                context.Fail("The staff account changed. Sign in again.");
+        }
+    };
+
 });
 builder.Services.AddAuthorization();
 
@@ -928,7 +948,7 @@ app.Use(async (httpContext, next) =>
     // riders. An authenticated Accountant, however, is explicitly isolated from
     // every operational/revenue route even when an action is otherwise anonymous.
     if (httpContext.User.Identity?.IsAuthenticated == true &&
-        httpContext.User.IsInRole("Accountant"))
+        httpContext.User.IsInRole(AppRoles.Accountant))
     {
         var path = httpContext.Request.Path;
         var isExpenseSummaryAlias = path.Equals("/api/reports/expenses-summary", StringComparison.OrdinalIgnoreCase);

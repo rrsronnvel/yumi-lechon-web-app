@@ -13,7 +13,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/promos")]
-[Authorize]
+[Authorize(Roles = AppRoles.Operations)]
 public class PromosController : ControllerBase
 {
     private static readonly string[] AllowedScopes = PromoDateRules.AllowedScopes;
@@ -68,7 +68,7 @@ public class PromosController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<ActionResult<PromoPackage>> Create(
         [FromBody] PromoPackage request,
         CancellationToken cancellationToken)
@@ -109,7 +109,7 @@ public class PromosController : ControllerBase
     }
 
     [HttpPut("{id:int}")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<ActionResult<PromoPackage>> Update(
         int id,
         [FromBody] PromoPackage request,
@@ -153,7 +153,7 @@ public class PromosController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> Delete(int id, CancellationToken cancellationToken)
     {
         var promo = await _context.PromoPackages.FindAsync([id], cancellationToken);
@@ -168,7 +168,7 @@ public class PromosController : ControllerBase
     }
 
     [HttpPost("clone-campaign")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<ActionResult<ClonePromoCampaignResponse>> CloneCampaign(
         [FromBody] ClonePromoCampaignRequest request,
         CancellationToken cancellationToken)

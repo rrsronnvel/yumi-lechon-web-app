@@ -8,6 +8,23 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 14 Pass 2 access and Manifest privacy
+
+| Module | Roles |
+| --- | --- |
+| Dashboard, Orders, POS, Manifest and Mobile Drawer | Owner, Admin, Manager, Cashier |
+| Logistics, Daily Sheets and Inventory | Owner, Admin, Manager |
+| Daily Sheets schedule, pole, oven and remarks edits | Owner, Admin |
+| Settings and Staff & Terminal Accounts | Owner, Admin |
+| Expense Ledger | Owner, Accountant |
+| Reports, Analytics and financial approvals | Owner |
+
+- Manager has Daily Sheets viewing and exports and can assign riders and complete deliveries from Logistics. Cashier keeps the pricing, promo, rider, category, stock, capacity, customer, and Dashboard lookups used to book and edit orders.
+- Manager and Cashier retain individual settlement records, filters, Hop 1, courier release, and dossiers. The aggregate custody and DP cards and custodian peso totals are visible to Owner and Admin. The individual ledger APIs carry item amounts so staff can reconcile an order.
+- Admin can configure Settings and manage staff accounts. Owner accounts require an Owner for creation, edits, password resets, and activation changes. Self-deactivation is blocked.
+- Order approval, payment voiding, Hop 2, digital and DP verification, capacity exceptions and price renegotiations require an Owner. Admin, Manager, and Cashier orders await Owner confirmation.
+- Accountant lands on Web Expenses and receives null revenue and profit fields. Mobile shows the Web-only Expenses notice and Logout.
+
 ### December 14 Pass 1 operations
 
 - The Freebies & Sides Prep Sheet uses six Philippine departure or pickup batches every day. The cutoffs are 9:01 AM, 11:01 AM, 12:01 PM, 2:01 PM, and 4:01 PM. Early pickups go into Batch 1, dated Time TBD orders go into Batch 6, and Store Paluto uses Time Needed. Clean View hides dishes with zero total when other dishes have demand. Multi-page images keep the totals on Page 1.
@@ -847,30 +864,9 @@ To prevent repeat service issues and surface recurring customer preferences duri
 
 #### 13.1 Authentication & Role-Based Access Control (RBAC) Architecture
 
-To safeguard menu pricing, financial drawer balances, and configuration settings while empowering front-line staff to manage daily customer communications and order edits, the system implements token-based JWT (JSON Web Token) authentication with two operational roles:
+Staff sign in with a JWT issued for a 12-hour shift. The API checks that the user's account is active and that its current role matches the signed session. The module access matrix at the top of this document governs route and endpoint access.
 
-1. Operational Role Matrix:
-
-- 🧑‍‍💼 Cashier / Counter Staff (Cashier):
-
-- POS Order Entry: Create and submit new orders across all fulfillment types (Delivery, Pickup, Lalamove).
-- Master Order Directory: Full operational editing authority (customer names, contact numbers, delivery addresses, delivery times, line items, dynamic add-ons, and remarks).
-- Courtesy Discounts & Cancellations: Authorized to apply discounts and execute order cancellations (requiring a mandatory operational reason), with all actions stamped into immutable audit logs.
-- Cash & Handover Reconciliations: Allowed to record customer payments (Cash / GCash) via Customer Dossiers and the Daily Manifest.
-- Production & Restock Visibility: Access to the Daily Dispatch Planner, kitchen rosters, and Direct Freezer-Gate Stock Intake.
-- Explicit Restrictions: Strictly prohibited from modifying CMS menu base prices, adding/deactivating item categories, deciding peak-season price waivers, or managing staff accounts.
-
-- 👑 Business Owner / Administrator (Owner):
-
-- Complete, unrestricted administrative authority across the entire platform.
-- Exclusive access to CMS Catalog & Base Pricing governance, safety stock thresholds, and cooking profile clocks.
-- Exclusive authority to resolve Peak Season Price Hike renegotiations (Customer Agreed vs. Waive Hike).
-- Exclusive authority to create, edit, and deactivate user accounts.
-
-3. Shift-Based Session Governance:
-
-- Single-Shift Validity: To maintain counter speed during rush periods, tokens are issued with a 12-hour expiration window (TimeSpan.FromHours(12)). Staff log in once at morning opening without repeated re-authentication interruptions.
-- Automated Session Attachment: Client-side HTTP interceptors attach the Bearer token to all outbound API calls. Unauthenticated requests (401 Unauthorized) or role-forbidden requests (403 Forbidden) trigger automated redirects to /login with explanatory toasts.
+Operations staff can book and edit orders, record payments, and reconcile individual deliveries. Dispatch and Inventory access begins with Manager. Settings and staff management begin with Admin, and Owner accounts and approval actions require an Owner. Accountant access is limited to the Web Expense Ledger.
 
 #### 13.2 Automated User Attribution & "Black Box" Audit Stamping
 
@@ -1291,7 +1287,7 @@ Section 2 provides a chronological kitchen checklist merging customer orders and
 * Expense CRUD, monthly/YTD summaries, and reclassification are the only finance operations shared by `Owner` and `Accountant`. Orders, schedules, logistics, operational dashboards, CMS, and every revenue report remain unavailable to `Accountant` at both API and web-route layers.
 * API redaction is mandatory, not cosmetic. An Accountant response from `GET /api/expenses/summary` must return `null` for `GrossRevenue`, `NetFoodRevenue`, `DeliveryFeeRevenue`, `DiscountTotal`, `GrossProfit`, `OperatingNetProfit`, and `NetCashFlowAfterOwnerOutflows`. The client must never receive hidden sales or profit values.
 * The Accountant application shell permits only `/expenses`, `📒 Expenses Ledger`, the signed-in profile, and Logout. Direct navigation to `/`, `/orders`, `/daily-sheets`, `/manifest`, `/reports`, or `/cms` redirects to `/expenses`. Owners retain the complete application and an Expenses navigation entry.
-* Owner-only staff governance accepts `Accountant` when creating or editing an account. Accountant rows and selectors must be labeled distinctly from Owner and Cashier.
+* Owner and Admin can create or edit Accountant accounts. Each canonical role has a distinct badge in staff lists and selectors.
 
 ### 22.2 Canonical Expense Ledger & Cost-Type Mapping
 

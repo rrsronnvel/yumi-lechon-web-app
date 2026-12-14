@@ -397,9 +397,9 @@ type ConfigChange =
   | { kind: "delete"; id: number };
 
 export function useKitchenCapacityConfig() {
-  const { isAuthenticated, isOwner } = useAuth();
+  const { isAuthenticated } = useAuth();
   return useQuery({
-    enabled: isAuthenticated && isOwner,
+    enabled: isAuthenticated,
     queryKey: [...capacityKey, "config"],
     queryFn: async () => (await apiClient.get<KitchenCapacityConfig>("/kitchen-capacity/config")).data,
   });

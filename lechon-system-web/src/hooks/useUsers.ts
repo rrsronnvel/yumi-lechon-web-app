@@ -1,3 +1,4 @@
+import type { AppRole } from "@/utils/roles";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/services/apiClient';
@@ -29,7 +30,7 @@ export interface UpdateUserStatusRequest {
 
 export interface UpdateUserProfileRequest {
   fullName: string;
-  role: 'Owner' | 'Cashier' | 'Accountant';
+  role: AppRole;
 }
 
 export function useUsersQuery() {

@@ -1,27 +1,32 @@
+import { useAuth } from "@/context/AuthContext";
 import { isAxiosError } from "axios";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useCookingStationMutation, type CookingStation, type RoastingScheduleItem } from "@/hooks/useSchedules";
 
-export function CookingStationControls({ item, station, ovenFull }: {
+export function CookingStationControls({ item, station, ovenFull, canOverride }: {
   item: RoastingScheduleItem;
   station: CookingStation;
   ovenFull?: boolean;
+  canOverride?: boolean;
 }) {
   const manual = item.cookingStationOverride === "Oven" || item.cookingStationOverride === "Charcoal";
   return (
     <div className="mt-1 flex flex-wrap justify-center gap-1 print:hidden">
-      <CookingStationButton scheduleId={item.id} station={station} ovenFull={ovenFull} />
-      {manual && <CookingStationButton scheduleId={item.id} station={null} />}
+      <CookingStationButton scheduleId={item.id} station={station} ovenFull={ovenFull} canOverride={canOverride} />
+      {manual && <CookingStationButton scheduleId={item.id} station={null} canOverride={canOverride} />}
     </div>
   );
 }
 
-export function CookingStationButton({ scheduleId, station, ovenFull = false }: {
+export function CookingStationButton({ scheduleId, station, ovenFull = false, canOverride }: {
   scheduleId: number;
   station: CookingStation | null;
   ovenFull?: boolean;
+  canOverride?: boolean;
 }) {
+  const { isOwner } = useAuth();
+  const mayOverride = canOverride ?? isOwner;
   const change = useCookingStationMutation();
   const label = station === "Oven" ? "♨️ Move to Oven" : station === "Charcoal" ? "🔥 Move to Charcoal" : "Use automatic station";
 
@@ -33,7 +38,7 @@ export function CookingStationButton({ scheduleId, station, ovenFull = false }: 
     } catch (error) {
       const message = isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
       const needsApproval = !ovenFull && isAxiosError(error) && error.response?.status === 409;
-      if (!needsApproval) {
+      if (!needsApproval || !mayOverride) {
         toast.error(message ?? "Could not update the cooking station.");
         return;
       }
@@ -49,7 +54,7 @@ export function CookingStationButton({ scheduleId, station, ovenFull = false }: 
   };
 
   return (
-    <Button type="button" size="sm" variant="outline" disabled={change.isPending}
+    <Button type="button" size="sm" variant="outline" disabled={change.isPending || (ovenFull && !mayOverride)}
       title={ovenFull ? "Oven wave full. Owner confirmation is required." : undefined}
       className={`h-auto max-w-full whitespace-normal rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-tight print:hidden ${
         station === null ? "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"

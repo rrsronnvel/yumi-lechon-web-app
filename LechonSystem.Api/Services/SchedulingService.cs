@@ -3234,7 +3234,7 @@ namespace LechonSystem.Api.Services
             var maxSqueeze = Math.Max(safeLimit, Math.Clamp(branch.MaxSqueezeBelliesPerPit, 2, 4));
             if (resolvedUnits.Count > maxSqueeze)
                 throw new ArgumentException($"At most {maxSqueeze} bellies can share a Belly-Only Steel Pole.");
-            if (resolvedUnits.Count > safeLimit && !isOwner)
+            if (!isOwner && (resolvedUnits.Count > safeLimit || resolvedUnits.Count == 4))
                 throw new UnauthorizedAccessException($"Adding a 4th belly onto a steel pole ({resolvedUnits.Count}/{maxSqueeze} squeeze) is strictly Owner-only.");
 
             var unitScheduleIds = resolvedUnits.Select(x => x.Unit.Schedule.Id).ToHashSet();

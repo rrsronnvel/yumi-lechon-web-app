@@ -136,8 +136,7 @@ interface ExpensesPageProps {
 }
 
 export default function ExpensesPage({ embedded = false, showLedger }: ExpensesPageProps = {}) {
-  const { user } = useAuth();
-  const isOwner = user?.role === "Owner";
+  const { isOwner } = useAuth();
   const ledgerVisible = showLedger ?? !embedded;
   const [monthKey, setMonthKey] = useState("2026-11");
   const [categoryFilter, setCategoryFilter] = useState<ExpenseCategory | "All">("All");

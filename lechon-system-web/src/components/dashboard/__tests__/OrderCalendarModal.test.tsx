@@ -64,7 +64,7 @@ function CalendarEntry() {
   return (
     <>
       <button onClick={() => setOpen(true)}>Order Calendar</button>
-      {open && <OrderCalendarModal onClose={() => setOpen(false)} />}
+      {open && <OrderCalendarModal canOpenDailySheets onClose={() => setOpen(false)} />}
     </>
   );
 }

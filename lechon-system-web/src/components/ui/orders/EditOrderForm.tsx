@@ -2042,7 +2042,7 @@ export default function EditOrderForm({
                     </div>
 
                     {/* Stock Upgrade Trigger Button when Collapsed */}
-                    {user?.role === "Owner" && isRoast && !isExpanded && (
+                    {isOwner && isRoast && !isExpanded && (
                       <div className="flex items-center justify-between pt-0.5">
                         <button
                           type="button"
@@ -2055,7 +2055,7 @@ export default function EditOrderForm({
                     )}
 
                     {/* Expanded Stock Upgrade Section */}
-                    {user?.role === "Owner" && isRoast && isExpanded && (
+                    {isOwner && isRoast && isExpanded && (
                       <div className="pt-2 border-t border-indigo-100 space-y-2">
                         <div className="flex items-center justify-between">
                           <label className="text-[10px] font-bold uppercase text-indigo-700 flex items-center gap-1">

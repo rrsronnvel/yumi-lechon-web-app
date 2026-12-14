@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using LechonSystem.Api.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -6,7 +7,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/reports")]
-[Authorize(Roles = "Owner")]
+[Authorize(Roles = AppRoles.Owner)]
 public class ReportsController : ControllerBase
 {
     private readonly IReportService _reportService;

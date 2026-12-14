@@ -141,7 +141,7 @@ export default function EditOrderModal({
   onClose,
   onSaved,
 }: EditOrderModalProps) {
-  const { user, isOwner } = useAuth();
+  const { isOwner } = useAuth();
   const { categories, isLoading: isCatalogLoading } = useCatalogCategories();
   const { data: balances = [] } = useInventoryBalances();
   const { data: deliveryPricing } = useDeliveryPricingQuery();
@@ -2117,7 +2117,7 @@ export default function EditOrderModal({
                       </Pressable>
                     </View>
                     {(() => {
-                      if (user?.role !== 'Owner' || !item.isRoast) return null;
+                      if (!isOwner || !item.isRoast) return null;
                       const bookedCategory = categories.find((c) => c.id === item.itemCategoryId);
                       const bookedSizeName = bookedCategory?.name || item.name || 'Booked';
                       const isUpgradeActive = Boolean(item.fulfilledItemCategoryId && item.fulfilledItemCategoryId !== item.itemCategoryId);

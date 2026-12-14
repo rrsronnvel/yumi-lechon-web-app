@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -11,7 +12,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/users")]
-[Authorize(Roles = "Owner")]
+[Authorize(Roles = AppRoles.Settings)]
 public class UsersController : ControllerBase
 {
     private readonly IUserService _userService;
@@ -38,9 +39,16 @@ public class UsersController : ControllerBase
 
         try
         {
-            var currentUsername = UserIdentityHelper.ResolveDisplayName(User, "owner");
-            var created = await _userService.CreateUserAsync(request, currentUsername);
+            var created = await _userService.CreateUserAsync(request, User.IsInRole(AppRoles.Owner));
             return StatusCode(201, created);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "The account changed. Reload Staff Accounts and try again." });
         }
         catch (ArgumentException ex)
         {
@@ -58,8 +66,16 @@ public class UsersController : ControllerBase
 
         try
         {
-            await _userService.UpdatePasswordAsync(id, request.NewPassword);
+            await _userService.UpdatePasswordAsync(id, request.NewPassword, User.IsInRole(AppRoles.Owner));
             return Ok(new { message = "Password updated successfully." });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "The account changed. Reload Staff Accounts and try again." });
         }
         catch (ArgumentException ex)
         {
@@ -79,7 +95,15 @@ public class UsersController : ControllerBase
         try
         {
             var currentUsername = User.FindFirst(ClaimTypes.Name)?.Value ?? User.Identity?.Name ?? "owner";
-            return Ok(await _userService.UpdateUserAsync(id, request, currentUsername));
+            return Ok(await _userService.UpdateUserAsync(id, request, currentUsername, User.IsInRole(AppRoles.Owner)));
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "The account changed. Reload Staff Accounts and try again." });
         }
         catch (ArgumentException ex)
         {
@@ -106,8 +130,16 @@ public class UsersController : ControllerBase
         try
         {
             var currentUsername = User.FindFirst(ClaimTypes.Name)?.Value ?? User.Identity?.Name ?? "owner";
-            var updated = await _userService.ToggleUserStatusAsync(id, request.IsActive, currentUsername);
+            var updated = await _userService.ToggleUserStatusAsync(id, request.IsActive, currentUsername, User.IsInRole(AppRoles.Owner));
             return Ok(updated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "The account changed. Reload Staff Accounts and try again." });
         }
         catch (InvalidOperationException ex)
         {

@@ -1,3 +1,4 @@
+import { hasRole, roleAccess } from "@/utils/roles";
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import {
@@ -84,7 +85,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const token = session?.token ?? null;
   const user = session?.user ?? null;
   const isAuthenticated = session !== null;
-  const isOwner = user?.role === "Owner";
+  const isOwner = hasRole(user?.role, roleAccess.owner);
 
   return (
     <AuthContext.Provider

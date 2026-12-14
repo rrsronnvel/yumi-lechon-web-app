@@ -1,3 +1,4 @@
+import { hasRole, isAppRole, roleHome, type AppRole } from "@/utils/roles";
 import React, { useEffect, useRef } from "react";
 import { Navigate, useLocation, Outlet } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
@@ -5,7 +6,7 @@ import { toast } from "sonner";
 
 interface ProtectedRouteProps {
   children?: React.ReactNode;
-  allowedRoles?: string[];
+  allowedRoles?: readonly AppRole[];
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
@@ -17,9 +18,9 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   const hasAlertedRef = useRef(false);
 
   const isRoleAllowed =
-    !allowedRoles || (user?.role && allowedRoles.includes(user.role));
+    allowedRoles ? hasRole(user?.role, allowedRoles) : isAppRole(user?.role);
   const isAccountantLockedOut =
-    isAuthenticated && user?.role === "Accountant" && location.pathname !== "/expenses";
+    isAuthenticated && user?.role === "Accountant" && location.pathname !== roleHome(user?.role);
 
   useEffect(() => {
     if (isAuthenticated && !isRoleAllowed && !isAccountantLockedOut && !hasAlertedRef.current) {
@@ -41,7 +42,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   }
 
   if (!isRoleAllowed) {
-    return <Navigate to="/" replace />;
+    return <Navigate to={roleHome(user?.role)} replace />;
   }
 
   return children ? <>{children}</> : <Outlet />;

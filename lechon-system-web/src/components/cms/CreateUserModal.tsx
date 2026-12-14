@@ -1,3 +1,5 @@
+import { StaffRoleSelector } from "./StaffRoleSelector";
+import { type AppRole } from "@/utils/roles";
 import { useState } from "react";
 import {
   Dialog,
@@ -11,7 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useCreateUserMutation } from "@/hooks/useUsers";
-import { Eye, EyeOff, UserPlus, Loader2, ShieldCheck, User, ReceiptText } from "lucide-react";
+import { Eye, EyeOff, UserPlus, Loader2 } from "lucide-react";
 
 interface CreateUserModalProps {
   open: boolean;
@@ -23,7 +25,7 @@ export function CreateUserModal({ open, onOpenChange }: CreateUserModalProps) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [role, setRole] = useState<"Cashier" | "Owner" | "Accountant">("Cashier");
+  const [role, setRole] = useState<AppRole>("Cashier");
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const createUserMutation = useCreateUserMutation();
@@ -172,66 +174,7 @@ export function CreateUserModal({ open, onOpenChange }: CreateUserModalProps) {
           </div>
 
           {/* Role Selector */}
-          <div className="space-y-1.5">
-            <Label className="text-xs font-semibold text-stone-700">
-              Account Role &amp; Permissions
-            </Label>
-            <div className="grid gap-2 sm:grid-cols-3">
-              <button
-                type="button"
-                onClick={() => setRole("Cashier")}
-                className={`flex flex-col items-start p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
-                  role === "Cashier"
-                    ? "bg-blue-50 border-blue-400 ring-1 ring-blue-400"
-                    : "bg-stone-50 border-stone-200 hover:border-stone-300"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold text-blue-900">
-                  <User className="w-3.5 h-3.5 text-blue-600" />
-                  <span>🧑‍💼 Cashier</span>
-                </div>
-                <span className="text-[10px] text-stone-500 mt-0.5">
-                  POS orders, logistics manifests, and kitchen viewing.
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setRole("Owner")}
-                className={`flex flex-col items-start p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
-                  role === "Owner"
-                    ? "bg-purple-50 border-purple-400 ring-1 ring-purple-400"
-                    : "bg-stone-50 border-stone-200 hover:border-stone-300"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold text-purple-900">
-                  <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-                  <span>👑 Owner</span>
-                </div>
-                <span className="text-[10px] text-stone-500 mt-0.5">
-                  Full administrative CMS, user provisioning &amp; pricing governance.
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setRole("Accountant")}
-                className={`flex flex-col items-start p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
-                  role === "Accountant"
-                    ? "bg-emerald-50 border-emerald-400 ring-1 ring-emerald-400"
-                    : "bg-stone-50 border-stone-200 hover:border-stone-300"
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-900">
-                  <ReceiptText className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>📒 Accountant</span>
-                </div>
-                <span className="text-[10px] text-stone-500 mt-0.5">
-                  Expense ledger only. Revenue, profit, orders, and dispatch are isolated.
-                </span>
-              </button>
-            </div>
-          </div>
+          <StaffRoleSelector role={role} onChange={setRole} />
 
           <DialogFooter className="pt-2 gap-2 sm:gap-0">
             <Button

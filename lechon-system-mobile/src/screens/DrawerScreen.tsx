@@ -1,3 +1,4 @@
+import { canViewFinancialTotals, hasRole, roleAccess } from "../utils/roles";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   StyleSheet,
@@ -423,7 +424,7 @@ const Hop2RowCard = React.memo(function Hop2RowCard({
   isVerifying: boolean;
   canRevert: (heldBy?: string | null) => boolean;
   onVerify: (target: DigitalVerifyTarget) => void;
-  onRemit: (item: Hop2Item) => void;
+  onRemit?: (item: Hop2Item) => void;
   onRevert: (orderId: number, heldBy?: string | null) => void;
 }) {
   return (
@@ -519,7 +520,7 @@ const Hop2RowCard = React.memo(function Hop2RowCard({
             </View>
           )
         ) : (
-          <Pressable
+          (onRemit ? <Pressable
             style={({ pressed }) => [
               styles.remitOwnerBtn,
               pressed && styles.btnPressed,
@@ -529,7 +530,7 @@ const Hop2RowCard = React.memo(function Hop2RowCard({
             <Text style={styles.remitOwnerBtnText}>
               👑 Remit / Approve to Owner
             </Text>
-          </Pressable>
+          </Pressable> : <Text style={styles.awaitingOwnerBadgeText}>Awaiting Owner</Text>)
         )}
 
         {canRevert(item.heldByStaffName) && (
@@ -554,14 +555,15 @@ const Hop2RowCard = React.memo(function Hop2RowCard({
 });
 
 const RiderRowCard = React.memo(function RiderRowCard({
-  drop, assignmentOpen, onToggleAssignment, onCloseAssignment, onOpenSettlement, onRemit, canRevert, onRevert,
+  drop, canDispatch, assignmentOpen, onToggleAssignment, onCloseAssignment, onOpenSettlement, onRemit, canRevert, onRevert,
 }: {
   drop: PendingSettlementDrop;
+  canDispatch: boolean;
   assignmentOpen: boolean;
   onToggleAssignment: (orderId: number) => void;
   onCloseAssignment: () => void;
   onOpenSettlement: (drop: PendingSettlementDrop) => void;
-  onRemit: (drop: PendingSettlementDrop) => void;
+  onRemit?: (drop: PendingSettlementDrop) => void;
   canRevert: (heldBy?: string | null) => boolean;
   onRevert: (orderId: number, heldBy?: string | null) => void;
 }) {
@@ -665,7 +667,7 @@ const RiderRowCard = React.memo(function RiderRowCard({
         collected={drop.riderShortageCollected}
       />
 
-      {!isAwaitingOwner && (
+      {canDispatch && !isAwaitingOwner && (
         <View style={styles.riderAssignmentBox}>
           <Pressable
             accessibilityRole="button"
@@ -685,7 +687,7 @@ const RiderRowCard = React.memo(function RiderRowCard({
       <View style={styles.cardActionRow}>
         {isAwaitingOwner ? (
           <>
-            <Pressable
+            {onRemit ? <Pressable
               style={({ pressed }) => [
                 styles.remitOwnerBtn,
                 pressed && styles.btnPressed,
@@ -695,7 +697,7 @@ const RiderRowCard = React.memo(function RiderRowCard({
               <Text style={styles.remitOwnerBtnText}>
                 👑 Remit to Owner
               </Text>
-            </Pressable>
+            </Pressable> : <Text style={styles.awaitingOwnerBadgeText}>Awaiting Owner</Text>}
 
             {canRevert(drop.heldByStaffName) && (
               <Pressable
@@ -742,7 +744,7 @@ const PickupRowCard = React.memo(function PickupRowCard({
   isVerifying: boolean;
   canRevert: (heldBy?: string | null) => boolean;
   onVerify: (target: DigitalVerifyTarget) => void;
-  onRemit: (pickup: PendingPickupSettlement) => void;
+  onRemit?: (pickup: PendingPickupSettlement) => void;
   onRevert: (orderId: number, heldBy?: string | null) => void;
   onCollect: (pickup: PendingPickupSettlement) => void;
 }) {
@@ -878,7 +880,7 @@ const PickupRowCard = React.memo(function PickupRowCard({
                 </View>
               )
             ) : (
-              <Pressable
+              (onRemit ? <Pressable
                 style={({ pressed }) => [
                   styles.remitOwnerBtn,
                   pressed && styles.btnPressed,
@@ -888,7 +890,7 @@ const PickupRowCard = React.memo(function PickupRowCard({
                 <Text style={styles.remitOwnerBtnText}>
                   👑 Remit to Owner
                 </Text>
-              </Pressable>
+              </Pressable> : <Text style={styles.awaitingOwnerBadgeText}>Awaiting Owner</Text>)
             )}
 
             {canRevert(pickup.heldByStaffName) && (
@@ -1064,6 +1066,8 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
   downpaymentOpenRequest?: number;
 }) {
   const { user, isOwner } = useAuth();
+  const showTotals = canViewFinancialTotals(user?.role);
+  const canDispatch = hasRole(user?.role, roleAccess.dispatch);
 
   const [activeTab, setActiveTab] = useState<DrawerTabKey>(
     isOwner ? 'hop2' : 'riders'
@@ -1168,8 +1172,6 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
 
   // Workflow A (Hop 2 Owner Envelope Speed Bump) State
   const [countedAmount, setCountedAmount] = useState('');
-  const [ownerUsernameInput, setOwnerUsernameInput] = useState('owner');
-  const [ownerPinOrPassword, setOwnerPinOrPassword] = useState('');
 
   // Workflow B (Hop 1 Rider-to-Staff) State
   const [riderPayMethod, setRiderPayMethod] = useState<
@@ -1226,12 +1228,14 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
     inStaffDrawerCount,
     pendingDigitalTotal,
     pendingDigitalCount,
+    uncollectedTotal,
     hop2CombinedItems,
   } = useMemo(() => {
     let drawerSum = 0;
     let drawerCnt = 0;
     let digitalSum = 0;
     let digitalCnt = 0;
+    let uncollectedTotal = 0;
 
     const combined: Hop2Item[] = [];
 
@@ -1242,13 +1246,14 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       const isAwaitingOwner =
         isAwaitingOwnerStatus(r.custodyStatus) || digitalAmount > 0;
       if (isPhysicalDrawerStatus(r.custodyStatus) && physicalAmount > 0) {
-        drawerSum += physicalAmount;
+        if (showTotals) drawerSum += physicalAmount;
         drawerCnt += 1;
       }
       if (isAwaitingOwner && digitalAmount > 0) {
-        digitalSum += digitalAmount;
+        if (showTotals) digitalSum += digitalAmount;
         digitalCnt += 1;
       }
+      if (showTotals && !isAwaitingOwner && r.custodyStatus !== 'Settled') uncollectedTotal += expectedRiderRemittance(r);
       if (isAwaitingOwner) {
         combined.push({
           key: `rider-${r.orderId || r.id}`,
@@ -1290,13 +1295,14 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       const isAwaitingOwner =
         isAwaitingOwnerStatus(p.custodyStatus) || digitalAmount > 0;
       if (isPhysicalDrawerStatus(p.custodyStatus) && physicalAmount > 0) {
-        drawerSum += physicalAmount;
+        if (showTotals) drawerSum += physicalAmount;
         drawerCnt += 1;
       }
       if (isAwaitingOwner && digitalAmount > 0) {
-        digitalSum += digitalAmount;
+        if (showTotals) digitalSum += digitalAmount;
         digitalCnt += 1;
       }
+      if (showTotals && !isAwaitingOwner && p.custodyStatus !== 'Settled') uncollectedTotal += p.balanceDue;
       if (isAwaitingOwner) {
         combined.push({
           key: `pickup-${p.orderId}`,
@@ -1333,9 +1339,10 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       inStaffDrawerCount: drawerCnt,
       pendingDigitalTotal: digitalSum,
       pendingDigitalCount: digitalCnt,
+      uncollectedTotal,
       hop2CombinedItems: sortManifestItemsByDateAscending(combined),
     };
-  }, [sortedRiderDrops, sortedPickupDrops]);
+  }, [sortedRiderDrops, sortedPickupDrops, showTotals]);
 
   const custodianBreakdown = useMemo(() => {
     const map = new Map<string, { name: string; amount: number; count: number }>();
@@ -1344,12 +1351,12 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       if (physicalAmount <= 0) continue;
       const name = item.heldByStaffName || 'Cashier';
       const existing = map.get(name) || { name, amount: 0, count: 0 };
-      existing.amount += physicalAmount;
+      if (showTotals) existing.amount += physicalAmount;
       existing.count += 1;
       map.set(name, existing);
     }
     return Array.from(map.values()).sort((a, b) => b.amount - a.amount);
-  }, [hop2CombinedItems]);
+  }, [hop2CombinedItems, showTotals]);
 
   const custodianHop2Items = useMemo(() => {
     let items = hop2CombinedItems;
@@ -1394,8 +1401,8 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
     [activeTab, openRiderShortages, normalizedSearch]
   );
   const openRiderShortagesTotal = useMemo(
-    () => openRiderShortages.reduce((total, item) => total + item.shortageAmount, 0),
-    [openRiderShortages]
+    () => (showTotals ? openRiderShortages : []).reduce((total, item) => total + item.shortageAmount, 0),
+    [openRiderShortages, showTotals]
   );
 
   const custodianPickupDrops = useMemo(() => {
@@ -1435,16 +1442,16 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       totalCount += 1;
       const isRemitted = Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
       if (isRemitted) {
-        verifiedTotal += amount;
+        if (showTotals) verifiedTotal += amount;
         continue;
       }
 
       unremittedCount += 1;
       if (isStoreCounterCash(item)) {
-        unremittedCashTotal += amount;
+        if (showTotals) unremittedCashTotal += amount;
         unremittedCashCount += 1;
       } else if (isDigitalDownpayment(item)) {
-        unverifiedDigitalTotal += amount;
+        if (showTotals) unverifiedDigitalTotal += amount;
       }
     }
 
@@ -1456,7 +1463,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       unremittedCount,
       totalCount,
     };
-  }, [downpaymentItems]);
+  }, [downpaymentItems, showTotals]);
 
   const sortedDownpaymentItems = useMemo(
     () => activeTab === 'downpayments' ? sortManifestItemsByDateAscending(downpaymentItems) : EMPTY_ROWS,
@@ -1603,7 +1610,6 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
     setSessionToken(null);
     setModalError(null);
     setCountedAmount('');
-    setOwnerPinOrPassword('');
     setDirectGcashRef('');
     setShowManualOverride(false);
     setActualCashReceived('');
@@ -1701,7 +1707,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
 
   // Workflow A: Hop 2 Owner Envelope Verification ("The Speed Bump")
   const handleOwnerConfirmClose = async () => {
-    if (!modalState || !sessionToken) return;
+    if (!isOwner || !modalState || !sessionToken) return;
     setModalError(null);
 
     const expected = qrStatus?.expectedAmount ?? modalState.expectedAmount;
@@ -1714,19 +1720,10 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       return;
     }
 
-    if (!isOwner && !ownerPinOrPassword.trim()) {
-      setModalError(
-        'Owner Password / PIN is required when approving from a Cashier session.'
-      );
-      return;
-    }
-
     try {
       await ownerApproveMutation.mutateAsync({
         token: sessionToken,
         countedAmount: countedVal,
-        ownerUsername: isOwner ? user?.username : ownerUsernameInput.trim() || 'owner',
-        ownerPinOrPassword: isOwner ? undefined : ownerPinOrPassword,
       });
       const closedId = modalState.orderId;
       closeActiveModal();
@@ -1961,11 +1958,11 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
   }, [activeTab, refetchRiders, refetchPickups, refetchLalamove, refetchDownpayments, refetchShortages]);
 
   const openOwnerHandover = useCallback((details: Omit<ActiveModalState, 'workflow'>) => {
+    if (!isOwner) return;
     setCountedAmount('');
-    setOwnerPinOrPassword('');
     setModalError(null);
     setModalState({ ...details, workflow: 'hop2_owner' });
-  }, []);
+  }, [isOwner]);
 
   const openDrawerRowHandover = useCallback((item: Hop2Item) => {
     openOwnerHandover({ ...item, expectedAmount: item.amount });
@@ -2059,7 +2056,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
             isVerifying={isVerifyingDigital}
             canRevert={canUserRevertCustody}
             onVerify={handleOpenVerifyDigitalModal}
-            onRemit={openDrawerRowHandover}
+            onRemit={isOwner ? openDrawerRowHandover : undefined}
             onRevert={handleConfirmRevertCustody}
           />
         );
@@ -2069,11 +2066,12 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
         return (
           <RiderRowCard
             drop={row.item}
+            canDispatch={canDispatch}
             assignmentOpen={riderAssignmentOrderId === (row.item.orderId || row.item.id)}
             onToggleAssignment={toggleRiderAssignment}
             onCloseAssignment={closeRiderAssignment}
             onOpenSettlement={openRiderSettlement}
-            onRemit={openRiderHandover}
+            onRemit={isOwner ? openRiderHandover : undefined}
             canRevert={canUserRevertCustody}
             onRevert={handleConfirmRevertCustody}
           />
@@ -2086,7 +2084,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
             isVerifying={isVerifyingDigital}
             canRevert={canUserRevertCustody}
             onVerify={handleOpenVerifyDigitalModal}
-            onRemit={openPickupHandover}
+            onRemit={isOwner ? openPickupHandover : undefined}
             onRevert={handleConfirmRevertCustody}
             onCollect={openPickupCollection}
           />
@@ -2111,7 +2109,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
         );
     }
   }, [
-    isOwner, isVerifyingDigital, canUserRevertCustody, handleOpenVerifyDigitalModal,
+    isOwner, canDispatch, isVerifyingDigital, canUserRevertCustody, handleOpenVerifyDigitalModal,
     openDrawerRowHandover, handleConfirmRevertCustody, riderAssignmentOrderId,
     toggleRiderAssignment, closeRiderAssignment, openRiderSettlement, openRiderHandover,
     openPickupHandover, openPickupCollection, handleToggleDpRemittance, isDpRemittancePending,
@@ -2156,7 +2154,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
     <View style={styles.container}>
       {/* 1. Top Custody Summary Banner */}
       <View style={styles.summaryBanner}>
-        <View style={styles.summaryCardsRow}>
+        {showTotals && <View style={styles.summaryCardsRow}>
           {/* Card 1: 💵 Physical Cash in Drawer */}
           <Pressable
             style={[
@@ -2209,7 +2207,20 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
             </Text>
             <Text style={styles.summaryCaption}>Awaiting Account Verification</Text>
           </Pressable>
-        </View>
+          <View style={[styles.summaryCard, styles.summaryCardUncollected]}>
+            <Text style={styles.summaryBadgeUncollected}>Uncollected Balance</Text>
+            <Text style={styles.summaryAmountUncollected}>₱{uncollectedTotal.toLocaleString()}</Text>
+          </View>
+        </View>}
+        {!showTotals && pendingDigitalCount > 0 && (
+          <Pressable style={styles.custodianPill} onPress={() => {
+            setActiveTab('hop2');
+            setHop2SubFilter((previous) => previous === 'digital' ? 'all' : 'digital');
+            setSelectedCustodian(null);
+          }}>
+            <Text style={styles.custodianPillText}>Pending digital check ({pendingDigitalCount})</Text>
+          </Pressable>
+        )}
 
         {/* Full-width Horizontal Custodian Filter Pills */}
         {custodianBreakdown.length > 0 && (
@@ -2252,7 +2263,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
                   ]}
                   numberOfLines={1}
                 >
-                  👤 {cust.name}: ₱{cust.amount.toLocaleString()} ({cust.count})
+                  👤 {cust.name}{showTotals ? ': ₱' + cust.amount.toLocaleString() : ''} ({cust.count})
                 </Text>
               </Pressable>
             ))}
@@ -2535,7 +2546,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
                 {openRiderShortages.length > 0 && (
                   <View style={styles.shortageHeader}>
                     <Text style={styles.shortageRider}>
-                      ⚠️ Open Rider Shortages ({openRiderShortages.length} • {formatPeso(openRiderShortagesTotal)})
+                      ⚠️ Open Rider Shortages ({openRiderShortages.length}{showTotals ? ' • ' + formatPeso(openRiderShortagesTotal) : ''})
                     </Text>
                     {visibleRiderShortages.length === 0 && (
                       <Text style={styles.shortageDetail}>No rider shortages match “{debouncedSearch}”.</Text>
@@ -2656,7 +2667,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
                   ))}
                 </ScrollView>
 
-                <View style={styles.dpSummaryBar}>
+                {showTotals && <View style={styles.dpSummaryBar}>
                   <View style={styles.dpSummaryCellCash}>
                     <Text style={styles.dpSummaryLabel}>⏳ Unremitted Cash DP</Text>
                     <Text style={styles.dpSummaryCashAmount}>
@@ -2676,7 +2687,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
                       ₱{dpSummary.verifiedTotal.toLocaleString()}
                     </Text>
                   </View>
-                </View>
+                </View>}
 
                 {isLoadingDownpayments ? (
                   <View style={styles.centerBox}>
@@ -2933,31 +2944,6 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
                         ) does not match expected remittance (₱
                         {expectedHop2Amount.toLocaleString()}). {isDigitalHop2 ? 'Recheck the bank or wallet credit before closing.' : 'Recount envelope before closing.'}
                       </Text>
-                    </View>
-                  )}
-
-                  {!isOwner && (
-                    <View style={styles.ownerAuthBox}>
-                      <Text style={styles.ownerAuthTitle}>
-                        🔒 Owner Authorization Required (Logged in as Cashier)
-                      </Text>
-                      <TextInput
-                        style={styles.modalInput}
-                        placeholder="Owner Username (e.g. owner)"
-                        placeholderTextColor="#A8A29E"
-                        autoCapitalize="none"
-                        value={ownerUsernameInput}
-                        onChangeText={setOwnerUsernameInput}
-                      />
-                      <TextInput
-                        style={styles.modalInput}
-                        placeholder="Owner Password / Master PIN *"
-                        placeholderTextColor="#A8A29E"
-                        secureTextEntry
-                        autoCapitalize="none"
-                        value={ownerPinOrPassword}
-                        onChangeText={setOwnerPinOrPassword}
-                      />
                     </View>
                   )}
 
@@ -4597,19 +4583,6 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#9F1239',
     lineHeight: 17,
-  },
-  ownerAuthBox: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 10,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: '#E7E5E4',
-    gap: 8,
-  },
-  ownerAuthTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#78350F',
   },
   modalInput: {
     backgroundColor: '#FFFFFF',

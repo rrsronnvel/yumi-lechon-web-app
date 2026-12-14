@@ -6,6 +6,12 @@
 
 ---
 
+## December 14, 2026 Pass 2 role matrix
+
+- Owner has every module and financial approval. Admin has Settings, Dispatch edits, and Manifest totals. Manager has Logistics, Daily Sheets viewing and export, and Inventory. Cashier has Dashboard, Orders/POS, booking lookups, and Manifest. Accountant uses Web Expenses and sees a restricted Mobile notice.
+- Owner and Admin see Manifest and DP Tracker aggregate money. Manager and Cashier retain operational tabs and individual payment records. Admin can manage staff except Owner accounts, which require an Owner. Active sessions are checked against the current staff role.
+- Keep Owner confirmation, payment voids, Hop 2 remittance, digital and DP verification, capacity exceptions, and price renegotiation under the Owner role. Use the Pass 1 local settings with database startup enabled and QA fixtures disabled.
+
 ## December 14, 2026 Pass 1 operations
 
 - Freebies Prep uses six departure and pickup batches for all day types and displays fixed rows for each dish, including zero buckets. Clean View keeps its dedicated totals board on multi-page PNGs. The Order Calendar uses monthly capacity reads and shows full-slot badges plus the selected date's slot and oven availability.
@@ -277,7 +283,7 @@ yumi-lechon-web-app/
 │   │   ├── NotificationLog.cs       # SMS/push delivery records
 │   │   ├── KitchenPrepRequest.cs    # Extra kitchen prep requests (Staff Meryenda, VIP, Buffer)
 │   │   ├── SystemSetting.cs         # Configurable system settings (e.g., delivery pricing)
-│   │   ├── User.cs                  # User credentials, roles (Owner/Cashier), active status & timestamps
+│   │   ├── User.cs                  # User credentials, five staff roles, active status & timestamps
 │   │   └── LogisticsEnums.cs / ProductionStatus.cs / ReservationStatus.cs / TransactionType.cs
 │   │
 │   └── DTOs/                        # High-speed data contracts & flat projections

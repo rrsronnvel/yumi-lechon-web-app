@@ -154,12 +154,12 @@ describe("Freelance rider shortage reconciliation", () => {
     });
     expect(validations.mock.calls[0]?.[0]).not.toHaveProperty("manualOverrideRiderName");
 
-    await vi.waitFor(() => expect(container.textContent).toContain("Open Rider Shortages (1 • ₱790)"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Open Rider Shortages (1)"));
     expect(container.textContent).toContain("Adrianne • #112126-006 PERLA PASARABA • Owes ₱790");
     const row = container.querySelector("tbody tr")!;
     await vi.waitFor(() => expect(row.textContent).toContain("₱12,420"));
     expect(row.textContent).toContain("Short ₱790 (Exp ₱13,210)");
-    expect(container.querySelector('[aria-labelledby="physical-cash-heading"]')?.textContent).toContain("₱12,420");
+    expect(container.querySelector('[aria-labelledby="physical-cash-heading"]')).toBeNull();
 
     await act(async () => buttonByText(container, "Collect Shortage")!.click());
     const collectionDialog = document.querySelector('[role="dialog"]')!;

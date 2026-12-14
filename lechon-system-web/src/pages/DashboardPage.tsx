@@ -1,3 +1,4 @@
+import { hasRole, roleAccess, canViewFinancialTotals } from "@/utils/roles";
 import { useState, useMemo, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import apiClient from "@/services/apiClient";
@@ -75,7 +76,9 @@ const NON_CARCASS_ADDON_PATTERN =
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
-  const { isOwner } = useAuth();
+  const { user, isOwner } = useAuth();
+  const canDispatch = hasRole(user?.role, roleAccess.dispatch);
+  const showTotals = canViewFinancialTotals(user?.role);
   const navigate = useNavigate();
 
   // Dialog State for POS Order Entry
@@ -209,7 +212,7 @@ export default function DashboardPage() {
   }, [carcassOnlyDefrost]);
 
   // 2. Pending Remittances Math & Overdue Detector (> 24 hours)
-  const totalPendingRemittance = settlements.reduce(
+  const totalPendingRemittance = (showTotals ? settlements : []).reduce(
     (total: number, drop: PendingSettlementDrop) => total + (drop.netRemittance || 0),
     0
   );
@@ -332,6 +335,7 @@ export default function DashboardPage() {
               <span aria-hidden>📅</span>
               Order Calendar
             </Button>
+            {canDispatch && (
             <Button
               variant="outline"
               onClick={() => window.open("/daily-sheets", "_blank")}
@@ -340,6 +344,7 @@ export default function DashboardPage() {
               <FileText className="w-4 h-4 mr-1.5" />
               Daily Sheets
             </Button>
+            )}
 
             <Button
               onClick={() => setIsOrderModalOpen(true)}
@@ -394,9 +399,9 @@ export default function DashboardPage() {
               <span className="text-lg">🛵</span>
             </CardHeader>
             <CardContent className="px-5 pb-4 pt-1">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900 font-mono">
+              {showTotals && <div className="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900 font-mono">
                 ₱{totalPendingRemittance.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-              </div>
+              </div>}
               <div className="flex items-center justify-between mt-2">
                 <span className="text-xs text-stone-500">
                   {settlements.length} active drop{settlements.length === 1 ? "" : "s"} pending
@@ -443,12 +448,12 @@ export default function DashboardPage() {
                     <span className="text-xs text-stone-500">
                       Stock below safety threshold
                     </span>
-                    <Link
+                    {canDispatch && <Link
                       to="/inventory"
                       className="text-xs text-[#C81E1E] hover:underline font-semibold inline-flex items-center"
                     >
                       Manage Stock &rarr;
-                    </Link>
+                    </Link>}
                   </div>
                 </div>
               ) : (
@@ -460,12 +465,12 @@ export default function DashboardPage() {
                     <span className="text-xs text-stone-500">
                       Carcass buffers above thresholds
                     </span>
-                    <Link
+                    {canDispatch && <Link
                       to="/inventory"
                       className="text-xs text-[#C81E1E] hover:underline font-semibold inline-flex items-center"
                     >
                       View Balances &rarr;
-                    </Link>
+                    </Link>}
                   </div>
                 </div>
               )}
@@ -990,7 +995,7 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-      {isOrderCalendarOpen && <OrderCalendarModal onClose={() => setIsOrderCalendarOpen(false)} />}
+      {isOrderCalendarOpen && <OrderCalendarModal canOpenDailySheets={canDispatch} onClose={() => setIsOrderCalendarOpen(false)} />}
 
       {/* 🚀 New Order POS Terminal Dialog Modal */}
       <Dialog open={isOrderModalOpen} onOpenChange={setIsOrderModalOpen}>

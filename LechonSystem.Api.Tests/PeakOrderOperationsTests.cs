@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using System.Net;
 using System.Data.Common;
 using System.Net.Http.Json;
@@ -997,6 +998,164 @@ public class PeakOrderOperationsTests
         var roster = await fixture.Scheduling.GetDailySheetsAsync(departure);
         Assert.Empty(roster.OvenItems);
         Assert.Equal(1, Assert.Single(roster.Items).Priority);
+    }
+
+    [Theory]
+    [InlineData(AppRoles.Owner, true, true, true, true)]
+    [InlineData(AppRoles.Admin, true, true, true, false)]
+    [InlineData(AppRoles.Manager, true, true, false, false)]
+    [InlineData(AppRoles.Cashier, true, false, false, false)]
+    [InlineData(AppRoles.Accountant, false, false, false, true)]
+    public async Task RoleMatrixEnforcesModulesAndPreservesPosLookups(
+        string role, bool operations, bool dispatch, bool settings, bool expenses)
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        fixture.Db.Orders.Add(new Order
+        {
+            OrderReference = "ROLE-MATRIX-DP", Downpayment = 1000, DownpaymentMethod = "GCash"
+        });
+        await fixture.Db.SaveChangesAsync();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(fixture.Db);
+        builder.Services.AddSingleton(fixture.Capacity);
+        builder.Services.AddSingleton<ISchedulingService>(fixture.Scheduling);
+        builder.Services.AddSingleton<IOrderService>(fixture.Orders);
+        builder.Services.AddSingleton<IInventoryService, InventoryService>();
+        builder.Services.AddSingleton<IDashboardService, DashboardService>();
+        builder.Services.AddSingleton<ILogisticsService, LogisticsService>();
+        builder.Services.AddSingleton<IUserService, UserService>();
+        builder.Services.AddSingleton<ICmsService, CmsService>();
+        builder.Services.AddSingleton<ICustomerService, CustomerService>();
+        builder.Services.AddSingleton<IExpenseService, ExpenseService>();
+        builder.Services.AddSingleton<IReportService, ReportService>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddSingleton<IAiIntakeParserService, AiIntakeParserService>();
+        builder.Services.AddSingleton<SalesAdminService>();
+        builder.Services.AddSingleton<PaymentService>();
+        builder.Services.AddSingleton<SplitRiderService>();
+        builder.Services.AddSingleton<LechonSystem.Api.Interfaces.INotificationSender, SmsNotificationService>();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestRoleAuthentication>("Test", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(UsersController).Assembly);
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add("Test-Role", role);
+        async Task CheckGet(string path, bool allowed, HttpStatusCode allowedStatus = HttpStatusCode.OK)
+        {
+            using var response = await client.GetAsync(path);
+            Assert.True(response.StatusCode == (allowed ? allowedStatus : HttpStatusCode.Forbidden),
+                $"{role} GET {path} returned {response.StatusCode}");
+        }
+
+        foreach (var path in new[] { "/api/dashboard/order-calendar?year=2026&month=12",
+            "/api/orders", "/api/cms/delivery-pricing", "/api/cms/sales-admins", "/api/promos",
+            "/api/promos/for-date?date=2026-12-14", "/api/riders", "/api/inventory/categories",
+            "/api/inventory/balances", "/api/kitchen-capacity/day?date=2026-12-14",
+            "/api/kitchen-capacity/config",
+            "/api/logistics/trips/pending-settlement", "/api/logistics/settlements/pickups",
+            "/api/logistics/settlements/lalamove", "/api/logistics/downpayments" })
+            await CheckGet(path, operations);
+        await CheckGet("/api/customers/lookup?phone=09170000001", operations, HttpStatusCode.NoContent);
+
+        foreach (var path in new[] { "/api/logistics/unassigned", "/api/logistics/today",
+            "/api/schedules/daily-sheets?date=2026-12-14", "/api/inventory/transactions", "/api/inventory/butcher-plan" })
+            await CheckGet(path, dispatch);
+
+        if (!dispatch)
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/inventory/transactions", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/logistics/assign-rider", new { })).StatusCode);
+        }
+        if (!settings)
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/cms/delivery-pricing", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/kitchen-capacity/branches/1", new { })).StatusCode);
+        }
+
+        await CheckGet("/api/users", settings);
+        await CheckGet("/api/reports/admin-performance?startDate=2026-12-01&endDate=2026-12-14", role == AppRoles.Owner);
+        await CheckGet("/api/logistics/downpayments/unverified-digital-status", role == AppRoles.Owner);
+        await CheckGet("/api/expenses/summary?year=2026&month=12", expenses);
+
+        using var evaluation = await client.PostAsJsonAsync("/api/kitchen-capacity/evaluate", new
+        {
+            date = "2026-12-14", targetTime = "10:00", fulfillment = 0,
+            branchCode = "CARMONA", items = new[] { new { itemCategoryId = 1, quantity = 1 } }
+        });
+        Assert.Equal(operations ? HttpStatusCode.OK : HttpStatusCode.Forbidden, evaluation.StatusCode);
+
+        if (operations)
+        {
+            foreach (var path in new[] { "/api/logistics/trips/pending-settlement", "/api/logistics/settlements/pickups",
+                "/api/logistics/settlements/lalamove" })
+            {
+                var entries = await client.GetFromJsonAsync<JsonElement>(path);
+                Assert.Equal(JsonValueKind.Array, entries.ValueKind);
+            }
+
+            var deposits = await client.GetFromJsonAsync<JsonElement>("/api/logistics/downpayments");
+            var deposit = Assert.Single(deposits.EnumerateArray());
+            Assert.Equal("ROLE-MATRIX-DP", deposit.GetProperty("orderReference").GetString());
+            Assert.Equal(1000m, deposit.GetProperty("downpaymentAmount").GetDecimal());
+            foreach (var aggregate in new[] { "physicalCashInDrawer", "pendingDigitalTotal", "uncollectedBalanceTotal",
+                "unremittedCashTotal", "unverifiedDigitalTotal", "remittedTotal" })
+                Assert.False(deposit.TryGetProperty(aggregate, out _));
+        }
+        if (role == AppRoles.Accountant)
+        {
+            var summary = await client.GetFromJsonAsync<JsonElement>("/api/expenses/summary?year=2026&month=12");
+            foreach (var key in new[] { "grossRevenue", "netFoodRevenue", "deliveryFeeRevenue", "grossProfit", "operatingNetProfit" })
+                Assert.Equal(JsonValueKind.Null, summary.GetProperty(key).ValueKind);
+        }
+
+        if (role != AppRoles.Owner)
+        {
+            foreach (var path in new[] { "/api/orders/1/confirm-owner", "/api/orders/1/payments/1/void",
+                "/api/logistics/settlements/orders/1/verify-digital", "/api/logistics/downpayments/1/toggle-remittance",
+                "/api/logistics/settlements/qr-session/test-token/owner-approve" })
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, new { })).StatusCode);
+
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PostAsJsonAsync("/api/schedules/items/1/cooking-station", new CookingStationRequest("Oven", true))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PatchAsJsonAsync("/api/orders/1/renegotiate/agree", new { })).StatusCode);
+        }
+
+        if (role == AppRoles.Admin)
+        {
+            var owner = await fixture.Db.Users.FirstAsync(user => user.Role == AppRoles.Owner);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/users", new
+            {
+                username = "newowner", fullName = "New Owner", password = "test-pass", role = AppRoles.Owner
+            })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PutAsJsonAsync($"/api/users/{owner.Id}/password", new { newPassword = "test-pass" })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PutAsJsonAsync($"/api/users/{owner.Id}", new { fullName = "Other", role = AppRoles.Admin })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PatchAsJsonAsync($"/api/users/{owner.Id}/status", new { isActive = false })).StatusCode);
+            foreach (var staffRole in new[] { AppRoles.Cashier, AppRoles.Manager })
+            {
+                var created = await client.PostAsJsonAsync("/api/users", new
+                {
+                    username = "test" + staffRole.ToLowerInvariant(), fullName = "Test Staff", password = "test-pass", role = staffRole
+                });
+                Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+                var staff = (await created.Content.ReadFromJsonAsync<UserListItemDto>())!;
+                Assert.Equal(staffRole, staff.Role);
+                Assert.Equal(HttpStatusCode.OK,
+                    (await client.PutAsJsonAsync($"/api/users/{staff.Id}/password", new { newPassword = "different-pass" })).StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden,
+                    (await client.PutAsJsonAsync($"/api/users/{staff.Id}", new { fullName = "Test Staff", role = AppRoles.Owner })).StatusCode);
+            }
+        }
     }
 
     private sealed class TestRoleAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,
