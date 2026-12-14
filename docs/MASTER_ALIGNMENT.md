@@ -8,6 +8,14 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 14 Pass 1 operations
+
+- The Freebies & Sides Prep Sheet uses six Philippine departure or pickup batches every day. The cutoffs are 9:01 AM, 11:01 AM, 12:01 PM, 2:01 PM, and 4:01 PM. Early pickups go into Batch 1, dated Time TBD orders go into Batch 6, and Store Paluto uses Time Needed. Clean View hides dishes with zero total when other dishes have demand. Multi-page images keep the totals on Page 1.
+- The Order Calendar shows FULL when every departure slot is full and the count when only some slots are full. Selecting a date shows booking availability for each anchor or Peak wave and the oven load where enabled.
+- The For Approval cards show departure or pickup, deposit and payment channel, balance, items, promo, and freebies. Confirm Order is an Owner action. New unverified digital deposits appear in the Owner's Web Dashboard and Mobile alerts with a link to DP & Walk-In Tracker.
+- Customer confirmations, verification messages, and follow-ups omit internal Remarks. The Defrost list shows unit totals in its Whole Lechon and Belly headers on both clients.
+- Kitchen Pits & Batches retains Roasting Branches and shows a read-only Schedule Rules Reference. Daily Sheets prepares the clean export only when Print / PDF or Save as Image is requested.
+
 ### Unified Date-Driven Promo Campaigns & Multi-Pig Split Promos
 
 - **Date-Driven Promo Campaigns CMS:** `PromoPackages` adds nullable `StartDate` and `EndDate` (`date`) columns and `SeasonScope = "DateRange"` (requiring `StartDate <= EndDate` and clearing dates on non-`DateRange` scopes). `GET /api/promos/for-date` (and `GET /api/promos/resolve`) resolves active Whole Lechon offers in strict 4-tier priority: (1) Peak Dates (`Dec 24, 25, 31`: `DecemberPeak` + eligible `AllowOnPeakDates` packages), (2) Active `DateRange` covering the date + `AllDates`, (3) `DecemberRegular` (`Dec 1–23, 26–30`) + `AllDates`, and (4) `Regular` fallback + `AllDates`. All CMS writes—including `POST /api/promos/clone-campaign` for cloning a campaign into `DateRange` (e.g., January 2027) or `Regular` with unique codes and untouched sources—remain strictly `Owner`-only (`403 Forbidden` for Cashiers).

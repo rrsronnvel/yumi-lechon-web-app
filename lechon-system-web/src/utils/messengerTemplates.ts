@@ -163,7 +163,6 @@ ${baseAddress}${landmarkLine}
 
 📋 ORDER SUMMARY:
 ${itemsList}${freebiesLine}
-${order.remarks ? `Bilin/Remarks: ${order.remarks}\n` : ""}
 💰 FINANCIAL SUMMARY:
 • Lechon & Items: ₱${subtotal.toLocaleString()}
 • Delivery Fee: ₱${deliveryFee.toLocaleString()}
@@ -203,6 +202,22 @@ ${locationLine}
 
 Paki-reply po ng "CONFIRMED" kung tama po ang lahat para masalang po namin ng tama. Salamat po!`;
 };
+
+export function generateDownpaymentFollowUp(order: {
+  id: number;
+  orderReference?: string;
+  customerName: string;
+  itemsSummary?: string;
+  attentionFlags: readonly string[];
+}, schedule: string): string {
+  const tasks: string[] = order.attentionFlags.filter((flag) => flag !== "No DP").map((flag) => {
+    if (flag === "Time TBD") return "confirm the time";
+    if (flag === "No Location") return "share the delivery address";
+    return "confirm the remaining order details";
+  });
+  tasks.push("send your downpayment to confirm the reservation");
+  return `Hi ${order.customerName}! We're following up on order #${order.orderReference || order.id} for ${schedule} (${order.itemsSummary || "your reservation"}). Could you please ${tasks.join(", and ")}? Thank you!`;
+}
 
 export const generateDispatchNotification = (
   order: TemplateOrderData,
@@ -371,6 +386,7 @@ export const generateDefrostRosterMessage = (
   const dateLabel = validDate.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
+    timeZone: "Asia/Manila",
   });
 
   const wholeLechonLines: string[] = [];
@@ -421,13 +437,9 @@ export const generateDefrostRosterMessage = (
 
   const sections: string[] = [`Ito po mga ilalabas para bukas, ${dateLabel}`];
 
-  if (wholeLechonLines.length > 0) {
-    sections.push(`Whole Lechon\n${wholeLechonLines.join("\n")}`);
-  }
-
-  if (bellyLines.length > 0) {
-    sections.push(`Belly\n${bellyLines.join("\n")}`);
-  }
-
+  sections.push(
+    ["Whole Lechon (Total: " + wholeLechonLines.length + ")", ...wholeLechonLines].join("\n"),
+    ["Belly (Total: " + bellyLines.length + ")", ...bellyLines].join("\n"),
+  );
   return sections.join("\n\n");
 };

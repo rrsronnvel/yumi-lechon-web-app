@@ -69,7 +69,13 @@ it("opens a dated draft directly for editing and excludes it from print and the 
     static createObjectURL = () => "blob:test";
     static revokeObjectURL = () => undefined;
   });
-  const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  let finishDownload!: () => void;
+  const downloaded = new Promise<void>((resolve) => { finishDownload = resolve; });
+  const clickDownload = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(finishDownload);
+  const print = vi.spyOn(window, "print").mockImplementation(() => {
+    expect(container.querySelector('[data-export-header="true"]')?.parentElement?.textContent).toContain("Scheduled Pickup");
+    window.dispatchEvent(new Event("afterprint"));
+  });
   toPng.mockResolvedValue("data:image/png;base64,");
 
   try {
@@ -98,18 +104,26 @@ it("opens a dated draft directly for editing and excludes it from print and the 
     await act(async () => findButton("Edit / Complete").click());
     expect(panel.querySelector('[role="dialog"]')?.textContent).toBe("Editing order 21");
 
+    expect(container.querySelector('[data-export-header="true"]')).toBeNull();
+    await act(async () => findButton("Print / PDF").click());
+    expect(print).toHaveBeenCalledOnce();
+    expect(container.querySelector('[data-export-header="true"]')).toBeNull();
+
     await act(async () => findButton("Save as Image").click());
+    await act(async () => { await downloaded; });
+    expect(clickDownload).toHaveBeenCalledOnce();
     const [capture, options] = toPng.mock.calls[0];
     expect(capture.textContent).toContain("Scheduled Pickup");
     expect(capture.contains(panel)).toBe(false);
     expect(capture.textContent).not.toContain("110526-021");
     expect(options).toMatchObject({ width: 1920, height: 1080, pixelRatio: 2 });
-    expect(clickDownload).toHaveBeenCalledOnce();
+    expect(container.querySelector('[data-export-header="true"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     queryClient.clear();
     container.remove();
     clickDownload.mockRestore();
+    print.mockRestore();
     vi.unstubAllGlobals();
   }
 });

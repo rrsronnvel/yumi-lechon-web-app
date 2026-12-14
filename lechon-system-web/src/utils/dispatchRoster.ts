@@ -246,7 +246,7 @@ const normalizeReference = (value?: string) => value?.trim().replace(/^#/, "").t
 const sameClock = (left?: string | null, right?: string | null) =>
   Boolean(left && right && left.slice(0, 16) === right.slice(0, 16));
 
-export function kitchenPoleKey(row: RenderedKitchenRow) {
+export function kitchenPoleKey(row: Pick<RenderedKitchenRow, "item" | "isLockedHost" | "isLockedBelly" | "bellyPolePosition">) {
   if (row.isLockedHost || row.isLockedBelly) return `pole-${row.item.piggybackLink?.groupKey ?? row.item.piggybackLink?.id}`;
   if (row.bellyPolePosition) return `belly-pole-${kitchenBellyPoleKey(row.item)}`;
 }

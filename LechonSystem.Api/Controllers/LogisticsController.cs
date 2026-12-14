@@ -132,6 +132,13 @@ namespace LechonSystem.Api.Controllers
             }
         }
 
+        [HttpGet("downpayments/unverified-digital-status")]
+        [Authorize(Roles = "Owner")]
+        public async Task<ActionResult<UnverifiedDigitalDpStatusDto>> GetUnverifiedDigitalDpStatus(CancellationToken cancellationToken)
+        {
+            return Ok(await _logisticsService.GetUnverifiedDigitalDpStatusAsync(cancellationToken));
+        }
+
         [HttpGet("downpayments")]
         public async Task<IActionResult> GetDownpayments()
         {

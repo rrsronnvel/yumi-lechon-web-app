@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   usePendingSettlements,
   usePendingPickupsQuery,
@@ -108,7 +109,14 @@ export default function ManifestPage() {
     useDownpaymentsQuery();
   const revertCustodyMutation = useRevertCustodyMutation();
 
-  const [activeTab, setActiveTab] = useState("riders");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab") ?? "";
+  const activeTab = ["riders", "pickups", "lalamove", "downpayments"].includes(requestedTab) ? requestedTab : "riders";
+  const setActiveTab = (tab: string) => {
+    const params = new URLSearchParams(searchParams);
+    params.set("tab", tab);
+    setSearchParams(params, { replace: true });
+  };
   const canCollectRiderShortages = isOwner || user?.role === "Cashier";
   const { data: openRiderShortages = [] } = useOpenRiderShortages(activeTab === "riders" && canCollectRiderShortages);
   const [shortageToCollect, setShortageToCollect] = useState<RiderShortage | null>(null);

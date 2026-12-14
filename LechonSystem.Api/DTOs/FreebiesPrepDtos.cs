@@ -18,7 +18,7 @@ public class FreebiesPrepResponseDto
 }
 
 /// <summary>
-/// Section 1: Morning Aggregate Prep Board across 8 high-contrast side-dish cards
+/// Section 1: Totals and departure batches across all side dishes
 /// </summary>
 public class FreebiesPrepSummaryDto
 {
@@ -38,12 +38,44 @@ public class FreebiesPrepSummaryDto
 /// <summary>
 /// Granular count breakdown for an individual prep item card (Pancit, Palabok, Spaghetti, Puto)
 /// </summary>
-public class FreebieItemSummaryDto
+public sealed record FreebiePrepBatchDto(string Key, string Label, int Count);
+
+public abstract class FreebiePrepTimingDto
+{
+    private static readonly string[] BatchLabels =
+        ["≤ 9:00 AM", "9:01–11:00 AM", "11:01–12:00 PM", "12:01–2:00 PM", "2:01–4:00 PM", "4:01 PM+"];
+    private readonly int[] _batchCounts = new int[BatchLabels.Length];
+
+    public int MorningCount { get; set; }
+    public int AfternoonCount { get; set; }
+    public IReadOnlyList<FreebiePrepBatchDto> Batches => BatchLabels
+        .Select((label, index) => new FreebiePrepBatchDto($"B{index + 1}", label, _batchCounts[index]))
+        .ToArray();
+
+    internal void AddTiming(int quantity, DateTime? timeNeeded, bool isTimeTbd)
+    {
+        var time = timeNeeded?.TimeOfDay;
+        var index = isTimeTbd || !time.HasValue ? 5 : time.Value.TotalMinutes switch
+        {
+            < 541 => 0,
+            < 661 => 1,
+            < 721 => 2,
+            < 841 => 3,
+            < 961 => 4,
+            _ => 5
+        };
+        _batchCounts[index] += quantity;
+        if (time < TimeSpan.FromMinutes(751))
+            MorningCount += quantity;
+        else
+            AfternoonCount += quantity;
+    }
+}
+
+public class FreebieItemSummaryDto : FreebiePrepTimingDto
 {
     public virtual int Total => Freebies + PaidAddOns + Paluto;
     public int TotalCount => Total;
-    public int MorningCount { get; set; }
-    public int AfternoonCount { get; set; }
     public int Freebies { get; set; }
     public int PaidAddOns { get; set; }
     public int Paluto { get; set; }
@@ -87,12 +119,10 @@ public class CokeSummaryDto : FreebieItemSummaryDto
 /// <summary>
 /// Breakdown for Raw Innards (Hilaw - Lamang Loob)
 /// </summary>
-public class RawInnardsSummaryDto
+public class RawInnardsSummaryDto : FreebiePrepTimingDto
 {
     public int Total => Bags + PaidAddOns + Paluto;
     public int TotalCount => Total;
-    public int MorningCount { get; set; }
-    public int AfternoonCount { get; set; }
     public int Bags { get; set; }
     public int Freebies => Bags;
     public int PaidAddOns { get; set; }

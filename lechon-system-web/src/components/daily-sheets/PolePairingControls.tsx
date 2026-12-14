@@ -1,9 +1,11 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Popover } from "@base-ui/react/popover";
 import { X } from "lucide-react";
 import { toast } from "sonner";
 import axios from "axios";
 import {
+  poleMutationKey,
   useCreatePiggybackLinkMutation,
   useDeleteBellyPoleGroupMutation,
   useDeletePiggybackLinkMutation,
@@ -27,6 +29,23 @@ function extractErrorMessage(error: unknown, fallback: string) {
     return error.response?.data?.message || error.response?.data?.title || error.message || fallback;
   }
   return error instanceof Error ? error.message : fallback;
+}
+
+function usePoleAction(setOpen: (open: boolean) => void) {
+  const client = useQueryClient();
+  const pending = useRef(false);
+  return async (action: () => Promise<void>, errorMessage: string) => {
+    if (pending.current || client.isMutating({ mutationKey: poleMutationKey })) return;
+    pending.current = true;
+    setOpen(false);
+    try {
+      await action();
+    } catch (error) {
+      toast.error(extractErrorMessage(error, errorMessage));
+    } finally {
+      pending.current = false;
+    }
+  };
 }
 
 const getUnitIndex = (item: RoastingScheduleItem) => item.orderUnitIndex ?? item.unitIndex ?? 1;
@@ -96,7 +115,7 @@ function BellyCandidatesList({
   isBusy: boolean;
   onSelect: (candidate: BellyPoleCandidateDto) => Promise<void>;
 }) {
-  const visible = candidates.filter((c) => !c.requiresOwnerSqueeze || isOwner);
+  const visible = useMemo(() => candidates.filter((c) => !c.requiresOwnerSqueeze || isOwner), [candidates, isOwner]);
   if (visible.length === 0) return null;
 
   return (
@@ -156,6 +175,7 @@ export function LockedPoleBadgeControl({
   bellyPriority: number | null;
 }) {
   const [open, setOpen] = useState(false);
+  const runAction = usePoleAction(setOpen);
   const deleteLink = useDeletePiggybackLinkMutation();
   const palette = getPoleColorPalette(link.poleLabel);
   const resolvedHostP = hostPriority ?? link.hostPriority ?? "?";
@@ -199,13 +219,10 @@ export function LockedPoleBadgeControl({
   }
 
   const handleUnlink = async () => {
-    try {
+    await runAction(async () => {
       await deleteLink.mutateAsync(link.id);
       toast.success(`Unlinked ${link.poleLabel} and restored original Tahi & Salang times.`);
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not unlink steel pole."));
-    }
+    }, "Could not unlink steel pole.");
   };
 
   return (
@@ -213,6 +230,7 @@ export function LockedPoleBadgeControl({
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger
           type="button"
+          disabled={deleteLink.isPending}
           style={pillStyle}
           title={`${hoverSummary} — Click to manage or unlink`}
           className={cn(
@@ -284,6 +302,7 @@ export function BellyPoleBadgeControl({
   isOwner?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const runAction = usePoleAction(setOpen);
   const upsertGroup = useUpsertBellyPoleGroupMutation();
   const deleteGroup = useDeleteBellyPoleGroupMutation();
   const removeMember = useRemoveBellyFromPoleGroupMutation();
@@ -367,21 +386,18 @@ export function BellyPoleBadgeControl({
     }));
 
   const handleLockAuto = async () => {
-    try {
+    await runAction(async () => {
       const saved = await upsertGroup.mutateAsync({
         scheduleDate,
         groupId: null,
         members: toMemberRefs(group.members),
       });
       toast.success(`Locked ${saved.poleLabel} (${saved.memberCount}/${saved.safeCapacity} Bellies · 1 Pit).`);
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not lock Belly-Only steel pole."));
-    }
+    }, "Could not lock Belly-Only steel pole.");
   };
 
   const handleAddFromCandidate = async (candidate: BellyPoleCandidateDto) => {
-    try {
+    await runAction(async () => {
       const saved = await upsertGroup.mutateAsync({
         scheduleDate,
         groupId: group.isLocked ? (group.groupId ?? null) : null,
@@ -390,40 +406,35 @@ export function BellyPoleBadgeControl({
       toast.success(
         `Updated ${saved.poleLabel} (${saved.memberCount}/${saved.isSqueeze ? saved.maxSqueezeCapacity : saved.safeCapacity}${saved.isSqueeze ? " Squeeze" : ""}).`,
       );
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not add belly to steel pole."));
-    }
+    }, "Could not add belly to steel pole.");
   };
 
   const handleUnlinkThisBelly = async () => {
-    if (!item.orderId) return;
-    try {
+    const orderId = item.orderId;
+    if (!orderId) return;
+    await runAction(async () => {
       if (group.isLocked && group.groupId) {
         await removeMember.mutateAsync({
           groupId: group.groupId,
-          bellyOrderId: item.orderId,
+          bellyOrderId: orderId,
           bellyUnitIndex: unitIndex,
           optOutAutoGroup: true,
         });
       } else {
         await setOptOut.mutateAsync({
           scheduleDate,
-          bellyOrderId: item.orderId,
+          bellyOrderId: orderId,
           bellyUnitIndex: unitIndex,
           bellyScheduleId: item.id,
           isOptedOut: true,
         });
       }
       toast.success(`Unlinked this belly from ${group.poleLabel} and restored baseline timings.`);
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not unlink belly."));
-    }
+    }, "Could not unlink belly.");
   };
 
   const handleUngroupAll = async () => {
-    try {
+    await runAction(async () => {
       if (group.isLocked && group.groupId) {
         await deleteGroup.mutateAsync({ groupId: group.groupId, optOutAutoGroup: true });
       } else {
@@ -437,20 +448,18 @@ export function BellyPoleBadgeControl({
         });
       }
       toast.success(`Ungrouped all bellies in ${group.poleLabel} and restored baseline timings.`);
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not ungroup Belly-Only steel pole."));
-    }
+    }, "Could not ungroup Belly-Only steel pole.");
   };
 
   const handleSwitchToHost = async (candidate: PiggybackCandidate) => {
-    if (!item.orderId) return;
-    try {
+    const orderId = item.orderId;
+    if (!orderId) return;
+    await runAction(async () => {
       const created = await createPiggybackLink.mutateAsync({
         scheduleDate,
         hostOrderId: candidate.hostOrderId,
         hostHeadIndex: candidate.hostHeadIndex,
-        bellyOrderId: item.orderId,
+        bellyOrderId: orderId,
         bellyUnitIndex: unitIndex,
         hostScheduleId: candidate.hostScheduleId,
         bellyScheduleId: item.id,
@@ -458,10 +467,7 @@ export function BellyPoleBadgeControl({
       toast.success(
         `Switched belly onto ${created.poleLabel} with ${candidate.hostSize} (#${candidate.hostOrderReference}).`,
       );
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not switch belly to ≤M Whole host."));
-    }
+    }, "Could not switch belly to ≤M Whole host.");
   };
 
   return (
@@ -469,6 +475,7 @@ export function BellyPoleBadgeControl({
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger
           type="button"
+          disabled={isBusy}
           style={pillStyle}
           title={`${hoverSummary} — Click to manage Belly-Only pole`}
           className={cn(
@@ -582,12 +589,16 @@ export function BellyPolePickerControl({
   isOwner?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const runAction = usePoleAction(setOpen);
   const createLink = useCreatePiggybackLinkMutation();
   const setStandalone = useSetStandaloneBellyMutation();
   const upsertBellyGroup = useUpsertBellyPoleGroupMutation();
   const setBellyOptOut = useSetBellyAutoGroupOptOutMutation();
 
-  const visibleBellyCandidates = bellyCandidates.filter((c) => !c.requiresOwnerSqueeze || isOwner);
+  const visibleBellyCandidates = useMemo(
+    () => bellyCandidates.filter((candidate) => !candidate.requiresOwnerSqueeze || isOwner),
+    [bellyCandidates, isOwner],
+  );
   const isOptedOutAuto = Boolean(item.isBellyAutoGroupOptedOut);
   const hasAnyOptions = candidates.length > 0 || visibleBellyCandidates.length > 0 || isOptedOutAuto;
 
@@ -624,7 +635,7 @@ export function BellyPolePickerControl({
     : "border border-dashed border-indigo-400 bg-indigo-50/80 text-indigo-950 hover:bg-indigo-100";
 
   const handlePair = async (candidate: PiggybackCandidate) => {
-    try {
+    await runAction(async () => {
       const created = await createLink.mutateAsync({
         scheduleDate,
         hostOrderId: candidate.hostOrderId,
@@ -637,14 +648,11 @@ export function BellyPolePickerControl({
       toast.success(
         `Locked ${created.poleLabel} (${candidate.hostSize} + ${item.size || "Belly"}) at ${formatCapacityTime(created.syncedSalangTime, true)}.`,
       );
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not pair steel pole."));
-    }
+    }, "Could not pair steel pole.");
   };
 
   const handleGroupBellies = async (candidate: BellyPoleCandidateDto) => {
-    try {
+    await runAction(async () => {
       const saved = await upsertBellyGroup.mutateAsync({
         scheduleDate,
         groupId: candidate.targetGroupId ?? null,
@@ -657,14 +665,11 @@ export function BellyPolePickerControl({
       toast.success(
         `Locked ${saved.poleLabel} (${saved.memberCount}/${saved.isSqueeze ? saved.maxSqueezeCapacity : saved.safeCapacity} Bellies · 1 Pit).`,
       );
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not group bellies on steel pole."));
-    }
+    }, "Could not group bellies on steel pole.");
   };
 
   const handleReenableAuto = async () => {
-    try {
+    await runAction(async () => {
       await setBellyOptOut.mutateAsync({
         scheduleDate,
         bellyOrderId: item.orderId!,
@@ -673,14 +678,11 @@ export function BellyPolePickerControl({
         isOptedOut: false,
       });
       toast.success("Re-enabled automatic Belly-Only steel-pole grouping.");
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not re-enable auto belly grouping."));
-    }
+    }, "Could not re-enable auto belly grouping.");
   };
 
   const handleStandaloneToggle = async (nextStandalone: boolean) => {
-    try {
+    await runAction(async () => {
       await setStandalone.mutateAsync({
         scheduleDate,
         bellyOrderId: item.orderId!,
@@ -693,10 +695,7 @@ export function BellyPolePickerControl({
           ? "Marked as Standalone Belly Pole."
           : "Cleared Standalone Belly flag.",
       );
-      setOpen(false);
-    } catch (error) {
-      toast.error(extractErrorMessage(error, "Could not update standalone belly status."));
-    }
+    }, "Could not update standalone belly status.");
   };
 
   return (
@@ -704,6 +703,7 @@ export function BellyPolePickerControl({
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger
           type="button"
+          disabled={isBusy}
           className={cn(
             "inline-block max-w-full min-h-[24px] cursor-pointer rounded px-1.5 py-0.5 text-[9.5px] font-bold leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-slate-900",
             triggerClass,

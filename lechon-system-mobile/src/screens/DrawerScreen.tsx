@@ -1059,7 +1059,10 @@ function drawerRowKey(row: DrawerListRow): string {
   return row.kind + '-' + row.item.orderId;
 }
 
-export default function DrawerScreen({ isActive = true }: { isActive?: boolean }) {
+export default function DrawerScreen({ isActive = true, downpaymentOpenRequest = 0 }: {
+  isActive?: boolean;
+  downpaymentOpenRequest?: number;
+}) {
   const { user, isOwner } = useAuth();
 
   const [activeTab, setActiveTab] = useState<DrawerTabKey>(
@@ -1070,6 +1073,14 @@ export default function DrawerScreen({ isActive = true }: { isActive?: boolean }
   const debouncedSearch = useDebouncedSearch(searchQuery);
   const normalizedSearch = debouncedSearch.toLowerCase();
   const [dpFilter, setDpFilter] = useState<DpFilterKey>('unremitted');
+  useEffect(() => {
+    if (downpaymentOpenRequest > 0) {
+      setActiveTab('downpayments');
+      setDpFilter('unremitted');
+      setSearchQuery('');
+    }
+  }, [downpaymentOpenRequest]);
+
   const [visibleCount, setVisibleCount] = useState(DRAWER_PAGE_SIZE);
   const [shortageVisibleCount, setShortageVisibleCount] = useState(DRAWER_PAGE_SIZE);
   const listRef = useRef<FlatList<DrawerListRow>>(null);

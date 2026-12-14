@@ -1,5 +1,5 @@
-import { useState, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { useState, useMemo, useEffect, useRef } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import apiClient from "@/services/apiClient";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
@@ -10,6 +10,7 @@ import {
   useDefrostRoster,
   useRenegotiationTasks,
   usePendingOwnerConfirmations,
+  useUnverifiedDigitalDpStatus,
   useConfirmOwnerOrderMutation,
 } from "@/hooks/useDashboard";
 import { usePendingSettlements, PendingSettlementDrop } from "@/hooks/useManifest";
@@ -17,7 +18,7 @@ import { useOrderDetails } from "@/hooks/useOrderDetails";
 import { useLogPayment } from "@/hooks/useLogPayment";
 import { useInventoryBalances } from "@/hooks/useInventory";
 import { useMenuCategories } from "@/hooks/useCms";
-import { sanitizeFreebiesSummary } from "@/utils/freebiesHelper";
+import { PendingOwnerApprovalCard } from "@/components/dashboard/PendingOwnerApprovalCard";
 import { attentionLabels, getAttentionUrgency } from "@/utils/orderAttention";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { OrderCalendarModal } from "@/components/dashboard/OrderCalendarModal";
@@ -64,6 +65,7 @@ import OrderForm from "@/components/ui/orders/OrderForm";
 import { Plus, FileText, Copy, Lock } from "lucide-react";
 import {
   generateVerificationReminder,
+  generateDownpaymentFollowUp,
   generateDefrostRosterMessage,
   TemplateOrderData,
 } from "@/utils/messengerTemplates";
@@ -74,6 +76,7 @@ const NON_CARCASS_ADDON_PATTERN =
 export default function DashboardPage() {
   const queryClient = useQueryClient();
   const { isOwner } = useAuth();
+  const navigate = useNavigate();
 
   // Dialog State for POS Order Entry
   const [isOrderModalOpen, setIsOrderModalOpen] = useState(false);
@@ -167,6 +170,22 @@ export default function DashboardPage() {
   const { data: renegotiations } = useRenegotiationTasks();
   const { data: pendingOwnerConfirmations = [] } =
     usePendingOwnerConfirmations();
+  const { data: digitalDpStatus } = useUnverifiedDigitalDpStatus();
+  const latestDigitalDp = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!isOwner) {
+      latestDigitalDp.current = undefined;
+      return;
+    }
+    if (!digitalDpStatus) return;
+    const paymentId = digitalDpStatus.latestPaymentLogId ?? 0;
+    if (latestDigitalDp.current !== undefined && paymentId > latestDigitalDp.current) {
+      toast.info("New digital downpayment to verify", {
+        action: { label: "DP & Walk-In Tracker", onClick: () => navigate("/manifest?tab=downpayments") },
+      });
+    }
+    latestDigitalDp.current = Math.max(latestDigitalDp.current ?? 0, paymentId);
+  }, [digitalDpStatus, isOwner, navigate]);
   const confirmOwnerMutation = useConfirmOwnerOrderMutation();
   const { data: inventoryBalances = [] } = useInventoryBalances();
   const { data: menuCategories = [] } = useMenuCategories();
@@ -617,6 +636,13 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {isOwner && !!digitalDpStatus?.unverifiedDigitalDpCount && (
+          <Link to="/manifest?tab=downpayments" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-bold text-amber-950">
+            <span>{digitalDpStatus.unverifiedDigitalDpCount} digital downpayment{digitalDpStatus.unverifiedDigitalDpCount === 1 ? "" : "s"} to verify</span>
+            <span className="underline">DP &amp; Walk-In Tracker →</span>
+          </Link>
+        )}
+
         {/* 🚨 PRIORITY 1: Pending Confirmations (Collapses completely to null when 0) */}
         {pendingOwnerConfirmations.length > 0 && (
           <Card className="bg-amber-50/60 border-t-4 border-t-amber-500 border-amber-200 shadow-sm rounded-xl">
@@ -635,81 +661,17 @@ export default function DashboardPage() {
             </CardHeader>
             <CardContent className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {pendingOwnerConfirmations.map((item) => (
-                <div
+                <PendingOwnerApprovalCard
                   key={item.orderId}
-                  className="rounded-xl border border-amber-300 bg-white p-4 space-y-2"
-                >
-                  <div className="flex justify-between gap-3">
-                    <div>
-                      <div className="font-bold text-stone-900">
-                        #{item.orderReference} • {item.customerName}
-                        <span className="ml-1.5 inline-flex align-middle">
-                          <WalkInBadge
-                            source={item.source}
-                            customerName={item.customerName}
-                            facebookName={item.facebookName}
-                          />
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-stone-500">
-                        Encoded by {item.createdBy}
-                        {item.targetDeliveryTime
-                          ? ` • ${new Date(item.targetDeliveryTime).toLocaleString()}`
-                          : " • Date pending"}
-                      </div>
-                    </div>
-                    <span className="font-mono font-bold text-emerald-700">
-                      ₱{item.grandTotal.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="text-xs text-stone-700">{item.itemsSummary}</div>
-                  {sanitizeFreebiesSummary(item.freebiesSummary) && (
-                    <Badge
-                      variant="outline"
-                      className={`text-[10px] font-semibold ${
-                        sanitizeFreebiesSummary(item.freebiesSummary)?.includes("🚫 No")
-                          ? "bg-rose-100 text-rose-800 border-rose-300"
-                          : sanitizeFreebiesSummary(item.freebiesSummary)?.includes("Raw Innards") ||
-                              sanitizeFreebiesSummary(item.freebiesSummary)?.includes(":")
-                            ? "bg-amber-100 text-amber-900 border-amber-300"
-                            : "bg-emerald-100 text-emerald-800 border-emerald-300"
-                      }`}
-                    >
-                      {sanitizeFreebiesSummary(item.freebiesSummary)}
-                    </Badge>
-                  )}
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-lg bg-stone-50 p-2">
-                      Delivery Fee: ₱{item.deliveryFee.toLocaleString()}
-                    </div>
-                    <div className="rounded-lg bg-emerald-50 p-2 text-emerald-900">
-                      DP: ₱{item.downpayment.toLocaleString()} •{" "}
-                      {item.downpaymentMethod === "Cash"
-                        ? "💵"
-                        : item.downpaymentMethod === "GCash"
-                          ? "📱"
-                          : item.downpaymentMethod === "Maya"
-                            ? "💚"
-                            : item.downpaymentMethod === "Bank Transfer"
-                              ? "🏦"
-                              : "—"}{" "}
-                      {item.downpaymentMethod}
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    disabled={!isOwner || confirmOwnerMutation.isPending}
-                    onClick={() =>
-                      confirmOwnerMutation.mutate(item.orderId, {
-                        onSuccess: () => toast.success("Order confirmed by Owner."),
-                        onError: () => toast.error("Could not confirm this order."),
-                      })
-                    }
-                    className="w-full h-9 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                  >
-                    ✅ Confirm Order
-                  </Button>
-                </div>
+                  order={item}
+                  canConfirm={isOwner}
+                  isConfirming={confirmOwnerMutation.isPending}
+                  onView={() => handleEditClick(item.orderId)}
+                  onConfirm={() => confirmOwnerMutation.mutate(item.orderId, {
+                    onSuccess: () => toast.success("Order confirmed by Owner."),
+                    onError: () => toast.error("Could not confirm this order."),
+                  })}
+                />
               ))}
             </CardContent>
           </Card>
@@ -752,14 +714,8 @@ export default function DashboardPage() {
                       const copyReminder = async () => {
                         const date = new Date(item.targetDeliveryTime);
                         const schedule = flags.includes("Time TBD") ? date.toLocaleDateString() : date.toLocaleString();
-                        const followUp: string[] = flags.filter((flag) => flag !== "No DP").map((flag) => {
-                          if (flag === "Time TBD") return "confirm the time";
-                          if (flag === "No Location") return "share the delivery address";
-                          return "confirm the remaining order details";
-                        });
-                        followUp.push("send your downpayment to confirm the reservation");
                         try {
-                          await navigator.clipboard.writeText(`Hi ${item.customerName}! We're following up on order #${item.orderReference || item.id} for ${schedule} (${item.itemsSummary || "your reservation"}). Could you please ${followUp.join(", and ")}? Thank you!`);
+                          await navigator.clipboard.writeText(generateDownpaymentFollowUp(item, schedule));
                           toast.success("Reminder copied.");
                         } catch {
                           toast.error("Could not copy the reminder.");
@@ -868,7 +824,7 @@ export default function DashboardPage() {
                   disabled={!unifiedRoster || unifiedRoster.length === 0}
                   onClick={() => {
                     navigator.clipboard.writeText(
-                      generateDefrostRosterMessage(unifiedRoster)
+                      generateDefrostRosterMessage(defrost ?? [])
                     );
                     toast.success("Defrost list copied for Messenger!");
                   }}

@@ -19,6 +19,7 @@ namespace LechonSystem.Api.Services
         Task<IEnumerable<PendingLalamoveSettlementDto>> GetPendingLalamoveSettlementsAsync();
         Task<bool> ConfirmLalamoveReleaseAsync(int orderId);
         Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync();
+        Task<UnverifiedDigitalDpStatusDto> GetUnverifiedDigitalDpStatusAsync(CancellationToken cancellationToken);
         Task<DownpaymentTrackerItemDto> ToggleDownpaymentRemittanceAsync(int orderId, string currentUser);
         Task<DownpaymentTrackerItemDto> TogglePaymentLogRemittanceAsync(int paymentLogId, string currentUser);
 

@@ -8,6 +8,7 @@ import DrawerScreen from '../screens/DrawerScreen';
 import {
   useDefrostRosterQuery,
   usePendingOwnerConfirmationsQuery,
+  useUnverifiedDigitalDpStatusQuery,
 } from '../hooks/useFloorAction';
 import { useNotifications } from '../hooks/useNotifications';
 
@@ -33,6 +34,8 @@ export default function MainShell() {
     visited: Record<ActiveTab, boolean>;
   }>({ activeTab: 'orders', visited: { orders: true, pos: false, drawer: false } });
   const { data: ownerConfirmations } = usePendingOwnerConfirmationsQuery();
+  const { data: digitalDpStatus } = useUnverifiedDigitalDpStatusQuery();
+  const [downpaymentOpenRequest, setDownpaymentOpenRequest] = useState(0);
   const { data: defrostRoster } = useDefrostRosterQuery();
   const rushDefrostIds = useMemo(
     () => (defrostRoster ?? [])
@@ -40,13 +43,6 @@ export default function MainShell() {
       .map((item) => [item.orderId, item.itemCategoryId].join(':')),
     [defrostRoster],
   );
-  const { alertsActive, usesInAppFallback, sendTestNotification } = useNotifications({
-    isAuthenticated,
-    isOwner,
-    pendingOwnerConfirmations: ownerConfirmations?.length ?? 0,
-    rushDefrostIds,
-  });
-
   const showTab = useCallback((tab: ActiveTab) => {
     Keyboard.dismiss();
     setTabs((current) => current.activeTab === tab
@@ -54,6 +50,21 @@ export default function MainShell() {
       : { activeTab: tab, visited: { ...current.visited, [tab]: true } });
   }, []);
   const openOrders = useCallback(() => showTab('orders'), [showTab]);
+
+  const openDownpaymentTracker = useCallback(() => {
+    setDownpaymentOpenRequest((count) => count + 1);
+    showTab('drawer');
+  }, [showTab]);
+
+  const { alertsActive, usesInAppFallback, sendTestNotification } = useNotifications({
+    isAuthenticated,
+    isOwner,
+    pendingOwnerConfirmations: ownerConfirmations?.length ?? 0,
+    rushDefrostIds,
+    latestUnverifiedDigitalDpId: digitalDpStatus?.latestPaymentLogId,
+    openDownpaymentTracker,
+  });
+
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right', 'bottom']}>
@@ -108,6 +119,14 @@ export default function MainShell() {
         </View>
       </View>
 
+      {isOwner && !!digitalDpStatus?.unverifiedDigitalDpCount && (
+        <Pressable style={styles.dpAlert} onPress={openDownpaymentTracker} accessibilityRole="button">
+          <Text style={styles.dpAlertText}>
+            {digitalDpStatus.unverifiedDigitalDpCount} digital DP to verify · DP &amp; Walk-In Tracker →
+          </Text>
+        </Pressable>
+      )}
+
       {/* Main Content Viewport */}
       <View style={styles.contentViewport}>
         {visited.orders && (
@@ -127,7 +146,7 @@ export default function MainShell() {
         )}
         {visited.drawer && (
           <TabPanel active={activeTab === 'drawer'}>
-            <DrawerScreen isActive={activeTab === 'drawer'} />
+            <DrawerScreen isActive={activeTab === 'drawer'} downpaymentOpenRequest={downpaymentOpenRequest} />
           </TabPanel>
         )}
       </View>
@@ -300,6 +319,16 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
     color: '#E7E5E4',
+  },
+  dpAlert: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    backgroundColor: '#FEF3C7',
+  },
+  dpAlertText: {
+    fontSize: 12,
+    color: '#78350F',
+    fontWeight: '800',
   },
   contentViewport: {
     flex: 1,

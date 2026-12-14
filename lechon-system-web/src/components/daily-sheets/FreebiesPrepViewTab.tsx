@@ -13,6 +13,7 @@ import {
   useDeletePrepRequestMutation,
   FreebiePrepRosterRowDto,
   PackItemPillDto,
+  type FreebiePrepBatch,
 } from "@/hooks/useFreebiesPrep";
 import { Button } from "@/components/ui/button";
 import { formatPromoBadge, parsePromoSplits } from "@/utils/freebiesHelper";
@@ -35,17 +36,14 @@ export interface FreebiesPrepViewTabProps {
   showFooter?: boolean;
 }
 
-interface ShiftCountSummary {
-  morningCount: number;
-  afternoonCount: number;
-}
+const batchLabels = ["≤ 9:00 AM", "9:01–11:00 AM", "11:01–12:00 PM", "12:01–2:00 PM", "2:01–4:00 PM", "4:01 PM+"];
 
 interface PrepCategoryCard {
   key: string;
   title: string;
   total: number;
   unit: string;
-  counts: ShiftCountSummary;
+  batches?: FreebiePrepBatch[];
   line1: string;
   line2: string;
   warningLine?: string | null;
@@ -62,51 +60,29 @@ type FreebiesTableEntry =
   | { kind: "row"; row: FreebiePrepRosterRowDto; groupKey?: string }
   | { kind: "tbd-divider"; groupKey: string };
 
-function ShiftBreakdown({
-  counts,
-  clean,
-  dedicatedPage,
-}: {
-  counts: ShiftCountSummary;
-  clean: boolean;
-  dedicatedPage: boolean;
-}) {
-  const pillSizeClass = dedicatedPage
-    ? "px-3 py-2 text-sm"
-    : clean
-    ? "px-2 py-1.5 text-xs"
-    : "px-1.5 py-1 text-[8px]";
-  const valueSizeClass = dedicatedPage
-    ? "text-2xl"
-    : clean
-    ? "text-base"
-    : "text-[10px]";
-
+function BatchBreakdown({ batches = [] }: { batches?: FreebiePrepBatch[] }) {
   return (
-    <div
-      className={dedicatedPage ? "mt-3 grid grid-cols-1 gap-2" : "mt-2 grid grid-cols-1 gap-1.5"}
-      aria-label="Morning and afternoon prep split"
-    >
-      <span
-        className={`inline-flex min-w-0 items-center justify-between gap-2 rounded font-black leading-tight ${pillSizeClass} ${
-          clean
-            ? "border-2 border-black bg-amber-100 text-black"
-            : "border border-amber-400 bg-amber-200 text-amber-950"
-        }`}
-      >
-        <span>☀️ AM (≤12:30 PM):</span>
-        <span className={`font-mono font-black ${valueSizeClass}`}>{counts.morningCount ?? 0}</span>
-      </span>
-      <span
-        className={`inline-flex min-w-0 items-center justify-between gap-2 rounded font-black leading-tight ${pillSizeClass} ${
-          clean
-            ? "border-2 border-black bg-sky-100 text-black"
-            : "border border-indigo-400 bg-sky-200 text-indigo-950"
-        }`}
-      >
-        <span>🌤️ PM (12:31 PM+):</span>
-        <span className={`font-mono font-black ${valueSizeClass}`}>{counts.afternoonCount ?? 0}</span>
-      </span>
+    <div className="mt-2 grid gap-1" aria-label="Departure and pickup batches">
+      {batchLabels.map((label, index) => {
+        const key = `B${index + 1}`;
+        const count = batches.find((batch) => batch.key === key)?.count;
+        return (
+          <div
+            key={key}
+            data-prep-batch={key}
+            className={`flex h-6 items-center justify-between gap-1 rounded border px-1.5 text-[10px] font-bold leading-none sm:text-[11px] ${
+              !count
+                ? "border-slate-300 bg-slate-100 text-slate-700 opacity-45"
+                : index < 3
+                  ? "border-amber-300 bg-amber-100 text-amber-950"
+                  : "border-sky-300 bg-sky-100 text-indigo-950"
+            }`}
+          >
+            <span className="whitespace-nowrap">{label}</span>
+            <span className="text-base font-black tabular-nums">{count ?? "—"}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -164,14 +140,14 @@ export function FreebiesPrepViewTab({
       title: "Sarsa (Sauce)",
       total: summary.sarsa.total,
       unit: "bottles",
-      counts: summary.sarsa,
+      batches: summary.sarsa?.batches,
       line1: `${summary.sarsa.wholeFreebies} Whole + ${summary.sarsa.bellyFreebies} Belly`,
       line2: `+${summary.sarsa.paidAddOns} Add-on +${summary.sarsa.paluto} Paluto`,
       warningLine:
         summary.sarsa.noFreebiesSarsaGuaranteed > 0
           ? `(${summary.sarsa.noFreebiesSarsaGuaranteed} Guaranteed for Less ₱2k)`
           : null,
-      editContainerClass: "border border-amber-300 bg-amber-50/70 shadow-xs",
+      editContainerClass: "border-2 border-amber-300 bg-amber-50/70 shadow-xs",
       editTitleClass: "text-amber-900",
       editTotalClass: "text-amber-950",
       editUnitClass: "text-amber-800",
@@ -183,10 +159,10 @@ export function FreebiesPrepViewTab({
       title: "Pancit (Bilao)",
       total: summary.pancit.total,
       unit: "bilaos",
-      counts: summary.pancit,
+      batches: summary.pancit?.batches,
       line1: `${summary.pancit.freebies} Freebies`,
       line2: `+${summary.pancit.paidAddOns} Add-on +${summary.pancit.paluto} Paluto`,
-      editContainerClass: "border border-orange-300 bg-orange-50/70 shadow-xs",
+      editContainerClass: "border-2 border-orange-300 bg-orange-50/70 shadow-xs",
       editTitleClass: "text-orange-900",
       editTotalClass: "text-orange-950",
       editUnitClass: "text-orange-800",
@@ -198,10 +174,10 @@ export function FreebiesPrepViewTab({
       title: "Palabok (Bilao)",
       total: summary.palabok.total,
       unit: "bilaos",
-      counts: summary.palabok,
+      batches: summary.palabok?.batches,
       line1: `${summary.palabok.freebies} Freebies`,
       line2: `+${summary.palabok.paidAddOns} Add-on +${summary.palabok.paluto} Paluto`,
-      editContainerClass: "border border-yellow-400 bg-yellow-50/70 shadow-xs",
+      editContainerClass: "border-2 border-yellow-400 bg-yellow-50/70 shadow-xs",
       editTitleClass: "text-yellow-900",
       editTotalClass: "text-yellow-950",
       editUnitClass: "text-yellow-800",
@@ -213,10 +189,10 @@ export function FreebiesPrepViewTab({
       title: "Spaghetti",
       total: summary.spaghetti.total,
       unit: "bilaos",
-      counts: summary.spaghetti,
+      batches: summary.spaghetti?.batches,
       line1: `${summary.spaghetti.freebies} Freebies`,
       line2: `+${summary.spaghetti.paidAddOns} Add-on +${summary.spaghetti.paluto} Paluto`,
-      editContainerClass: "border border-rose-300 bg-rose-50/70 shadow-xs",
+      editContainerClass: "border-2 border-rose-300 bg-rose-50/70 shadow-xs",
       editTitleClass: "text-rose-900",
       editTotalClass: "text-rose-950",
       editUnitClass: "text-rose-800",
@@ -228,14 +204,14 @@ export function FreebiesPrepViewTab({
       title: "Dinuguan (Cooked)",
       total: summary.dinuguan.total,
       unit: "tubs",
-      counts: summary.dinuguan,
+      batches: summary.dinuguan?.batches,
       line1: `${summary.dinuguan.freebies} Freebies`,
       line2: `+${summary.dinuguan.paidAddOns} Add-on +${summary.dinuguan.paluto} Paluto`,
       warningLine:
         summary.dinuguan.excludedRawInnardsOrders > 0
           ? `⚠️ ${summary.dinuguan.excludedRawInnardsOrders} pig(s) excluded (Raw requested)`
           : null,
-      editContainerClass: "border border-stone-300 bg-stone-100/90 shadow-xs",
+      editContainerClass: "border-2 border-stone-300 bg-stone-100/90 shadow-xs",
       editTitleClass: "text-stone-800",
       editTotalClass: "text-stone-900",
       editUnitClass: "text-stone-700",
@@ -247,10 +223,10 @@ export function FreebiesPrepViewTab({
       title: "Puto (Steamed)",
       total: summary.puto.total,
       unit: "packs",
-      counts: summary.puto,
+      batches: summary.puto?.batches,
       line1: `${summary.puto.freebies} Freebies`,
       line2: `+${summary.puto.paidAddOns} Add-on +${summary.puto.paluto} Paluto`,
-      editContainerClass: "border border-sky-300 bg-sky-50/70 shadow-xs",
+      editContainerClass: "border-2 border-sky-300 bg-sky-50/70 shadow-xs",
       editTitleClass: "text-sky-900",
       editTotalClass: "text-sky-950",
       editUnitClass: "text-sky-800",
@@ -262,10 +238,10 @@ export function FreebiesPrepViewTab({
       title: "1.5L Coke",
       total: summary.coke15L.total,
       unit: "bottles",
-      counts: summary.coke15L,
+      batches: summary.coke15L?.batches,
       line1: `${summary.coke15L.freebies} Free + ${summary.coke15L.bellySwaps} Belly Swaps`,
       line2: `+${summary.coke15L.paidAddOns} Add-on +${summary.coke15L.paluto} Paluto`,
-      editContainerClass: "border border-red-300 bg-red-50/70 shadow-xs",
+      editContainerClass: "border-2 border-red-300 bg-red-50/70 shadow-xs",
       editTitleClass: "text-red-900",
       editTotalClass: "text-red-950",
       editUnitClass: "text-red-800",
@@ -277,7 +253,7 @@ export function FreebiesPrepViewTab({
       title: "🥩 Raw Innards (Hilaw)",
       total: summary.rawInnardsHilaw.total,
       unit: "bags",
-      counts: summary.rawInnardsHilaw,
+      batches: summary.rawInnardsHilaw?.batches,
       line1: "DO NOT COOK AS DINUGUAN",
       line2: `${summary.rawInnardsHilaw.bags} Walang Dinuguan`,
       isRawInnards: true,
@@ -297,10 +273,10 @@ export function FreebiesPrepViewTab({
           title: "🍗 Fried Chicken",
           total: summary.friedChicken?.total ?? 0,
           unit: "bilaos",
-          counts: summary.friedChicken ?? { morningCount: 0, afternoonCount: 0 },
+          batches: summary.friedChicken?.batches,
           line1: `${summary.friedChicken?.freebies ?? 0} Freebies`,
           line2: `+${summary.friedChicken?.paidAddOns ?? 0} Add-on +${summary.friedChicken?.paluto ?? 0} Paluto`,
-          editContainerClass: "border border-amber-400 bg-amber-50/70 shadow-xs",
+          editContainerClass: "border-2 border-amber-400 bg-amber-50/70 shadow-xs",
           editTitleClass: "text-amber-950",
           editTotalClass: "text-amber-950",
           editUnitClass: "text-amber-800",
@@ -312,10 +288,10 @@ export function FreebiesPrepViewTab({
           title: "🥟 Shanghai",
           total: summary.shanghai?.total ?? 0,
           unit: "packs",
-          counts: summary.shanghai ?? { morningCount: 0, afternoonCount: 0 },
+          batches: summary.shanghai?.batches,
           line1: `${summary.shanghai?.freebies ?? 0} Freebies`,
           line2: `+${summary.shanghai?.paidAddOns ?? 0} Add-on +${summary.shanghai?.paluto ?? 0} Paluto`,
-          editContainerClass: "border border-teal-300 bg-teal-50/70 shadow-xs",
+          editContainerClass: "border-2 border-teal-300 bg-teal-50/70 shadow-xs",
           editTitleClass: "text-teal-950",
           editTotalClass: "text-teal-950",
           editUnitClass: "text-teal-800",
@@ -327,10 +303,10 @@ export function FreebiesPrepViewTab({
           title: "🍲 Bopis",
           total: summary.bopis?.total ?? 0,
           unit: "tubs",
-          counts: summary.bopis ?? { morningCount: 0, afternoonCount: 0 },
+          batches: summary.bopis?.batches,
           line1: `${summary.bopis?.freebies ?? 0} Freebies`,
           line2: `+${summary.bopis?.paidAddOns ?? 0} Add-on +${summary.bopis?.paluto ?? 0} Paluto`,
-          editContainerClass: "border border-orange-300 bg-orange-50/70 shadow-xs",
+          editContainerClass: "border-2 border-orange-300 bg-orange-50/70 shadow-xs",
           editTitleClass: "text-orange-950",
           editTotalClass: "text-orange-950",
           editUnitClass: "text-orange-800",
@@ -695,14 +671,14 @@ export function FreebiesPrepViewTab({
 
   return (
     <div className="space-y-4 w-full">
-      {/* SECTION 1: MORNING AGGREGATE PREP BOARD */}
+      {/* SECTION 1: 6-BATCH PREP BOARD */}
       {showTotalsSection && (
         <div data-export-preamble="true">
           {!isClean ? (
             <div className="mb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-200 pb-2">
               <div>
                 <h2 className="text-sm sm:text-base font-black uppercase tracking-tight text-stone-900 flex items-center gap-1.5">
-                  <Soup className="h-4 w-4 text-amber-600" /> Morning Aggregate Prep Board
+                  <Soup className="h-4 w-4 text-amber-600" /> 6-Batch Prep Board
                 </h2>
                 <p className="text-[11px] font-medium text-stone-500">
                   Grand totals across customer freebies, paid add-ons, and store paluto kitchen requests.
@@ -726,7 +702,7 @@ export function FreebiesPrepViewTab({
                   isDedicatedTotalsPage ? "text-lg" : "text-sm"
                 }`}
               >
-                SECTION 1 — MORNING AGGREGATE PREP BOARD (GRAND TOTALS)
+                SECTION 1 — 6-BATCH PREP BOARD (GRAND TOTALS)
               </h2>
             </div>
           )}
@@ -739,13 +715,11 @@ export function FreebiesPrepViewTab({
                 ? isDedicatedTotalsPage
                   ? "grid gap-4"
                   : "grid gap-3"
-                : showDecemberCards
-                ? "grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-11"
-                : "grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-4 2xl:grid-cols-8"
+                : "grid grid-cols-2 gap-2.5 md:grid-cols-4 2xl:grid-cols-6"
             }
             style={
               isClean
-                ? { gridTemplateColumns: `repeat(${cleanGridCols}, minmax(0, 1fr))` }
+                ? { gridTemplateColumns: `repeat(auto-fit, minmax(max(140px, calc((100% - ${cleanGridCols - 1} * 1rem) / ${cleanGridCols})), 1fr))` }
                 : undefined
             }
           >
@@ -753,22 +727,22 @@ export function FreebiesPrepViewTab({
               <div
                 key={card.key}
                 data-prep-card={card.key}
-                className={`rounded-md flex flex-col justify-between ${
+                className={`rounded-md flex flex-col justify-between print:break-inside-avoid ${
                   isDedicatedTotalsPage
                     ? `p-5 border-[3px] border-black ${card.isRawInnards ? "bg-purple-50" : "bg-white"} text-black`
                     : isClean
-                    ? `p-3.5 border-2 border-black ${card.isRawInnards ? "bg-purple-50" : "bg-white"} text-black`
+                    ? `p-2.5 border-2 border-black ${card.isRawInnards ? "bg-purple-50" : "bg-white"} text-black`
                     : `p-2.5 ${card.editContainerClass}`
                 }`}
               >
                 <div>
                   <span
-                    className={`block font-black uppercase tracking-wide ${
+                    className={`flex items-start font-black uppercase leading-tight tracking-wide ${
                       isDedicatedTotalsPage
-                        ? "text-lg text-black"
+                        ? "h-12 text-lg text-black"
                         : isClean
-                        ? "text-sm text-black"
-                        : `text-[10px] font-extrabold ${card.editTitleClass}`
+                        ? "h-12 text-sm text-black"
+                        : `h-8 text-[10px] font-extrabold ${card.editTitleClass}`
                     }`}
                   >
                     {card.title}
@@ -797,11 +771,7 @@ export function FreebiesPrepViewTab({
                       {card.unit}
                     </span>
                   </div>
-                  <ShiftBreakdown
-                    counts={card.counts}
-                    clean={isClean}
-                    dedicatedPage={isDedicatedTotalsPage}
-                  />
+                  <BatchBreakdown batches={card.batches} />
                 </div>
                 <div
                   className={`leading-snug ${

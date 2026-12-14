@@ -410,6 +410,19 @@ namespace LechonSystem.Api.Services
                 && !payment.GatewayReferenceId.StartsWith("SETTLE_")
                 && !payment.GatewayReferenceId.Contains("_ORDER_"));
 
+        public async Task<UnverifiedDigitalDpStatusDto> GetUnverifiedDigitalDpStatusAsync(CancellationToken cancellationToken)
+        {
+            var status = await ActiveAdvancePayments()
+                .Where(payment => !payment.IsRemittedToOwner && payment.Order != null && !payment.Order.IsCancelled)
+                .Where(payment => payment.PaymentMethod.ToUpper().Contains("GCASH")
+                    || payment.PaymentMethod.ToUpper().Contains("MAYA")
+                    || payment.PaymentMethod.ToUpper().Contains("BANK"))
+                .GroupBy(_ => 1)
+                .Select(payments => new UnverifiedDigitalDpStatusDto(payments.Count(), payments.Max(payment => payment.Id)))
+                .SingleOrDefaultAsync(cancellationToken);
+            return status ?? new(0, null);
+        }
+
         public async Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync()
         {
             var activeAdvancePayments = ActiveAdvancePayments();

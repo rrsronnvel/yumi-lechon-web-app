@@ -6,6 +6,7 @@ import { RiderRemittanceDetails } from "@/components/manifest/RiderRemittanceDet
 import { AuthProvider } from "@/context/AuthContext";
 import type { PendingSettlementDrop } from "@/hooks/useManifest";
 import ManifestPage from "@/pages/ManifestPage";
+import { MemoryRouter } from "react-router-dom";
 import apiClient from "@/services/apiClient";
 import { TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from "@/services/authSession";
 
@@ -115,7 +116,7 @@ describe("Freelance rider shortage reconciliation", () => {
 
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <AuthProvider><ManifestPage /></AuthProvider>
+        <AuthProvider><MemoryRouter><ManifestPage /></MemoryRouter></AuthProvider>
       </QueryClientProvider>,
     ));
     await vi.waitFor(() => expect(buttonByText(container, "Settle Drop")).toBeDefined());

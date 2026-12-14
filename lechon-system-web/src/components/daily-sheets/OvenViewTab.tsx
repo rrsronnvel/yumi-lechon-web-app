@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { isAxiosError } from "axios";
 import { Pencil } from "lucide-react";
 import { toast } from "sonner";
@@ -65,18 +65,26 @@ export function OvenViewTab({
   const isClean = mode === "clean";
   const canEditSchedule = !isClean && canEdit;
   const canEditRiders = !isClean && canAssignRiders;
-  const { data: registeredRiders = [] } = useRidersQuery(canEditRiders);
+  const { data: registeredRiders } = useRidersQuery(canEditRiders);
   const updateOrderRiders = useUpdateOrderRiders();
-  const riderOptions = [
+  const riderOptions = useMemo(() => [
     { name: "", label: "Unassigned" },
-    ...registeredRiders.filter((rider) => rider.isActive).map((rider) => ({ name: rider.fullName })),
-  ];
-  const ovenRows = rows.filter((row) => row.effectiveCookingStation === "Oven");
-  const groupedWaves = waves.map((wave) => ({
-    wave,
-    items: ovenRows.filter((row) => row.peakOvenWaveCode === wave.batchCode)
-      .sort((a, b) => a.salangStartTime.localeCompare(b.salangStartTime) || a.id - b.id),
-  }));
+    ...(registeredRiders ?? []).filter((rider) => rider.isActive).map((rider) => ({ name: rider.fullName })),
+  ], [registeredRiders]);
+  const groupedWaves = useMemo(() => {
+    const rowsByWave = new Map<string, RoastingScheduleItem[]>();
+    for (const row of rows) {
+      if (row.effectiveCookingStation !== "Oven" || !row.peakOvenWaveCode) continue;
+      const items = rowsByWave.get(row.peakOvenWaveCode) ?? [];
+      items.push(row);
+      rowsByWave.set(row.peakOvenWaveCode, items);
+    }
+    return waves.map((wave) => ({
+      wave,
+      items: (rowsByWave.get(wave.batchCode) ?? [])
+        .sort((a, b) => a.salangStartTime.localeCompare(b.salangStartTime) || a.id - b.id),
+    }));
+  }, [rows, waves]);
   const emptyWaves = groupedWaves.filter(({ items }) => items.length === 0);
   let exportIndex = 0;
   const inPage = (index: number) => (rowStart == null || index >= rowStart) && (rowEnd == null || index < rowEnd);
@@ -124,81 +132,25 @@ export function OvenViewTab({
                   </div>
                 </th>
               </tr>
-              {onPage.map(({ item, index, ovenNumber }) => {
-                const departure = item.cookingDepartureTime ?? item.riderDepartureTime ?? item.targetDeliveryTime;
-                const longHold = Boolean(item.cookFinishTime && Date.parse(departure) - Date.parse(item.cookFinishTime) > 3_600_000);
-                const { isStorePickup, isLalamove } = getDispatchFulfillment(item);
-                const orderId = item.orderId;
-                const reference = item.orderReference || String(orderId ?? item.id);
-                const unitTotal = item.unitTotal ?? 1;
-                const lead = namedRider(item.riderName);
-                const support = namedRider(item.supportRiderName);
-                const rider = getHeadRider(item);
-                const onEdit = canEditSchedule ? () => setEditing(item) : undefined;
-                const openOrderRiders = () => setRiderOrderId(orderId ?? null);
-                const focusable = !isClean || spotlightId != null;
-                return (
-                  <tr key={item.id} data-oven-row={focusable ? item.id : undefined} tabIndex={focusable ? -1 : undefined}
-                    data-export-row-index={index} data-export-group-key={wave.batchCode}
-                    className={item.id === spotlightId ? "bg-amber-200 outline-2 outline-orange-600" : "bg-white text-slate-900 hover:bg-amber-50/40"}>
-                    <td className="min-w-[115px] whitespace-nowrap border-r border-slate-300 px-2 py-2 text-center font-mono text-xs font-bold text-slate-800">
-                      #{reference}
-                    </td>
-                    <OvenTimeCell time={item.tahiStartTime} className="font-black text-red-600" onEdit={onEdit} label={`Edit Tahi for ${reference}`} />
-                    <OvenTimeCell time={item.salangStartTime} className="font-extrabold text-slate-900" onEdit={onEdit} label={`Edit Salang for ${reference}`} />
-                    <td className="whitespace-nowrap border-r border-slate-300 px-1.5 py-2 text-center">
-                      <span className="inline-flex items-center gap-1 rounded-full border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[11px] font-black text-orange-950">
-                        O{ovenNumber}
-                        {(item.isManualOverride || item.cookingStationOverride === "Oven") && (
-                          <span title="Manual override active" className="rounded bg-amber-700 px-1 text-[8px] font-bold text-white">MOD</span>
-                        )}
-                      </span>
-                    </td>
-                    <td className="whitespace-normal break-words border-r border-slate-300 px-1 py-2 text-center text-xs font-bold leading-tight text-slate-800">
-                      <DispatchSizeBadge name={item.size || item.categoryName || "Belly"} />
-                      {unitTotal > 1 && (
-                        <div className="mt-0.5"><DispatchHeadPill index={item.unitIndex ?? 1} total={unitTotal} isBelly /></div>
-                      )}
-                      {canEditSchedule && <CookingStationControls item={item} station="Charcoal" />}
-                    </td>
-                    <td className="whitespace-nowrap border-r border-slate-300 px-1.5 py-2 text-center text-[11px] font-medium text-slate-700">
-                      {formatDispatchWeight(item.customWeightDisplay || item.weightRange || item.weight)}
-                    </td>
-                    <OvenTimeCell time={departure} className="font-mono font-bold text-amber-900" onEdit={onEdit}
-                      label={`Edit Departure / Pickup for ${reference}`}>
-                      {longHold && <div className="text-[10px] font-semibold text-amber-800">Hold over 60 min</div>}
-                    </OvenTimeCell>
-                    <td className="break-words border-r border-slate-300 px-1.5 py-2 font-bold leading-tight text-slate-900">
-                      {item.customerName || "-"}
-                    </td>
-                    <DispatchRemarksCell item={item} isClean={isClean} onEdit={onEdit} />
-                    <DispatchLocationCell item={item} isStorePickup={isStorePickup} />
-                    <td className="break-words border-r border-slate-300 px-1.5 py-2 text-center text-[11px] font-medium text-slate-700">
-                      {item.addOns || "-"}
-                    </td>
-                    <td className={`${timeCell} font-bold text-slate-900`}>{formatDispatchTime(item.targetDeliveryTime)}</td>
-                    <td className="border-r border-slate-300 px-1 py-2 text-center text-[11px] font-bold">
-                      <div className="flex min-w-0 flex-col items-center gap-1">
-                        {isStorePickup || isLalamove ? <DispatchFulfillmentBadge isStorePickup={isStorePickup} /> : (
-                          canEditRiders && orderId && !support ? (
-                            <InlineRiderSelect label={`Assign rider for order ${reference}, head ${item.unitIndex ?? 1}`}
-                              current={lead} options={riderOptions} editLabel="⚙️ Split / Custom Rider..."
-                              disabled={updateOrderRiders.isPending && updateOrderRiders.variables?.orderId === orderId}
-                              onEditOrder={openOrderRiders} onSelect={(name) => updateOrderRiders.mutateAsync({ orderId, riderName: name })} />
-                          ) : (
-                            <span className={rider.name ? "break-words font-bold text-blue-800" : "font-normal italic text-slate-500"}>
-                              {rider.name || "Unassigned"}
-                            </span>
-                          )
-                        )}
-                        {canEditRiders && orderId && support && !isStorePickup && !isLalamove && (
-                          <SplitRiderButton hasSupport reference={reference} onClick={openOrderRiders} />
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
+              {onPage.map(({ item, index, ovenNumber }) => (
+                <OvenRosterRow
+                  key={item.id}
+                  item={item}
+                  index={index}
+                  ovenNumber={ovenNumber}
+                  waveCode={wave.batchCode}
+                  isFocusable={!isClean || spotlightId != null}
+                  isSpotlight={item.id === spotlightId}
+                  isClean={isClean}
+                  canEditSchedule={canEditSchedule}
+                  canEditRiders={canEditRiders}
+                  isSavingRider={updateOrderRiders.isPending && updateOrderRiders.variables?.orderId === item.orderId}
+                  riderOptions={riderOptions}
+                  assignRider={updateOrderRiders.mutateAsync}
+                  setEditing={setEditing}
+                  setRiderOrderId={setRiderOrderId}
+                />
+              ))}
             </tbody>
           );
         })}
@@ -215,3 +167,98 @@ export function OvenViewTab({
     </div>
   );
 }
+
+interface OvenRosterRowProps {
+  item: RoastingScheduleItem;
+  index: number;
+  ovenNumber: number;
+  waveCode: string;
+  isFocusable: boolean;
+  isSpotlight: boolean;
+  isClean: boolean;
+  canEditSchedule: boolean;
+  canEditRiders: boolean;
+  isSavingRider: boolean;
+  riderOptions: { name: string; label?: string }[];
+  assignRider: ReturnType<typeof useUpdateOrderRiders>["mutateAsync"];
+  setEditing: (item: RoastingScheduleItem) => void;
+  setRiderOrderId: (orderId: number | null) => void;
+}
+
+const OvenRosterRow = memo(function OvenRosterRow({
+  item, index, ovenNumber, waveCode, isFocusable, isSpotlight, isClean, canEditSchedule, canEditRiders,
+  isSavingRider, riderOptions, assignRider, setEditing, setRiderOrderId,
+}: OvenRosterRowProps) {
+  const departure = item.cookingDepartureTime ?? item.riderDepartureTime ?? item.targetDeliveryTime;
+  const longHold = Boolean(item.cookFinishTime && Date.parse(departure) - Date.parse(item.cookFinishTime) > 3_600_000);
+  const { isStorePickup, isLalamove } = getDispatchFulfillment(item);
+  const orderId = item.orderId;
+  const reference = item.orderReference || String(orderId ?? item.id);
+  const unitTotal = item.unitTotal ?? 1;
+  const lead = namedRider(item.riderName);
+  const support = namedRider(item.supportRiderName);
+  const rider = getHeadRider(item);
+  const onEdit = canEditSchedule ? () => setEditing(item) : undefined;
+  const openOrderRiders = () => setRiderOrderId(orderId ?? null);
+  return (
+    <tr key={item.id} data-oven-row={isFocusable ? item.id : undefined} tabIndex={isFocusable ? -1 : undefined}
+      data-export-row-index={index} data-export-group-key={waveCode}
+      className={isSpotlight ? "bg-amber-200 outline-2 outline-orange-600" : "bg-white text-slate-900 hover:bg-amber-50/40"}>
+      <td className="min-w-[115px] whitespace-nowrap border-r border-slate-300 px-2 py-2 text-center font-mono text-xs font-bold text-slate-800">
+        #{reference}
+      </td>
+      <OvenTimeCell time={item.tahiStartTime} className="font-black text-red-600" onEdit={onEdit} label={`Edit Tahi for ${reference}`} />
+      <OvenTimeCell time={item.salangStartTime} className="font-extrabold text-slate-900" onEdit={onEdit} label={`Edit Salang for ${reference}`} />
+      <td className="whitespace-nowrap border-r border-slate-300 px-1.5 py-2 text-center">
+        <span className="inline-flex items-center gap-1 rounded-full border border-orange-300 bg-orange-100 px-1.5 py-0.5 text-[11px] font-black text-orange-950">
+          O{ovenNumber}
+          {(item.isManualOverride || item.cookingStationOverride === "Oven") && (
+            <span title="Manual override active" className="rounded bg-amber-700 px-1 text-[8px] font-bold text-white">MOD</span>
+          )}
+        </span>
+      </td>
+      <td className="whitespace-normal break-words border-r border-slate-300 px-1 py-2 text-center text-xs font-bold leading-tight text-slate-800">
+        <DispatchSizeBadge name={item.size || item.categoryName || "Belly"} />
+        {unitTotal > 1 && (
+          <div className="mt-0.5"><DispatchHeadPill index={item.unitIndex ?? 1} total={unitTotal} isBelly /></div>
+        )}
+        {canEditSchedule && <CookingStationControls item={item} station="Charcoal" />}
+      </td>
+      <td className="whitespace-nowrap border-r border-slate-300 px-1.5 py-2 text-center text-[11px] font-medium text-slate-700">
+        {formatDispatchWeight(item.customWeightDisplay || item.weightRange || item.weight)}
+      </td>
+      <OvenTimeCell time={departure} className="font-mono font-bold text-amber-900" onEdit={onEdit}
+        label={`Edit Departure / Pickup for ${reference}`}>
+        {longHold && <div className="text-[10px] font-semibold text-amber-800">Hold over 60 min</div>}
+      </OvenTimeCell>
+      <td className="break-words border-r border-slate-300 px-1.5 py-2 font-bold leading-tight text-slate-900">
+        {item.customerName || "-"}
+      </td>
+      <DispatchRemarksCell item={item} isClean={isClean} onEdit={onEdit} />
+      <DispatchLocationCell item={item} isStorePickup={isStorePickup} />
+      <td className="break-words border-r border-slate-300 px-1.5 py-2 text-center text-[11px] font-medium text-slate-700">
+        {item.addOns || "-"}
+      </td>
+      <td className={`${timeCell} font-bold text-slate-900`}>{formatDispatchTime(item.targetDeliveryTime)}</td>
+      <td className="border-r border-slate-300 px-1 py-2 text-center text-[11px] font-bold">
+        <div className="flex min-w-0 flex-col items-center gap-1">
+          {isStorePickup || isLalamove ? <DispatchFulfillmentBadge isStorePickup={isStorePickup} /> : (
+            canEditRiders && orderId && !support ? (
+              <InlineRiderSelect label={`Assign rider for order ${reference}, head ${item.unitIndex ?? 1}`}
+                current={lead} options={riderOptions} editLabel="⚙️ Split / Custom Rider..."
+                disabled={isSavingRider}
+                onEditOrder={openOrderRiders} onSelect={(name) => assignRider({ orderId, riderName: name })} />
+            ) : (
+              <span className={rider.name ? "break-words font-bold text-blue-800" : "font-normal italic text-slate-500"}>
+                {rider.name || "Unassigned"}
+              </span>
+            )
+          )}
+          {canEditRiders && orderId && support && !isStorePickup && !isLalamove && (
+            <SplitRiderButton hasSupport reference={reference} onClick={openOrderRiders} />
+          )}
+        </div>
+      </td>
+    </tr>
+  );
+});

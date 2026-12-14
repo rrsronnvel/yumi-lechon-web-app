@@ -1,5 +1,12 @@
 # Codebase Architecture Map
 
+### December 14 Pass 1 operations
+
+- `SchedulingService.GetFreebiesPrepSheetAsync` assigns side-dish quantities to six PH departure-time buckets. `FreebiePrepTimingDto` exposes `batches` alongside the legacy AM and PM totals. `FreebiesPrepViewTab` uses the same six rows in live, clean, print, and PNG views.
+- `DashboardService.GetOrderCalendarAsync` combines delivery-date demand totals with branch-scoped capacity. `KitchenCapacityService.GetMonthlySlotsAsync` loads orders, schedules, presets, profiles, and pole records in monthly batches. Each date uses the same availability calculation as the daily capacity endpoint.
+- `pending-owner-confirmations` adds contact, departure, fulfillment, balance, promo, and admin attribution to the approval response. The Owner-only `GET /api/logistics/downpayments/unverified-digital-status` provides a count and latest payment-log ID for the 15-second Web and Mobile polls.
+- `DailySheetsPage` mounts export tables on demand. Kitchen and Oven rows memoize stable inputs. Pole actions close before starting the request. Schedule and capacity queries cancel stale reads and share one post-mutation refresh. The API batches pole order and opt-out reads and persists resequencing with the mutation and audit entries.
+
 ### Unified Date-Driven Promo Campaigns & Multi-Pig Split Promos
 
 - **Backend CMS & Resolution:** `PromoPackage.cs`, `LechonDbContext.cs`, and `Program.cs` (idempotent `COL_LENGTH` DDL for `StartDate`/`EndDate` `date` columns, CORS `X-Promo-*` exposed headers, and `MIXED_SPLIT` self-heal exemption) support `SeasonScope = "DateRange"`. `PromoDateRules.cs` implements 4-tier `ResolveForDate` (`DecemberPeak` > covering `DateRange` > `DecemberRegular` > `Regular`) and full-catalog `ValidateSelection`. `PromosController.cs` and `PromoDtos.cs` expose `GET /api/promos/for-date[?includeMeta=true]`, `GET /api/promos/resolve`, and Owner-only `POST /api/promos/clone-campaign` (`ClonePromoCampaignRequest`/`ClonePromoCampaignResponse`, `PromoResolutionResponse`).
