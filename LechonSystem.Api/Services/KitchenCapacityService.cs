@@ -298,6 +298,48 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         return BuildDaySummary(date, branch, activeBranches, workload, sizeCatalog);
     }
 
+    internal async Task<IReadOnlyDictionary<DateOnly, IReadOnlyList<OrderCalendarSlotDto>>> GetMonthlySlotsAsync(
+        DateOnly firstOfMonth, CancellationToken cancellationToken)
+    {
+        // The calendar also supports years outside the capacity planner's range.
+        var slots = new Dictionary<DateOnly, IReadOnlyList<OrderCalendarSlotDto>>();
+        if (firstOfMonth.Year is < 2000 or > 9998)
+            return slots;
+
+        var active = await LoadActiveBranchesAsync(cancellationToken);
+        var branch = active.FirstOrDefault();
+        if (branch is null)
+            return slots;
+
+        var first = ValidateDate(firstOfMonth);
+        var last = first.AddMonths(1).AddDays(-1);
+        var data = await LoadWorkloadDataAsync(branch, first, last, null, cancellationToken);
+        var catalog = await LoadSizeCatalogAsync(cancellationToken);
+        var peakCatalog = PeakSizeCatalog(catalog);
+
+        for (var day = first; day <= last; day = day.AddDays(1))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var peak = IsPeakWaveDay(day);
+            var workload = data.Project(branch, day, day);
+            var ovenEnabled = peak && branch.PeakOvenEnabled;
+            slots.Add(DateOnly.FromDateTime(day), workload.BatchWindows(day, workload.Batches(day, branch))
+                .Select(window =>
+                {
+                    var batch = window.Preset;
+                    var availability = GetSlotAvailability(day, batch, branch, workload, peak ? peakCatalog : catalog);
+                    var ovenUsed = ovenEnabled
+                        ? window.Units.Count(unit => workload.Pairing.OvenBellies.ContainsKey(unit.ScheduleId))
+                        : 0;
+                    return new OrderCalendarSlotDto(ShortClock(day.Add(batch.AnchorTime)),
+                        availability.Status.ToLowerInvariant(), availability.PeakPits, BatchLimit(branch, batch),
+                        ovenEnabled, ovenUsed, ovenEnabled ? branch.PeakOvenBellyCapacity : 0);
+                }).ToList());
+        }
+
+        return slots;
+    }
+
     internal sealed record PeakKitchenRoster(
         IReadOnlyDictionary<int, KitchenPiggybackMatcher.PeakPole> PolesBySchedule,
         IReadOnlyDictionary<int, int> Priorities,
@@ -695,16 +737,45 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     private async Task<(KitchenBranch Branch, List<KitchenBranch> Active)> GetBranchAsync(
         string? code, CancellationToken cancellationToken)
     {
-        var active = await context.KitchenBranches.AsNoTracking().Where(branch => branch.IsActive)
-            .OrderByDescending(branch => branch.IsDefault).ThenBy(branch => branch.Name).ToListAsync(cancellationToken);
-        foreach (var branch in active)
-            branch.PostDepartureBufferMinutes = 0;
+        var active = await LoadActiveBranchesAsync(cancellationToken);
         var selected = string.IsNullOrWhiteSpace(code) ? active.FirstOrDefault() :
             active.FirstOrDefault(branch => string.Equals(branch.Code, code.Trim(), StringComparison.OrdinalIgnoreCase));
         return (selected ?? throw new ArgumentException("Choose an active kitchen branch."), active);
     }
 
+    private async Task<List<KitchenBranch>> LoadActiveBranchesAsync(CancellationToken cancellationToken)
+    {
+        var active = await context.KitchenBranches.AsNoTracking().Where(branch => branch.IsActive)
+            .OrderByDescending(branch => branch.IsDefault).ThenBy(branch => branch.Name).ToListAsync(cancellationToken);
+        foreach (var branch in active)
+            branch.PostDepartureBufferMinutes = 0;
+        return active;
+    }
+
+    private sealed record WorkloadData(
+        IReadOnlyList<Order> Orders,
+        IReadOnlyList<PiggybackPoleLink> Links,
+        IReadOnlyList<PiggybackStandaloneBelly> Standalones,
+        IReadOnlyList<BellyPoleGroup> Groups,
+        IReadOnlyList<BellyAutoGroupOptOut> OptOuts,
+        Dictionary<int, ProductCookingProfile> Profiles,
+        List<KitchenBatchPreset> Presets,
+        IReadOnlyList<PiggybackPoleLink> BrokenLinks,
+        IReadOnlyList<BellyPoleGroupMember> BrokenMembers)
+    {
+        public KitchenWorkload Project(KitchenBranch branch, DateTime from, DateTime through) =>
+            BuildWorkload(branch, from, through, Orders, Links, Standalones, Groups, OptOuts, Profiles,
+                Presets, BrokenLinks, BrokenMembers);
+    }
+
     private async Task<KitchenWorkload> LoadWorkloadAsync(KitchenBranch branch, DateTime from, DateTime through,
+        int? excludeOrderId, CancellationToken cancellationToken)
+    {
+        var data = await LoadWorkloadDataAsync(branch, from, through, excludeOrderId, cancellationToken);
+        return data.Project(branch, from, through);
+    }
+
+    private async Task<WorkloadData> LoadWorkloadDataAsync(KitchenBranch branch, DateTime from, DateTime through,
         int? excludeOrderId, CancellationToken cancellationToken)
     {
         var lower = from.AddDays(-2);
@@ -793,8 +864,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
                 .ToListAsync(cancellationToken))
             .OrderBy(batch => batch.SortOrder).ThenBy(batch => batch.AnchorTime).ToList();
 
-        return BuildWorkload(
-            branch, from, through, orders, activeLinks, standalones, activeBellyGroups, optOuts,
+        return new(orders, activeLinks, standalones, activeBellyGroups, optOuts,
             profiles, presets, brokenPartnerLinks, brokenBellyMembers);
     }
 

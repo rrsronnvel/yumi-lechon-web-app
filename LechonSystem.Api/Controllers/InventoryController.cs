@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -10,7 +11,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")] // This means the URL will be: /api/inventory
-[Authorize(Roles = "Owner,Cashier")]
+[Authorize(Roles = AppRoles.Operations)]
 public class InventoryController : ControllerBase
 {
     private readonly LechonDbContext _context;
@@ -48,6 +49,7 @@ public class InventoryController : ControllerBase
 
     // --- NEW: Expose the Ledger History ---
     [HttpGet("transactions")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     public async Task<IActionResult> GetTransactionLedger()
     {
         // Go ask the service for the full, read-optimized history
@@ -57,6 +59,7 @@ public class InventoryController : ControllerBase
 
     // --- UPDATED: Handle Manual Adjustments with strict Rules ---
     [HttpPost("transactions")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     public async Task<IActionResult> LogTransaction([FromBody] LogTransactionRequest request)
     {
         try
@@ -89,6 +92,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpGet("butcher-plan")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     public async Task<IActionResult> GetButcherPlan([FromQuery] DateTime? startDate, [FromQuery] DateTime? endDate)
     {
         var plan = await _inventoryService.GetButcherPlanAsync(startDate, endDate);
@@ -96,6 +100,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPost("receive")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     public async Task<ActionResult<ReceiveStockResponseDto>> ReceiveStock([FromBody] ReceiveStockRequest request)
     {
         try

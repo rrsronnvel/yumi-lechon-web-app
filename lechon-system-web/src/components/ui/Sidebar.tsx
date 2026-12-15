@@ -1,3 +1,4 @@
+import { hasRole, roleAccess, roleBadge } from "@/utils/roles";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -29,22 +30,17 @@ export default function Sidebar() {
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
 
   const isAccountant = user?.role === "Accountant";
-  const navigation = isAccountant
-    ? [{ name: "Expenses Ledger", href: "/expenses", icon: ReceiptText }]
-    : [
-        { name: "Dashboard", href: "/", icon: LayoutDashboard },
-        { name: "Orders", href: "/orders", icon: ClipboardList },
-        { name: "Logistics", href: "/logistics", icon: Truck },
-        { name: "Manifest", href: "/manifest", icon: FileSpreadsheet },
-        { name: "Inventory", href: "/inventory", icon: Boxes },
-        ...(user?.role === "Owner"
-          ? [
-              { name: "Expenses Ledger", href: "/expenses", icon: ReceiptText },
-              { name: "Reports", href: "/reports", icon: BarChart3 },
-              { name: "Settings", href: "/cms", icon: Settings },
-            ]
-          : []),
-      ];
+  const navigation = [
+    { name: "Dashboard", href: "/", icon: LayoutDashboard, roles: roleAccess.operations },
+    { name: "Orders", href: "/orders", icon: ClipboardList, roles: roleAccess.operations },
+    { name: "Logistics", href: "/logistics", icon: Truck, roles: roleAccess.dispatch },
+    { name: "Manifest", href: "/manifest", icon: FileSpreadsheet, roles: roleAccess.operations },
+    { name: "Inventory", href: "/inventory", icon: Boxes, roles: roleAccess.dispatch },
+    { name: "Expenses Ledger", href: "/expenses", icon: ReceiptText, roles: roleAccess.expenses },
+    { name: "Reports", href: "/reports", icon: BarChart3, roles: roleAccess.owner },
+    { name: "Settings", href: "/cms", icon: Settings, roles: roleAccess.settings },
+  ].filter(({ roles }) => hasRole(user?.role, roles));
+  const badge = user ? roleBadge(user.role) : null;
 
   useEffect(() => {
     setIsMobileNavOpen(false);
@@ -168,15 +164,9 @@ export default function Sidebar() {
               </p>
               <div className="mt-1">
                 <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold shadow-2xs ${
-                    user.role === "Owner"
-                      ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                      : user.role === "Accountant"
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                      : "border-stone-700 bg-stone-800 text-stone-200"
-                  }`}
+                  className={"inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold " + badge?.style}
                 >
-                  {user.role === "Owner" ? "👑 Owner" : user.role === "Accountant" ? "📒 Accountant" : "🧑‍💼 Cashier"}
+                  {badge?.label}
                 </span>
               </div>
             </div>
@@ -224,8 +214,8 @@ export default function Sidebar() {
 
         <div className="ml-2 flex shrink-0 items-center gap-1.5 text-[10px]">
           {user && (
-            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-1 font-semibold text-amber-300">
-              {user.role === "Owner" ? "👑 Owner" : user.role === "Accountant" ? "📒 Accountant" : "Cashier"}
+            <span className={"rounded-full border px-2 py-1 font-semibold " + badge?.style}>
+              {badge?.label}
             </span>
           )}
           {!isAccountant && <span

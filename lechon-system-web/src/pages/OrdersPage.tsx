@@ -1,3 +1,4 @@
+import { hasRole, roleAccess } from "@/utils/roles";
 import { isAxiosError } from "axios";
 import { formatCreatedTime, getCreatedOrderTally, matchesCreatedOrderSearch } from "@/utils/createdOrders";
 import { useState, useEffect, useMemo } from "react";
@@ -1843,7 +1844,7 @@ export default function OrdersPage() {
                                   ⚪ Pending Rider Assignment
                                 </Badge>
                               )}
-                              {(isOwner || user?.role === "Cashier") && !orderDetails.isCancelled && !orderDetails.isDraft && !orderDetails.isTimeTbd && <Button
+                              {hasRole(user?.role, roleAccess.dispatch) && !orderDetails.isCancelled && !orderDetails.isDraft && !orderDetails.isTimeTbd && <Button
                                 type="button"
                                 size="sm"
                                 variant="outline"

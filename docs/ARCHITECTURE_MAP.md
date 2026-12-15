@@ -1,5 +1,24 @@
 # Codebase Architecture Map
 
+### December 15 POS, pricing and split motorcycle deliveries
+
+- The POS success dialog in OrderForm wraps variable text, keeps peso amounts visible and confirms a successful clipboard write. CmsPage preserves the legacy discount field in delivery-pricing writes while exposing only delivery rates in the accordion.
+- SplitRiderService shares the two-whole-head minimum across order and schedule assignment. A first backup selected on a head sets one backup head and defaults its fee to the delivery fee. The order-level editor accepts a separate fee. Owner, Admin and Manager can use both assignment routes, and Hop 1 links one Labor expense across custody reversals.
+
+### December 14 Pass 2 role authorization
+
+- `Common/AppRoles.cs` defines the API role groups. Controller authorization separates Operations reads, Dispatch, Settings, and Expenses. Sensitive settlement and approval actions use the Owner role. Authenticated requests recheck the active staff role against the signed session.
+- `UserService` checks the acting role and the existing and requested target roles before writing staff records. The user role participates in optimistic concurrency so a stale edit cannot change an account promoted to Owner.
+- Each client's `utils/roles.ts` defines route, role badge, and financial total visibility rules. Manifest and Drawer derive permitted totals from per-order or installment responses. There is no store-wide peso summary response on those endpoints. The digital DP alert status endpoint is Owner-only and returns a count and latest log ID.
+- Owner QR approval requires a signed-in Owner. Public rider QR signing remains available. Frontends keep individual custody controls and show verification actions according to role.
+
+### December 14 Pass 1 operations
+
+- `SchedulingService.GetFreebiesPrepSheetAsync` assigns side-dish quantities to six PH departure-time buckets. `FreebiePrepTimingDto` exposes `batches` alongside the legacy AM and PM totals. `FreebiesPrepViewTab` uses the same six rows in live, clean, print, and PNG views.
+- `DashboardService.GetOrderCalendarAsync` combines delivery-date demand totals with branch-scoped capacity. `KitchenCapacityService.GetMonthlySlotsAsync` loads orders, schedules, presets, profiles, and pole records in monthly batches. Each date uses the same availability calculation as the daily capacity endpoint.
+- `pending-owner-confirmations` adds contact, departure, fulfillment, balance, promo, and admin attribution to the approval response. The Owner-only `GET /api/logistics/downpayments/unverified-digital-status` provides a count and latest payment-log ID for the 15-second Web and Mobile polls.
+- `DailySheetsPage` mounts export tables on demand. Kitchen and Oven rows memoize stable inputs. Pole actions close before starting the request. Schedule and capacity queries cancel stale reads and share one post-mutation refresh. The API batches pole order and opt-out reads and persists resequencing with the mutation and audit entries.
+
 ### Unified Date-Driven Promo Campaigns & Multi-Pig Split Promos
 
 - **Backend CMS & Resolution:** `PromoPackage.cs`, `LechonDbContext.cs`, and `Program.cs` (idempotent `COL_LENGTH` DDL for `StartDate`/`EndDate` `date` columns, CORS `X-Promo-*` exposed headers, and `MIXED_SPLIT` self-heal exemption) support `SeasonScope = "DateRange"`. `PromoDateRules.cs` implements 4-tier `ResolveForDate` (`DecemberPeak` > covering `DateRange` > `DecemberRegular` > `Regular`) and full-catalog `ValidateSelection`. `PromosController.cs` and `PromoDtos.cs` expose `GET /api/promos/for-date[?includeMeta=true]`, `GET /api/promos/resolve`, and Owner-only `POST /api/promos/clone-campaign` (`ClonePromoCampaignRequest`/`ClonePromoCampaignResponse`, `PromoResolutionResponse`).
@@ -231,7 +250,7 @@
 - lechon-system-web/src/pages/LogisticsPage.tsx: Dedicated single-view Live Operations (Today) command center for monitoring active dispatches, executing emergency rider swaps, and confirming deliveries, with direct primary launcher for the 13-column Daily Dispatch Planner (`/daily-sheets`).
 - lechon-system-web/src/pages/ManifestPage.tsx: 3-tab Daily Settlement Center hosting Freelance Riders, Store Pickups, and Lalamove Couriers; every table carries the Walk-In badge and a two-line `DATE / SCHEDULE` column after Customer.
 - lechon-system-web/src/pages/InventoryPage.tsx: Multi-tab page containing Dual-Balance Forecasting Scoreboard (Physical, Locked 14d, Available, Safety Level, Status), Ledger Audit Trail, and Low-Stock Procurement boards.  
-- lechon-system-web/src/pages/CmsPage.tsx: Menu and settings management page featuring separate foldable **Discount Configuration** (No-Freebies opt-out discount & scaling preview) and **Delivery Configuration** (Base Fare, Rate Per KM & live formula preview) policy cards with header rate summary badges, global base price adjustments, cooking profiles, and price history audit trails. Gated strictly to Owner role.  
+- lechon-system-web/src/pages/CmsPage.tsx: Menu and settings page for Owner and Admin with a foldable **Delivery Configuration** card, the Menu Categories & Price Matrix, cooking profiles, and price history. Saving delivery rates preserves the legacy no-freebies discount.
 - lechon-system-web/src/pages/KitchenPage.tsx: Kanban roasting queue interface with milestone stage advancement buttons (Dormant).  
 - lechon-system-web/src/pages/AnalyticsPage.tsx: Dashboard displaying sales metrics, wastage reports, and SLA delivery tracking charts (Dormant).  
 
@@ -318,13 +337,13 @@
 
 #### Customer Intelligence Domain (CustomersController.cs)
 
-- GET /api/customers/lookup?phone={phone}&fbName={fbName} | [Authorize(Roles = "Owner,Cashier")] | Returns: CustomerProfileDto (or null if not found)
-- PUT /api/customers/{id}/notes | [Authorize(Roles = "Owner,Cashier")] | Payload: UpdateCustomerNotesRequest { Preferences?: string, ComplaintHistory?: string, IsVip?: bool } | Returns: CustomerProfileDto
-- PUT /api/customers/by-phone/{phone}/notes | [Authorize(Roles = "Owner,Cashier")] | Payload: UpdateCustomerNotesRequest | Upserts customer notes by phone number and returns CustomerProfileDto  
+- GET /api/customers/lookup?phone={phone}&fbName={fbName} | [Authorize(Roles = AppRoles.Operations)] | Returns: CustomerProfileDto (or null if not found)
+- PUT /api/customers/{id}/notes | [Authorize(Roles = AppRoles.Operations)] | Payload: UpdateCustomerNotesRequest { Preferences?: string, ComplaintHistory?: string, IsVip?: bool } | Returns: CustomerProfileDto
+- PUT /api/customers/by-phone/{phone}/notes | [Authorize(Roles = AppRoles.Operations)] | Payload: UpdateCustomerNotesRequest | Upserts customer notes by phone number and returns CustomerProfileDto
 
 #### CMS & Menu Pricing Domain (CmsController.cs)
 
-- GET /api/cms/delivery-pricing | [Authorize(Roles = "Owner,Cashier")] | Returns: DeliveryPricingDto { BaseFare: decimal, RatePerKm: decimal, NoFreebiesDiscountPerPig: decimal }
+- GET /api/cms/delivery-pricing | [Authorize(Roles = AppRoles.Operations)] | Returns: DeliveryPricingDto { BaseFare: decimal, RatePerKm: decimal, NoFreebiesDiscountPerPig: decimal }
 - PUT /api/cms/delivery-pricing | [Authorize(Roles = "Owner")] | Payload: DeliveryPricingDto { BaseFare: decimal, RatePerKm: decimal, NoFreebiesDiscountPerPig: decimal } | Returns: DeliveryPricingDto
 - GET /api/cms/categories | [Authorize(Roles = "Owner")] | Returns: ItemCategory[]  
 - GET /api/cms/categories/{id}/price-history | [Authorize(Roles = "Owner")] | Returns: PriceHistoryLogDto[]  
@@ -337,9 +356,9 @@
 
 #### Dashboard Domain (DashboardController.cs)
 
-- GET /api/dashboard/pending-confirmations (alias: /api/dashboard/tasks/pending-confirmations) | Headers: Authorization: Bearer (Roles = "Owner,Cashier") | Returns: PendingConfirmationDto[] (Active non-cancelled orders with Downpayment == 0 and TargetDeliveryTime <= Today + 4 days, including ItemsSummary and contact info)
+- GET /api/dashboard/pending-confirmations (alias: /api/dashboard/tasks/pending-confirmations) | Headers: Authorization: Bearer (AppRoles.Operations) | Returns: PendingConfirmationDto[] (Active non-cancelled orders with Downpayment == 0 and TargetDeliveryTime <= Today + 4 days, including ItemsSummary and contact info)
 - GET /api/dashboard/tasks/delivery-verifications | Payload: None | Returns: DeliveryVerificationDto[]  
-- GET /api/dashboard/roster (alias: /api/dashboard/tasks/defrost-roster) | Headers: Authorization: Bearer (Roles = "Owner,Cashier") | Returns: DefrostRosterDto[] (Tomorrow's roasting carcasses by Tahi priority with ItemCategoryId, IsRushDefrost, and prep metadata)
+- GET /api/dashboard/roster (alias: /api/dashboard/tasks/defrost-roster) | Headers: Authorization: Bearer (AppRoles.Operations) | Returns: DefrostRosterDto[] (Tomorrow's roasting carcasses by Tahi priority with ItemCategoryId, IsRushDefrost, and prep metadata)
 - GET /api/dashboard/tasks/renegotiations | Payload: None | Returns: RenegotiationTaskDto[]  
 - POST /api/dashboard/renegotiations/{id}/agree | Payload: None | [Authorize(Roles = "Owner")]  
 - POST /api/dashboard/renegotiations/{id}/waive | Payload: None | [Authorize(Roles = "Owner")]  
@@ -359,10 +378,10 @@
 - POST /api/logistics/settlements/qr-session | Headers: Authorization: Bearer | Payload: CreateQrSessionRequest { OrderId: int, HopStage: string, PaymentMethod: string, ExpectedAmount: decimal, ReferenceNumber?: string } | Returns: QrSessionDto { Token: string, ExpiresAt: DateTime, ... }
 - GET /api/logistics/settlements/qr-session/{token} | Public (Token-Guarded) | Returns: QrSessionStatusDto (Polled every 2s by PC modal and used to hydrate mobile QR page)
 - POST /api/logistics/settlements/qr-session/{token}/rider-sign | Public (Token-Guarded) | Payload: RiderSignRequest { RiderName: string, RemittedAmount: decimal } | Returns: QrSessionStatusDto
-- POST /api/logistics/settlements/qr-session/{token}/reject | Headers: Authorization: Bearer (Roles = "Owner,Cashier") | Resets session status from SignedByRider to PendingScan, clears rider remittance fields, and notifies mobile client of discrepancy rejection.
+- POST /api/logistics/settlements/qr-session/{token}/reject | Headers: Authorization: Bearer (AppRoles.Operations) | Resets session status from SignedByRider to PendingScan, clears rider remittance fields, and notifies mobile client of discrepancy rejection.
 - POST /api/logistics/settlements/qr-session/{token}/staff-validate | Headers: Authorization: Bearer | Payload: { ManualOverrideRiderName?: string, ManualOverrideAmount?: decimal } | Returns: 200 OK (Transitions order custody to InStaffDrawer and stamps StaffValidatedBy from JWT)
-- POST /api/logistics/settlements/orders/{orderId}/revert-custody | Headers: Authorization: Bearer (Roles = "Owner,Cashier") | Reverts order custody from InStaffDrawer back to Uncollected, expires active Hop 2 QR sessions, and records immutable OrderAuditLog (authorized only to holding cashier or owner).
-- POST /api/logistics/settlements/qr-session/{token}/owner-approve | Public (Owner PIN/Credentials) or Headers: Authorization: Bearer | Payload: OwnerApproveRequest { CountedAmount: decimal, OwnerUsername?: string, OwnerPinOrPassword?: string } | Enforces physical envelope counted cash verification matching expected amount (returns 400 BadRequest on mismatch), transitions order to Settled, writes PaymentLog, and burns token.  
+- POST /api/logistics/settlements/orders/{orderId}/revert-custody | Headers: Authorization: Bearer (AppRoles.Operations) | Reverts order custody from InStaffDrawer back to Uncollected, expires active Hop 2 QR sessions, and records immutable OrderAuditLog (authorized only to staff custodian or Owner).
+- POST /api/logistics/settlements/qr-session/{token}/owner-approve requires an Owner session. For cash, the counted amount must match the expected amount. Approval settles the order, writes the payment log, and consumes the token.
 - POST /api/logistics/settlements/orders/{orderId}/verify-digital | Headers: Authorization: Bearer (Roles = "Owner") | Payload: None | Returns: { success: boolean, message: string }. Verifies and settles Store Pickup and freelance Delivery orders with pending digital transfers (GCash/Maya/Bank Transfer); validates custody, credits payment ledger in PaymentLogs, updates cached Downpayment, transitions custody to Settled (or remaining cash custody), and clears pending digital fields.
 - GET /api/logistics/downpayments | Headers: Authorization: Bearer | Payload: None | Returns: DownpaymentTrackerItemDto[]. Returns only active orders with `Downpayment > 0`, ordered by event time ascending then order ID with TBD dates last, including booking source, staff attribution, and owner remittance status.
 - POST /api/logistics/downpayments/{orderId}/verify | Headers: Authorization: Bearer (Roles = "Owner") | Payload: None | Returns: DownpaymentTrackerItemDto. Toggles IsDpRemittedToOwner status for an order, stamping DpRemittedAt and DpRemittedBy or clearing them on undo.
@@ -530,7 +549,7 @@
 - `LechonSystem.Api/Models/Order.cs` persists `FreebiesSummary`, `FreebiesConfigJson`, `DownpaymentMethod`, `IsOwnerConfirmed`, `OwnerConfirmedAt`, and `OwnerConfirmedBy`.
 - `LechonSystem.Api/Models/PaymentLog.cs` persists canonical BIR `PaymentMethod` values: `Cash`, `GCash`, `Maya`, or `Bank Transfer`.
 - `POST /api/orders/{id}/confirm-owner` is Owner-only and stamps confirmation metadata plus an immutable audit entry.
-- `GET /api/dashboard/pending-owner-confirmations` is available to Owner/Cashier clients and returns active cashier orders awaiting review.
+- `GET /api/dashboard/pending-owner-confirmations` is available to Operations clients and returns active orders awaiting Owner review.
 - `GET /api/customers/lookup` includes `ActiveUpcomingOrders` and returns a wrapper even when no `CustomerProfile` row exists but a matching active order does.
 - Order directory/details expose channel aggregates and payment-log methods; daily sheets project `FreebiesSummary` for staff badges.
 
@@ -799,7 +818,7 @@ Belly item(s)
 - `LechonSystem.Api/Data/LechonDbContext.cs`: `DbSet<ExpenseRecord>` plus decimal precision, text limits, and date/index configuration.
 - `LechonSystem.Api/Program.cs`: Registers expense services; creates or extends the expense table through idempotent `OBJECT_ID` / `COL_LENGTH` SQL; creates the Accountant account only when missing; seeds the compiled 341-row October ledger in every environment; and removes only retired November rows attributed to `System QA Seed`.
 - `LechonSystem.Api/Services/UserService.cs` and `Controllers/UsersController.cs`: Owner-only account governance recognizes `Accountant` for staff create/edit operations.
-- Existing `OrdersController`, `SchedulesController`, `LogisticsController`, operational dashboards, analytics, and general reports retain Owner/Cashier or Owner-only authorization and therefore reject Accountant tokens.
+- Existing `OrdersController`, `SchedulesController`, `LogisticsController`, operational dashboards, analytics, and general reports use Operations, Dispatch, or Owner authorization and reject Accountant tokens.
 
 ### Web
 
@@ -862,7 +881,7 @@ Expense form / preset
 
 ### Web (React 19 + TypeScript + Vite)
 
-- `lechon-system-web/src/pages/CmsPage.tsx` and `src/components/cms/PromoPackagesCms.tsx` provide the Owner-only CMS tab for Regular, December Options 1–3, and Peak Freebies. Option 3 includes the `Allow on Dec 24, 25 & 31 Peak Dates` switch.
+- `lechon-system-web/src/pages/CmsPage.tsx` and `src/components/cms/PromoPackagesCms.tsx` provide the Owner and Admin CMS tab for Regular, December Options 1–3, and Peak Freebies. Option 3 includes the `Allow on Dec 24, 25 & 31 Peak Dates` switch.
 - `lechon-system-web/src/hooks/usePromos.ts`: React Query hooks for promo catalog and date-filtered packages.
 - `lechon-system-web/src/components/ui/orders/PromoPackageSelector.tsx`: Date-aware Whole Lechon promo package selector integrated into `OrderForm.tsx` and `EditOrderForm.tsx`.
 - `lechon-system-web/src/components/daily-sheets/FreebiesPrepViewTab.tsx`: Morning/Afternoon aggregate board displaying the core 8 cards plus 3 new December dish cards (`🍗 Fried Chicken`, `🥟 Shanghai`, `🍲 Bopis`) when in December or count > 0; chronological packing roster table with promo badges.
@@ -899,7 +918,7 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | Area | Implementation |
 | --- | --- |
 | Web sign-in | `authSession.ts` reads and validates the stored JWT and profile before the first render. `AuthContext` exposes the result to the route guards and authenticated query hooks. `App.tsx` lazy-loads protected pages behind the route guard. `apiClient.ts` checks session freshness before sending protected requests. Vitest exercises the real route tree for an empty or stale browser session. |
-| Assignment | `PUT /api/orders/{id}/riders` saves the lead and optional backup rider, fee, and head count. `PATCH /api/schedules/{scheduleId}` saves an individual head's rider. `SplitRiderService` validates the split and records assignment changes. |
+| Assignment | `PUT /api/orders/{id}/riders` saves the lead and optional backup rider, fee, and head count. `PATCH /api/schedules/{scheduleId}` saves an individual head's rider and can create the first backup on eligible deliveries. `SplitRiderService` validates the two-whole-head minimum and records assignment changes. |
 | Schema and projections | Startup adds `SupportRiderName`, `SupportRiderFee`, `SupportRiderHeads`, and `SupportRiderExpenseId` to `Orders`, and `AssignedRiderName` to `OrderItemSchedules`. The daily sheet, order detail, and pending settlement responses expose the split for dispatch and custody. |
 | Hop 1 accounting | The freelance handover accepts `logSupportRiderExpense`, enabled by default. `LogisticsService` posts the Labor expense with the custody change, stores its ID on the order, and records an audit entry. Custody reversal preserves the expense link for retries and re-settlement. |
 | Clients | Web dispatch shows the per-head rider in Kitchen and one cash row in Rider. Both Web and Mobile provide editable split assignments, the pending backup fee, and the Hop 1 expense option. |

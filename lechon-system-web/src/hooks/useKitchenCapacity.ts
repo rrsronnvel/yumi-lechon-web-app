@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/context/AuthContext";
 import { isAxiosError } from "axios";
 import apiClient from "@/services/apiClient";
+import { poleMutationKey } from "./useSchedules";
 
 export type CapacityMode = "PeakHoliday" | "Weekend" | "Standard";
 export type CapacityStatus = "Open" | "LastSlot" | "Full" | "Overbooked";
@@ -345,26 +346,38 @@ const capacityKey = ["kitchen-capacity"] as const;
 
 export function useKitchenCapacityDay(date?: string, branch?: string, enabled = true) {
   const { isAuthenticated } = useAuth();
+  const client = useQueryClient();
+  const isPoleMutating = useIsMutating({ mutationKey: poleMutationKey }) > 0;
+  const canRefresh = () => client.isMutating({ mutationKey: poleMutationKey }) === 0;
   return useQuery({
+    refetchOnMount: canRefresh,
+    refetchOnWindowFocus: canRefresh,
+    refetchOnReconnect: canRefresh,
     queryKey: [...capacityKey, "day", date, branch],
     queryFn: async ({ signal }) => (await apiClient.get<KitchenCapacityDay>("/kitchen-capacity/day", {
       params: { date, branch }, signal,
     })).data,
     enabled: isAuthenticated && enabled && Boolean(date),
-    refetchInterval: 30_000,
+    refetchInterval: isPoleMutating ? false : 30_000,
     retry: false,
   });
 }
 
 export function useKitchenCapacityEvaluation(request: CapacityRequest | null) {
   const { isAuthenticated } = useAuth();
+  const client = useQueryClient();
+  const isPoleMutating = useIsMutating({ mutationKey: poleMutationKey }) > 0;
+  const canRefresh = () => client.isMutating({ mutationKey: poleMutationKey }) === 0;
   return useQuery({
+    refetchOnMount: canRefresh,
+    refetchOnWindowFocus: canRefresh,
+    refetchOnReconnect: canRefresh,
     queryKey: [...capacityKey, "evaluate", request],
     queryFn: async ({ signal }) => (await apiClient.post<CapacityEvaluation>(
       "/kitchen-capacity/evaluate", request, { signal },
     )).data,
     enabled: isAuthenticated && Boolean(request),
-    refetchInterval: 30_000,
+    refetchInterval: isPoleMutating ? false : 30_000,
     retry: false,
     gcTime: 30_000,
   });
@@ -384,9 +397,9 @@ type ConfigChange =
   | { kind: "delete"; id: number };
 
 export function useKitchenCapacityConfig() {
-  const { isAuthenticated, isOwner } = useAuth();
+  const { isAuthenticated } = useAuth();
   return useQuery({
-    enabled: isAuthenticated && isOwner,
+    enabled: isAuthenticated,
     queryKey: [...capacityKey, "config"],
     queryFn: async () => (await apiClient.get<KitchenCapacityConfig>("/kitchen-capacity/config")).data,
   });

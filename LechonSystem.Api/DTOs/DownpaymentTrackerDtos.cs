@@ -38,3 +38,5 @@ public class DownpaymentTrackerItemDto
     public string? DpRemittedBy { get; set; }
     public string? RemittedBy { get => DpRemittedBy; set => DpRemittedBy = value; }
 }
+
+public sealed record UnverifiedDigitalDpStatusDto(int UnverifiedDigitalDpCount, int? LatestPaymentLogId);

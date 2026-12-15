@@ -35,6 +35,7 @@ export const countWholeHeads = (items: RiderAssignmentOrder["orderItems"]) =>
       ? total + quantity : total, 0);
 
 export const defaultBackupHeads = (wholeHeads: number) => Math.max(1, wholeHeads - 2);
+export const canSplitMoto = (wholeHeads: number) => wholeHeads >= 2;
 
 export function getHeadRider(row: SplitMotoAssignment & { assignedRiderName?: string | null; riderName?: string }) {
   const lead = namedRider(row.riderName);

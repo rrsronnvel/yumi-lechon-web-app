@@ -166,6 +166,7 @@ export function PickupSettlementTab({
   };
 
   const handleOpenOwnerRemit = (pickup: PendingPickupSettlement) => {
+    if (!isOwner) return;
     setSelectedOwnerRemit(pickup);
   };
 
@@ -470,14 +471,14 @@ export function PickupSettlementTab({
                             )
                           ) : isInDrawer ? (
                             <>
-                              <Button
+                              {isOwner && <Button
                                 size="sm"
                                 className="flex-1 bg-amber-500 hover:bg-amber-600 text-stone-950 text-xs font-bold shadow-2xs h-8 px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
                                 onClick={() => handleOpenOwnerRemit(pickup)}
                               >
                                 <HandCoins className="w-3.5 h-3.5 shrink-0" />
                                 <span>Remit</span>
-                              </Button>
+                              </Button>}
                               {(isOwner ||
                                 (Boolean(user?.username) &&
                                   Boolean(pickup.heldByStaffName) &&

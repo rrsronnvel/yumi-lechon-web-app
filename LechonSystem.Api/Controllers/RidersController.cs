@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = "Owner,Cashier")]
+[Authorize(Roles = AppRoles.Operations)]
 public class RidersController : ControllerBase
 {
     private readonly LechonDbContext _context;
@@ -41,6 +42,7 @@ public class RidersController : ControllerBase
 
     // POST /api/riders
     [HttpPost]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> CreateRider([FromBody] CreateRiderRequest request)
     {
         if (string.IsNullOrWhiteSpace(request.FullName) || string.IsNullOrWhiteSpace(request.PhoneNumber))
@@ -74,7 +76,7 @@ public class RidersController : ControllerBase
     // DeliveryTrip stores its historical RiderName as text, so removing the
     // registry entry cannot erase or orphan any past delivery assignment.
     [HttpDelete("{id:int}")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> DeleteRider(int id)
     {
         var rider = await _context.Riders.FindAsync(id);

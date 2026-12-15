@@ -11,7 +11,7 @@ namespace LechonSystem.Api.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    [Authorize(Roles = "Owner,Cashier")]
+    [Authorize(Roles = AppRoles.Operations)]
     public class CmsController : ControllerBase
     {
         private readonly ICmsService _cmsService;
@@ -24,18 +24,18 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpGet("sales-admins")]
-        public async Task<IActionResult> GetSalesAdmins() => Ok(await _salesAdmins.ListAsync(User.IsInRole("Owner")));
+        public async Task<IActionResult> GetSalesAdmins() => Ok(await _salesAdmins.ListAsync(User.IsInRole(AppRoles.Owner) || User.IsInRole(AppRoles.Admin)));
 
         [HttpPost("sales-admins")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public Task<IActionResult> CreateSalesAdmin(SaveSalesAdminRequest request) => SaveSalesAdminAsync(null, request);
 
         [HttpPut("sales-admins/{id:int}")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public Task<IActionResult> UpdateSalesAdmin(int id, SaveSalesAdminRequest request) => SaveSalesAdminAsync(id, request);
 
         [HttpDelete("sales-admins/{id:int}")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> DeactivateSalesAdmin(int id)
         {
             try
@@ -68,7 +68,7 @@ namespace LechonSystem.Api.Controllers
 
         // GET: api/cms/delivery-pricing
         [HttpGet("delivery-pricing")]
-        [Authorize(Roles = "Owner,Cashier")]
+        [Authorize(Roles = AppRoles.Operations)]
         public async Task<IActionResult> GetDeliveryPricing()
         {
             var pricing = await _cmsService.GetDeliveryPricingAsync();
@@ -77,7 +77,7 @@ namespace LechonSystem.Api.Controllers
 
         // PUT: api/cms/delivery-pricing
         [HttpPut("delivery-pricing")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> UpdateDeliveryPricing([FromBody] DeliveryPricingDto request)
         {
             if (request == null || request.BaseFare < 0 || request.RatePerKm < 0 || request.NoFreebiesDiscountPerPig < 0)
@@ -98,7 +98,7 @@ namespace LechonSystem.Api.Controllers
 
         // PUT: api/cms/categories/{id}/price
         [HttpPut("categories/{id}/price")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> UpdateCategoryPrice(int id, [FromBody] UpdatePriceRequest request)
         {
             if (!ModelState.IsValid)
@@ -119,7 +119,7 @@ namespace LechonSystem.Api.Controllers
 
         // POST: api/cms/categories
         [HttpPost("categories")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> CreateCategory([FromBody] CreateCategoryRequest request)
         {
             if (!ModelState.IsValid)
@@ -134,7 +134,7 @@ namespace LechonSystem.Api.Controllers
 
         // PATCH: api/cms/cooking-profiles/{id}
         [HttpPatch("cooking-profiles/{id}")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> UpdateCookingProfile(int id, [FromBody] UpdateCookingProfileRequest request)
         {
             if (!ModelState.IsValid) return BadRequest(ModelState);
@@ -148,7 +148,7 @@ namespace LechonSystem.Api.Controllers
 
         // PATCH: api/cms/categories/{id}/toggle
         [HttpPatch("categories/{id}/toggle")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> ToggleCategoryActive(int id)
         {
             var success = await _cmsService.ToggleCategoryActiveAsync(id);
@@ -158,7 +158,7 @@ namespace LechonSystem.Api.Controllers
 
         // PATCH: api/cms/categories/{id}/clocks
         [HttpPatch("categories/{id}/clocks")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> UpdateClocks(int id, [FromBody] UpdateCookingProfileRequest request)
         {
             var success = await _cmsService.UpdateCookingProfileAsync(id, request.TahiDurationMinutes, request.SalangDurationMinutes);
@@ -168,6 +168,7 @@ namespace LechonSystem.Api.Controllers
 
         // GET: api/cms/categories/{id}/price-history
         [HttpGet("categories/{id}/price-history")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> GetPriceHistory(int id)
         {
             var history = await _cmsService.GetPriceHistoryAsync(id);
@@ -176,7 +177,7 @@ namespace LechonSystem.Api.Controllers
 
         // PUT: api/cms/categories/{id}/details
         [HttpPut("categories/{id}/details")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> UpdateCategoryDetails(int id, [FromBody] CategoryMetadataDto dto)
         {
             if (!ModelState.IsValid)
@@ -201,7 +202,7 @@ namespace LechonSystem.Api.Controllers
 
         // PATCH: api/cms/categories/{id}/status
         [HttpPatch("categories/{id}/status")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Settings)]
         public async Task<IActionResult> ToggleCategoryStatus(int id)
         {
             try

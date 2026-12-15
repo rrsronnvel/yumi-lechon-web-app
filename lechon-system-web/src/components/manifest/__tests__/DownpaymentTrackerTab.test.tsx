@@ -6,7 +6,7 @@ import type { DownpaymentTrackerItem } from "@/hooks/useManifest";
 import { DownpaymentTrackerTab } from "../DownpaymentTrackerTab";
 
 vi.mock("@/context/AuthContext", () => ({
-  useAuth: () => ({ isOwner: false }),
+  useAuth: () => ({ isOwner: false, user: { role: "Admin" } }),
 }));
 
 describe("Downpayment tracker cash custody", () => {

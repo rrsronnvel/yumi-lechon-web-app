@@ -53,6 +53,14 @@ namespace LechonSystem.Api.Services
         public string? FacebookName { get; set; }
         public string Source { get; set; } = string.Empty;
         public DateTime? TargetDeliveryTime { get; set; }
+        public bool IsTimeTbd { get; set; }
+        public string ContactNumber { get; set; } = string.Empty;
+        public DateTime? RiderDepartureTime { get; set; }
+        public int Fulfillment { get; set; }
+        public string? DeliveryAddress { get; set; }
+        public decimal BalanceDue { get; set; }
+        public string? PromoPackageLabel { get; set; }
+        public string? AssistedByAdmin { get; set; }
         public string ItemsSummary { get; set; } = string.Empty;
         public string? FreebiesSummary { get; set; }
         public string? FreebiesConfigJson { get; set; }
@@ -105,7 +113,17 @@ namespace LechonSystem.Api.Services
     public sealed record OrderCalendarDayDto(DateOnly Date, long WholeHeadsCount, long BellyCount,
         long HeavyweightCount, int OrderCount, int DraftCount, bool IsPeakHoliday,
         IReadOnlyList<OrderCalendarWholeSizeDto>? WholeSizeBreakdown = null,
-        IReadOnlyList<OrderCalendarBellySizeDto>? BellySizeBreakdown = null);
+        IReadOnlyList<OrderCalendarBellySizeDto>? BellySizeBreakdown = null)
+    {
+        public IReadOnlyList<OrderCalendarSlotDto> SlotStatuses { get; init; } = [];
+        public int FullSlotCount => SlotStatuses.Count(slot => slot.Status == "full");
+        public int TotalSlotCount => SlotStatuses.Count;
+        public bool HasFullSlot => FullSlotCount > 0;
+        public bool IsFullyBooked => TotalSlotCount > 0 && FullSlotCount == TotalSlotCount;
+    }
+
+    public sealed record OrderCalendarSlotDto(string Label, string Status, long UsedPits, int TotalPits,
+        bool PeakOvenEnabled, int OvenUsedBellies, int OvenCapacityBellies);
 
     public sealed record OrderCalendarDto(IReadOnlyList<OrderCalendarDayDto> Days,
         long TotalWholeHeads, long TotalBellies, long TotalHeavyweight, int TotalOrders,
@@ -127,9 +145,12 @@ namespace LechonSystem.Api.Services
     {
         private readonly LechonDbContext _context;
 
-        public DashboardService(LechonDbContext context)
+        private readonly KitchenCapacityService _capacity;
+
+        public DashboardService(LechonDbContext context, KitchenCapacityService capacity)
         {
             _context = context;
+            _capacity = capacity;
         }
 
         public async Task<OrderCalendarDto> GetOrderCalendarAsync(DateOnly firstOfMonth, CancellationToken cancellationToken)
@@ -138,38 +159,42 @@ namespace LechonSystem.Api.Services
             var start = firstOfMonth.ToDateTime(TimeOnly.MinValue);
             var dayCount = DateTime.DaysInMonth(start.Year, start.Month);
             var endInclusive = start.AddDays(dayCount - 1).AddTicks(TimeSpan.TicksPerDay - 1);
-            var bookings = await _context.Orders.AsNoTracking()
+            var calendarOrders = _context.Orders.AsNoTracking()
                 .Where(order => !order.IsCancelled && order.TargetDeliveryTime > DateTime.MinValue
-                    && order.TargetDeliveryTime >= start && order.TargetDeliveryTime <= endInclusive)
-                .Select(order => new
-                {
-                    Date = order.TargetDeliveryTime!.Value.Date,
-                    IsTentative = order.IsDraft || order.IsTimeTbd,
-                    Roasts = order.OrderItems
-                        .Where(item => !order.IsDraft && !order.IsTimeTbd && item.Quantity > 0)
-                        .Select(item => new
-                        {
-                            item.Quantity,
-                            Name = item.FulfilledItemCategory != null
-                                ? item.FulfilledItemCategory.Name : item.ItemCategory!.Name,
-                            MinimumWeightKg = item.FulfilledItemCategory != null
-                                ? item.FulfilledItemCategory.MinimumWeightKg : item.ItemCategory!.MinimumWeightKg
-                        })
-                        .Where(item => item.MinimumWeightKg > 0)
-                        .ToList()
-                })
+                    && order.TargetDeliveryTime >= start && order.TargetDeliveryTime <= endInclusive);
+            var bookings = await calendarOrders.Select(order => new
+            {
+                Date = order.TargetDeliveryTime!.Value,
+                IsTentative = order.IsDraft || order.IsTimeTbd
+            }).ToListAsync(cancellationToken);
+            var roasts = await (from order in calendarOrders
+                    where !order.IsDraft && !order.IsTimeTbd
+                    join item in _context.OrderItems.AsNoTracking() on order.Id equals item.OrderId
+                    where item.Quantity > 0
+                    select new
+                    {
+                        Date = order.TargetDeliveryTime!.Value,
+                        item.Quantity,
+                        Name = item.FulfilledItemCategory != null
+                            ? item.FulfilledItemCategory.Name : item.ItemCategory!.Name,
+                        MinimumWeightKg = item.FulfilledItemCategory != null
+                            ? item.FulfilledItemCategory.MinimumWeightKg : item.ItemCategory!.MinimumWeightKg
+                    })
+                .Where(item => item.MinimumWeightKg > 0)
                 .ToListAsync(cancellationToken);
 
-            var byDate = bookings.ToLookup(booking => DateOnly.FromDateTime(booking.Date));
+            var slotsByDate = await _capacity.GetMonthlySlotsAsync(firstOfMonth, cancellationToken);
+            var bookingsByDate = bookings.ToLookup(booking => DateOnly.FromDateTime(booking.Date));
+            var roastsByDate = roasts.ToLookup(item => DateOnly.FromDateTime(item.Date));
             var days = Enumerable.Range(0, dayCount).Select(offset =>
             {
                 var date = firstOfMonth.AddDays(offset);
-                var orders = byDate[date];
+                var orders = bookingsByDate[date];
                 long wholeHeads = 0, bellies = 0, heavyweights = 0;
                 var wholeBySize = new Dictionary<string, (long Count, int SortOrder, bool IsHeavyweight)>(StringComparer.OrdinalIgnoreCase);
                 var bellyBySize = new Dictionary<string, (long Count, int SortOrder)>(StringComparer.OrdinalIgnoreCase);
 
-                foreach (var item in orders.SelectMany(order => order.Roasts))
+                foreach (var item in roastsByDate[date])
                 {
                     var label = item.Name.Trim();
                     if (FreebiesHelper.IsBellyCategoryName(label, item.MinimumWeightKg))
@@ -212,7 +237,10 @@ namespace LechonSystem.Api.Services
 
                 return new OrderCalendarDayDto(date, wholeHeads, bellies, heavyweights,
                     orders.Count(order => !order.IsTentative), orders.Count(order => order.IsTentative),
-                    PromoDateRules.IsPeakHoliday(date), wholeBreakdown, bellyBreakdown);
+                    PromoDateRules.IsPeakHoliday(date), wholeBreakdown, bellyBreakdown)
+                {
+                    SlotStatuses = slotsByDate.GetValueOrDefault(date) ?? []
+                };
             }).ToList();
 
             var busiest = days.Where(day => day.WholeHeadsCount > 0)
@@ -305,15 +333,13 @@ namespace LechonSystem.Api.Services
                 .OrderByDescending(o => o.CreatedAt)
                 .ToListAsync();
 
-            var promoCodes = orders
-                .Where(o => !string.IsNullOrWhiteSpace(o.PromoPackageCode))
-                .Select(o => o.PromoPackageCode!)
-                .Distinct()
-                .ToList();
+            var promoCodes = orders.SelectMany(order =>
+                FreebiesHelper.ExtractPromoSplitCodes(order.FreebiesConfigJson).Append(order.PromoPackageCode))
+                .OfType<string>().Select(code => code.ToUpperInvariant()).Distinct().ToList();
 
             var promosByCode = await _context.PromoPackages
                 .AsNoTracking()
-                .Where(p => promoCodes.Contains(p.Code) || p.Code == "REGULAR_LESS_2K")
+                .Where(p => promoCodes.Contains(p.Code.ToUpper()) || p.Code == "REGULAR_LESS_2K")
                 .ToDictionaryAsync(p => p.Code, StringComparer.OrdinalIgnoreCase);
 
             decimal noFreebiesDiscount = promosByCode.TryGetValue("REGULAR_LESS_2K", out var regLess2k) &&
@@ -341,10 +367,18 @@ namespace LechonSystem.Api.Services
                     OrderReference = o.OrderReference,
                     CustomerName = o.CustomerName,
                     FacebookName = o.FacebookName,
+                    IsTimeTbd = o.IsTimeTbd,
+                    ContactNumber = o.ContactNumber,
+                    RiderDepartureTime = o.RiderDepartureTime,
+                    Fulfillment = (int)o.Fulfillment,
+                    DeliveryAddress = o.DeliveryAddress,
+                    BalanceDue = OrderService.CalculateOperationalBalanceDue(o, o.Downpayment),
+                    PromoPackageLabel = o.PromoPackageLabel ?? promoPkg?.Name,
+                    AssistedByAdmin = o.AssistedByAdmin,
                     Source = o.Source,
                     TargetDeliveryTime = o.TargetDeliveryTime,
                     ItemsSummary = itemParts.Count > 0 ? string.Join(", ", itemParts) : "Lechon Reservation",
-                    FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(o, promoPkg, noFreebiesDiscount),
+                    FreebiesSummary = FreebiesHelper.ResolveDisplaySummary(o, promoPkg, noFreebiesDiscount, promosByCode: promosByCode),
                     FreebiesConfigJson = o.FreebiesConfigJson,
                     DeliveryFee = o.DeliveryFee,
                     GrandTotal = o.GrandTotal,

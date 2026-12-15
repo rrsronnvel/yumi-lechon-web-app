@@ -12,7 +12,7 @@ namespace LechonSystem.Api.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    [Authorize(Roles = "Owner,Cashier")]
+    [Authorize(Roles = AppRoles.Operations)]
     public class LogisticsController : ControllerBase
     {
         private readonly ILogisticsService _logisticsService;
@@ -24,6 +24,7 @@ namespace LechonSystem.Api.Controllers
 
         // 1. GET: api/logistics/unassigned
         [HttpGet("unassigned")]
+        [Authorize(Roles = AppRoles.Dispatch)]
         public async Task<IActionResult> GetUnassignedOrders()
         {
             var unassignedOrders = await _logisticsService.GetUnassignedDeliveryOrdersAsync();
@@ -32,6 +33,7 @@ namespace LechonSystem.Api.Controllers
 
         // 2. POST: api/logistics/assign-rider
         [HttpPost("assign-rider")]
+        [Authorize(Roles = AppRoles.Dispatch)]
         public async Task<IActionResult> AssignRider([FromBody] AssignRiderRequest request)
         {
             try
@@ -60,6 +62,7 @@ namespace LechonSystem.Api.Controllers
 
         // 2b. POST: api/logistics/unassign-rider/{orderId}
         [HttpPost("unassign-rider/{orderId}")]
+        [Authorize(Roles = AppRoles.Dispatch)]
         public async Task<IActionResult> UnassignRider(int orderId)
         {
             try
@@ -79,6 +82,7 @@ namespace LechonSystem.Api.Controllers
 
         // 3. GET: api/logistics/today
         [HttpGet("today")]
+        [Authorize(Roles = AppRoles.Dispatch)]
         public async Task<IActionResult> GetTodayDispatches()
         {
             var todayDispatches = await _logisticsService.GetTodayDispatchesAsync();
@@ -132,6 +136,13 @@ namespace LechonSystem.Api.Controllers
             }
         }
 
+        [HttpGet("downpayments/unverified-digital-status")]
+        [Authorize(Roles = AppRoles.Owner)]
+        public async Task<ActionResult<UnverifiedDigitalDpStatusDto>> GetUnverifiedDigitalDpStatus(CancellationToken cancellationToken)
+        {
+            return Ok(await _logisticsService.GetUnverifiedDigitalDpStatusAsync(cancellationToken));
+        }
+
         [HttpGet("downpayments")]
         public async Task<IActionResult> GetDownpayments()
         {
@@ -140,7 +151,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPost("downpayments/logs/{paymentLogId}/toggle-remittance")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> TogglePaymentLogRemittance(int paymentLogId)
         {
             try
@@ -161,7 +172,7 @@ namespace LechonSystem.Api.Controllers
 
         [HttpPost("downpayments/{orderId}/verify")]
         [HttpPost("downpayments/{orderId}/toggle-remittance")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> ToggleDownpaymentVerification(int orderId)
         {
             try
@@ -190,6 +201,8 @@ namespace LechonSystem.Api.Controllers
         {
             try
             {
+                if (string.Equals(request.HopStage?.Trim(), "StaffToOwner", StringComparison.OrdinalIgnoreCase) && !User.IsInRole(AppRoles.Owner))
+                    return Forbid();
                 var session = await _logisticsService.CreateQrSessionAsync(request);
                 return Ok(session);
             }
@@ -250,7 +263,7 @@ namespace LechonSystem.Api.Controllers
 
         // 3b. Safeguard 1 — Discrepancy Rejection
         [HttpPost("settlements/qr-session/{token}/reject")]
-        [Authorize(Roles = "Owner,Cashier")]
+        [Authorize(Roles = AppRoles.Operations)]
         public async Task<IActionResult> RejectRiderSignature(string token)
         {
             try
@@ -306,13 +319,13 @@ namespace LechonSystem.Api.Controllers
 
         // 4b. Safeguard 3 — Staff Custody Undo
         [HttpPost("settlements/orders/{orderId}/revert-custody")]
-        [Authorize(Roles = "Owner,Cashier")]
+        [Authorize(Roles = AppRoles.Operations)]
         public async Task<IActionResult> RevertCustody(int orderId)
         {
             try
             {
                 var currentUser = UserIdentityHelper.ResolveDisplayName(User);
-                var isOwner = User.IsInRole("Owner");
+                var isOwner = User.IsInRole(AppRoles.Owner);
                 await _logisticsService.RevertCustodyAsync(orderId, currentUser, isOwner);
                 return Ok(new { success = true, message = $"Custody for Order #{orderId} reverted to Uncollected." });
             }
@@ -392,15 +405,15 @@ namespace LechonSystem.Api.Controllers
             }
         }
 
-        // 6. Owner Verification & Final Settlement (AllowAnonymous for mobile QR scan with Master PIN / Password)
+        // 6. Owner Verification & Final Settlement
         [HttpPost("settlements/qr-session/{token}/owner-approve")]
-        [AllowAnonymous]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> OwnerApprove(string token, [FromBody] OwnerApproveRequest? request)
         {
             try
             {
                 var isAuthenticated = User.Identity?.IsAuthenticated == true;
-                var isOwnerRole = isAuthenticated && User.IsInRole("Owner");
+                var isOwnerRole = isAuthenticated && User.IsInRole(AppRoles.Owner);
                 var currentUsername = UserIdentityHelper.ResolveDisplayName(User);
 
                 var session = await _logisticsService.OwnerApproveQrSessionAsync(token, request, currentUsername, isOwnerRole);
@@ -458,7 +471,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPost("settlements/orders/{orderId}/verify-digital")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> VerifyDigitalSettlement(int orderId)
         {
             try

@@ -8,7 +8,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/expenses")]
-[Authorize(Roles = "Owner,Accountant")]
+[Authorize(Roles = AppRoles.Expenses)]
 public sealed class ExpensesController : ControllerBase
 {
     private readonly IExpenseService _expenseService;
@@ -99,7 +99,7 @@ public sealed class ExpensesController : ControllerBase
         {
             // Do not infer visibility from a client parameter. Only the trusted role
             // claim can enable the revenue/profit branch.
-            var includeRevenueAndProfit = User.IsInRole("Owner");
+            var includeRevenueAndProfit = User.IsInRole(AppRoles.Owner);
             return Ok(await _expenseService.GetSummaryAsync(year, month, includeRevenueAndProfit));
         }
         catch (ArgumentException exception)

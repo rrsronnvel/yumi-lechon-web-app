@@ -10,7 +10,7 @@ namespace LechonSystem.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "Owner,Cashier")]
+    [Authorize(Roles = AppRoles.Operations)]
     public class DashboardController : ControllerBase
     {
         private readonly IDashboardService _dashboardService;
@@ -74,7 +74,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPatch("tasks/renegotiations/{id}/agree")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> AgreeToPriceHike(int id)
         {
             var success = await _orderService.ApplyNewMenuPricesAsync(id);
@@ -83,7 +83,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPatch("tasks/renegotiations/{id}/waive")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> WaivePriceHike(int id)
         {
             var success = await _orderService.WaivePriceHikeAsync(id);

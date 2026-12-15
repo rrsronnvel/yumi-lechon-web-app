@@ -309,6 +309,7 @@ export function QrSettlementModal({
 
   // Owner Quick-Approve via PC shortcut (Logged In as Owner) with Counted-Amount Speed Bump
   const handleOwnerQuickApprove = () => {
+    if (!isOwner) return;
     if (!sessionToken) return;
 
     const countedVal = Number(countedBills);

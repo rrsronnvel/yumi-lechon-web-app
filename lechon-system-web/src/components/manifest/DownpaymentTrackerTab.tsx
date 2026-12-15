@@ -1,3 +1,4 @@
+import { canViewFinancialTotals } from "@/utils/roles";
 import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -117,7 +118,8 @@ export function DownpaymentTrackerTab({
   onClearSearch,
   onSelectOrder,
 }: DownpaymentTrackerTabProps) {
-  const { isOwner } = useAuth();
+  const { isOwner, user } = useAuth();
+  const showTotals = canViewFinancialTotals(user?.role);
   // Default filter pill is [ ⏳ Unremitted ]
   const [filter, setFilter] = useState<DownpaymentFilter>("unremitted");
   const [visibleCount, setVisibleCount] = useState<number>(30);
@@ -141,13 +143,13 @@ export function DownpaymentTrackerTab({
           const method = getDpMethod(item);
 
           if (remitted) {
-            totals.verified += amount;
+            if (showTotals) totals.verified += amount;
           } else if (isStoreCounterCash(item)) {
-            totals.unremittedCash += amount;
+            if (showTotals) totals.unremittedCash += amount;
             totals.unremittedCashCount += 1;
             totals.unremittedCount += 1;
           } else if (isDigitalMethod(method)) {
-            totals.unverifiedDigital += amount;
+            if (showTotals) totals.unverifiedDigital += amount;
             totals.unremittedCount += 1;
           } else {
             totals.unremittedCount += 1;
@@ -162,7 +164,7 @@ export function DownpaymentTrackerTab({
           unremittedCount: 0,
         },
       ),
-    [payableItems],
+    [payableItems, showTotals],
   );
 
   const filteredItems = useMemo(() => {
@@ -252,7 +254,7 @@ export function DownpaymentTrackerTab({
   return (
     <div className="space-y-4">
       {/* 3-Box Summary Strip */}
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+      {showTotals && <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4">
           <div className="text-xs font-bold uppercase tracking-wide text-amber-900">
             ⏳ Unremitted Cash DP (Held by Staff)
@@ -291,7 +293,7 @@ export function DownpaymentTrackerTab({
             Total advance deposits cleared and acknowledged by Owner
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* Main Table Card */}
       <Card className="overflow-hidden border border-stone-200 bg-white shadow-xs">

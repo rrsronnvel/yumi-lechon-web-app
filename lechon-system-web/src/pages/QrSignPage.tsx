@@ -1,3 +1,5 @@
+import { useAuth } from "@/context/AuthContext";
+import { Link } from "react-router-dom";
 import React, { useState, useEffect } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import {
@@ -18,12 +20,12 @@ import {
   Camera,
   User,
   Banknote,
-  Lock,
   ArrowRight,
 } from "lucide-react";
 import { toast } from "sonner";
 
 export default function QrSignPage() {
+  const { isOwner, isAuthenticated } = useAuth();
   const { token } = useParams<{ token: string }>();
   const [searchParams] = useSearchParams();
   const {
@@ -54,8 +56,6 @@ export default function QrSignPage() {
 
   // Owner Form State
   const [ownerCountedBills, setOwnerCountedBills] = useState<number | "">("");
-  const [ownerPin, setOwnerPin] = useState("");
-  const [ownerUsername, setOwnerUsername] = useState("owner");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Initialize rider form values once session is loaded & track rejection
@@ -130,18 +130,13 @@ export default function QrSignPage() {
       return;
     }
 
-    if (!ownerPin.trim()) {
-      toast.error("Please enter the Owner Password or PIN.");
-      return;
-    }
+    if (!isOwner) return;
 
     setErrorMessage(null);
     ownerApproveMutation.mutate(
       {
         token,
         countedAmount: countedNum,
-        ownerPinOrPassword: ownerPin.trim(),
-        ownerUsername: ownerUsername.trim() || undefined,
       },
       {
         onSuccess: () => {
@@ -150,7 +145,7 @@ export default function QrSignPage() {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         onError: (err: any) => {
           const msg =
-            err?.response?.data?.message || "Owner approval failed. Check password/PIN.";
+            err?.response?.data?.message || "Owner approval failed. Try again.";
           setErrorMessage(msg);
           toast.error("Approval Rejected", { description: msg });
         },
@@ -666,8 +661,7 @@ export default function QrSignPage() {
               </div>
             )}
 
-            {/* Owner Pin Form */}
-            <form onSubmit={handleOwnerApprove} className="space-y-4">
+            {isOwner ? <form onSubmit={handleOwnerApprove} className="space-y-4">
               <div className="space-y-2">
                 <Label
                   htmlFor="countedBills"
@@ -706,37 +700,6 @@ export default function QrSignPage() {
                 )}
               </div>
 
-              <div className="space-y-2">
-                <Label htmlFor="ownerUsername" className="text-xs font-semibold text-stone-700">
-                  Owner Username
-                </Label>
-                <Input
-                  id="ownerUsername"
-                  value={ownerUsername}
-                  onChange={(e) => setOwnerUsername(e.target.value)}
-                  placeholder="owner"
-                  className="font-medium text-sm h-10 border-stone-300"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="ownerPin" className="text-sm font-semibold text-stone-800">
-                  Owner Password / Master PIN <span className="text-rose-500">*</span>
-                </Label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-stone-400 absolute left-3 top-3" />
-                  <Input
-                    id="ownerPin"
-                    type="password"
-                    value={ownerPin}
-                    onChange={(e) => setOwnerPin(e.target.value)}
-                    placeholder="Enter owner credentials..."
-                    className="pl-9 h-10 font-medium border-stone-300"
-                    required
-                  />
-                </div>
-              </div>
-
               <Button
                 type="submit"
                 disabled={
@@ -758,7 +721,13 @@ export default function QrSignPage() {
                   </>
                 )}
               </Button>
-            </form>
+            </form> : (
+              <div className="rounded-lg border border-stone-200 bg-stone-50 p-4 text-sm font-medium text-stone-800">
+                Owner sign-in is required to verify this handover.
+                {!isAuthenticated && <Link className="ml-2 font-bold underline" to="/login"
+                  state={{ from: { pathname: "/qr-settle/" + token } }}>Sign in</Link>}
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>

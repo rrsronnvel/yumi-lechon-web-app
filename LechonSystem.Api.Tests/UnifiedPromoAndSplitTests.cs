@@ -175,7 +175,7 @@ public class UnifiedPromoAndSplitTests
     }
 
     [Fact]
-    public async Task PromosController_MutationEndpointsRequireOwner_CashierForbidden()
+    public async Task PromosController_MutationEndpointsRequireSettingsRole()
     {
         var mutationMethods = new[]
         {
@@ -199,7 +199,7 @@ public class UnifiedPromoAndSplitTests
             var method = typeof(PromosController).GetMethod(methodName)!;
             var authAttr = method.GetCustomAttribute<AuthorizeAttribute>();
             Assert.NotNull(authAttr);
-            Assert.Equal("Owner", authAttr!.Roles);
+            Assert.Equal(AppRoles.Settings, authAttr!.Roles);
 
             var policy = new AuthorizationPolicyBuilder()
                 .RequireRole(authAttr.Roles!.Split(','))

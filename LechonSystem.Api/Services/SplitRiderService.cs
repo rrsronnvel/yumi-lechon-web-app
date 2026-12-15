@@ -8,18 +8,14 @@ namespace LechonSystem.Api.Services;
 
 public sealed class SplitRiderService(LechonDbContext context)
 {
+    internal const int MinimumSplitHeads = 2;
+    private const string SplitEligibilityMessage = "Split moto requires at least two whole lechons (e.g., 2× Jumbo or 2× S. Jumbo).";
+
     public async Task AssignOrderRidersAsync(int orderId, AssignOrderRidersRequest request, string actor)
     {
         await using var transaction = await context.Database.BeginTransactionAsync();
         await SplitRiderSchema.LockOrderAsync(context, orderId);
-        var order = await context.Orders
-            .Include(order => order.DeliveryTrip)
-            .Include(order => order.OrderItems).ThenInclude(item => item.ItemCategory)
-            .Include(order => order.OrderItems).ThenInclude(item => item.FulfilledItemCategory)
-            .Include(order => order.OrderItems).ThenInclude(item => item.OrderItemSchedules)
-            .AsSplitQuery()
-            .FirstOrDefaultAsync(order => order.Id == orderId)
-            ?? throw new KeyNotFoundException($"Order #{orderId} was not found.");
+        var order = await LoadOrderAsync(orderId);
         if (order.IsDraft || order.IsCancelled || order.Fulfillment != FulfillmentType.Delivery)
             throw new ArgumentException("Riders can only be assigned to active Delivery orders.");
 
@@ -32,10 +28,9 @@ public sealed class SplitRiderService(LechonDbContext context)
         int heads = 0;
         if (support is not null)
         {
-            var totalHeads = order.OrderItems.Where(item => IsWholeLechon(item.FulfilledItemCategory ?? item.ItemCategory))
-                .Sum(item => item.Quantity);
-            if (totalHeads <= 2)
-                throw new ArgumentException("A split-moto delivery requires more than two Whole Lechon heads.");
+            var totalHeads = WholeItems(order).Sum(item => item.Quantity);
+            if (totalHeads < MinimumSplitHeads)
+                throw new ArgumentException(SplitEligibilityMessage);
             if (lead is null || SameName(lead, support))
                 throw new ArgumentException("Assign a lead rider and a different support rider for split-moto delivery.");
             if (order.DeliveryTrip is not null && SameName(lead, order.DeliveryTrip.RiderName)
@@ -77,37 +72,54 @@ public sealed class SplitRiderService(LechonDbContext context)
             ?? throw new KeyNotFoundException($"Schedule #{scheduleId} was not found.");
         await using var transaction = await context.Database.BeginTransactionAsync();
         await SplitRiderSchema.LockOrderAsync(context, orderId);
-        var schedule = await context.OrderItemSchedules
-            .Include(schedule => schedule.OrderItem).ThenInclude(item => item!.ItemCategory)
-            .Include(schedule => schedule.OrderItem).ThenInclude(item => item!.FulfilledItemCategory)
-            .Include(schedule => schedule.OrderItem).ThenInclude(item => item!.Order).ThenInclude(order => order!.DeliveryTrip)
-            .FirstOrDefaultAsync(schedule => schedule.Id == scheduleId)
+        var order = await LoadOrderAsync(orderId);
+        var item = order.OrderItems.FirstOrDefault(item => item.OrderItemSchedules.Any(row => row.Id == scheduleId))
             ?? throw new KeyNotFoundException($"Schedule #{scheduleId} was not found.");
-        var item = schedule.OrderItem!;
-        var order = item.Order!;
+        var schedule = item.OrderItemSchedules.Single(row => row.Id == scheduleId);
         if (order.IsDraft || order.IsCancelled || order.Fulfillment != FulfillmentType.Delivery
             || !IsWholeLechon(item.FulfilledItemCategory ?? item.ItemCategory))
             throw new ArgumentException("Per-head riders apply to Whole Lechon on active Delivery orders.");
 
         var lead = NormalizeName(order.DeliveryTrip?.RiderName);
         var requested = NormalizeName(requestedName);
-        var assigned = requested is not null && SameName(requested, order.SupportRiderName) ? order.SupportRiderName : null;
-        if (requested is not null && assigned is null && !SameName(requested, lead))
-            throw new ArgumentException("Select the lead or support rider already assigned to this order.");
+        var assigned = requested is not null && !SameName(requested, lead) ? requested : null;
+        if (assigned is not null && order.SupportRiderName is null)
+        {
+            if (WholeItems(order).Sum(item => item.Quantity) < MinimumSplitHeads)
+                throw new ArgumentException(SplitEligibilityMessage);
+            if (lead is null || !IsMotorcycle(order.DeliveryTrip?.VehicleType))
+                throw new ArgumentException("Assign a motorcycle lead rider before selecting a backup rider.");
+            assigned = (await RiderRegistrationHelper.EnsureRiderRegisteredAsync(context, assigned))?.FullName
+                ?? throw new ArgumentException("Enter a valid support rider name.");
+            SetSupport(order, assigned, order.DeliveryFee, 1, actor);
+        }
+        else if (assigned is not null)
+        {
+            if (!SameName(assigned, order.SupportRiderName))
+                throw new ArgumentException("Select the lead or support rider already assigned to this order.");
+            assigned = order.SupportRiderName;
+        }
         if (SameName(assigned, schedule.AssignedRiderName))
             return schedule;
 
+        var otherHeads = WholeItems(order)
+            .SelectMany(item => item.OrderItemSchedules)
+            .Where(candidate => candidate.Id != scheduleId)
+            .OrderByDescending(candidate => candidate.OrderItemId).ThenByDescending(candidate => candidate.UnitIndex);
         if (assigned is not null)
         {
             if (order.SupportRiderHeads < 1)
                 throw new ArgumentException("Set the backup head count on the order first.");
 
-            var backupHeads = await context.OrderItemSchedules
-                .Where(candidate => candidate.OrderItem!.OrderId == orderId && candidate.Id != scheduleId && candidate.AssignedRiderName == assigned)
-                .OrderByDescending(candidate => candidate.OrderItemId).ThenByDescending(candidate => candidate.UnitIndex)
-                .ToListAsync();
+            var backupHeads = otherHeads.Where(candidate => SameName(candidate.AssignedRiderName, assigned)).ToList();
             foreach (var displaced in backupHeads.Take(backupHeads.Count - order.SupportRiderHeads + 1))
                 SetHeadRider(order, displaced, null, lead, actor);
+        }
+        else if (order.SupportRiderName is { } support && SameName(schedule.AssignedRiderName, support))
+        {
+            var replacement = otherHeads.FirstOrDefault(candidate => !SameName(candidate.AssignedRiderName, support))
+                ?? throw new ArgumentException("No other Whole Lechon head can be assigned to the backup rider.");
+            SetHeadRider(order, replacement, support, lead, actor);
         }
 
         SetHeadRider(order, schedule, assigned, lead, actor);
@@ -115,6 +127,18 @@ public sealed class SplitRiderService(LechonDbContext context)
         await transaction.CommitAsync();
         return schedule;
     }
+
+    private async Task<Order> LoadOrderAsync(int orderId) => await context.Orders
+        .Include(order => order.DeliveryTrip)
+        .Include(order => order.OrderItems).ThenInclude(item => item.ItemCategory)
+        .Include(order => order.OrderItems).ThenInclude(item => item.FulfilledItemCategory)
+        .Include(order => order.OrderItems).ThenInclude(item => item.OrderItemSchedules)
+        .AsSplitQuery()
+        .FirstOrDefaultAsync(order => order.Id == orderId)
+        ?? throw new KeyNotFoundException($"Order #{orderId} was not found.");
+
+    private static IEnumerable<OrderItem> WholeItems(Order order) =>
+        order.OrderItems.Where(item => IsWholeLechon(item.FulfilledItemCategory ?? item.ItemCategory));
 
     private void SetHeadRider(Order order, OrderItemSchedule schedule, string? assigned, string? lead, string actor)
     {
@@ -217,8 +241,7 @@ public sealed class SplitRiderService(LechonDbContext context)
         if (order.SupportRiderName is not { } support)
             return;
 
-        var wholeHeads = order.OrderItems
-            .Where(item => IsWholeLechon(item.FulfilledItemCategory ?? item.ItemCategory))
+        var wholeHeads = WholeItems(order)
             .OrderBy(item => item.Id)
             .SelectMany(item => item.OrderItemSchedules.OrderBy(schedule => schedule.UnitIndex));
         foreach (var schedule in wholeHeads.TakeLast(order.SupportRiderHeads))

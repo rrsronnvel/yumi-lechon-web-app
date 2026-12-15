@@ -1,10 +1,17 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import apiClient from "@/services/apiClient";
 
+export interface FreebiePrepBatch {
+  key: string;
+  label: string;
+  count: number;
+}
+
 export interface FreebieItemSummaryDto {
   total: number;
   morningCount: number;
   afternoonCount: number;
+  batches?: FreebiePrepBatch[];
   freebies: number;
   paidAddOns: number;
   paluto: number;
@@ -31,6 +38,7 @@ export interface RawInnardsSummaryDto {
   total: number;
   morningCount: number;
   afternoonCount: number;
+  batches?: FreebiePrepBatch[];
   bags: number;
   freebies: number;
   paidAddOns: number;

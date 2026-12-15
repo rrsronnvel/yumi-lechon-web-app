@@ -1,3 +1,4 @@
+import { hasRole, roleAccess } from "@/utils/roles";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState, useMemo } from "react";
 import { useQueryClient, useMutation } from "@tanstack/react-query";
@@ -532,7 +533,7 @@ export default function OrderDetailsModal({
                   key={orderId}
                   orderId={orderId}
                   value={orderDetails.assistedByAdmin}
-                  canEdit={isOwner || user?.role === "Cashier"}
+                  canEdit={hasRole(user?.role, roleAccess.operations)}
                 />}
 
                 {/* Courier / Dispatch Status */}
@@ -553,7 +554,7 @@ export default function OrderDetailsModal({
                       </p>
                       {backupLabel && <p className="mt-1 text-xs font-bold text-amber-900">{backupLabel}</p>}
                     </div>
-                    {Number(orderDetails.fulfillment) === 1 && (isOwner || user?.role === "Cashier") && !orderDetails.isCancelled && !orderDetails.isDraft && !orderDetails.isTimeTbd && (
+                    {Number(orderDetails.fulfillment) === 1 && hasRole(user?.role, roleAccess.dispatch) && !orderDetails.isCancelled && !orderDetails.isDraft && !orderDetails.isTimeTbd && (
                       <Button
                         type="button"
                         size="sm"

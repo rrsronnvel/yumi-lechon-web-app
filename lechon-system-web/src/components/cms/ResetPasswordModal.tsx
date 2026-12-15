@@ -1,3 +1,4 @@
+import { roleBadge } from "@/utils/roles";
 import { useState } from "react";
 import {
   Dialog,
@@ -92,16 +93,8 @@ export function ResetPasswordModal({ user, open, onOpenChange }: ResetPasswordMo
               <p className="text-sm font-semibold text-stone-900">{user.fullName}</p>
               <p className="text-xs font-mono text-stone-500">@{user.username}</p>
             </div>
-            <span
-              className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${
-                user.role === "Owner"
-                  ? "bg-purple-100 text-purple-800 border border-purple-200"
-                  : user.role === "Accountant"
-                    ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
-                  : "bg-blue-100 text-blue-800 border border-blue-200"
-              }`}
-            >
-              {user.role === "Owner" ? "👑 Owner" : user.role === "Accountant" ? "📒 Accountant" : "🧑‍💼 Cashier"}
+            <span className={"rounded-full border px-2.5 py-0.5 text-xs font-medium " + roleBadge(user.role).style}>
+              {roleBadge(user.role).label}
             </span>
           </div>
 

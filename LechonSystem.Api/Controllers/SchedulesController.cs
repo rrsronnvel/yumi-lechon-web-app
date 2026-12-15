@@ -12,7 +12,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = "Owner,Cashier")]
+[Authorize(Roles = AppRoles.Dispatch)]
 public class SchedulesController : ControllerBase
 {
     private readonly ISchedulingService _schedulingService;
@@ -61,6 +61,7 @@ public class SchedulesController : ControllerBase
     [HttpPost("prep-requests")]
     [ProducesResponseType(typeof(KitchenPrepRequestDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<ActionResult<KitchenPrepRequestDto>> CreateKitchenPrepRequestAsync([FromBody] CreateKitchenPrepRequestDto request)
     {
         if (request == null)
@@ -129,6 +130,7 @@ public class SchedulesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> DeleteKitchenPrepRequestAsync(int id)
     {
         if (id <= 0)
@@ -147,12 +149,11 @@ public class SchedulesController : ControllerBase
 
     [HttpPut("items/{orderItemId}/override")]
     [HttpPut("{orderItemId}/override")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> OverrideSchedule(int orderItemId, [FromBody] OverrideScheduleRequest request)
     {
-        if (!User.IsInRole("Owner"))
-        {
+        if (request.FulfilledItemCategoryId.HasValue && !User.IsInRole(AppRoles.Owner))
             return Forbid();
-        }
 
         try
         {
@@ -170,11 +171,14 @@ public class SchedulesController : ControllerBase
     }
 
     [HttpPost("items/{scheduleId:int}/cooking-station")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> SetCookingStation(int scheduleId, CookingStationRequest request)
     {
         try
         {
+            if (request.AllowOverCapacityOverride && !User.IsInRole(AppRoles.Owner))
+                return Forbid();
+
             await _schedulingService.SetCookingStationAsync(scheduleId, request);
             return NoContent();
         }
@@ -193,7 +197,7 @@ public class SchedulesController : ControllerBase
     }
 
     [HttpPost("oven/sync-salang")]
-    [Authorize(Roles = "Owner")]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> SyncOvenWaveSalang(SyncOvenWaveSalangRequest request)
     {
         try
@@ -211,13 +215,9 @@ public class SchedulesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> ResetSchedulesToAuto([FromBody] ResetScheduleAutoRequest request)
     {
-        if (!User.IsInRole("Owner"))
-        {
-            return Forbid();
-        }
-
         if (request == null)
         {
             return BadRequest(new { message = "Request body cannot be null." });
@@ -262,6 +262,7 @@ public class SchedulesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> CreatePiggybackPoleLink([FromBody] CreatePiggybackPoleLinkRequest request)
     {
         if (request == null || !ModelState.IsValid)
@@ -291,6 +292,7 @@ public class SchedulesController : ControllerBase
     [HttpDelete("piggyback-links/{linkId:int}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> DeletePiggybackPoleLink(int linkId)
     {
         var deleted = await _schedulingService.DeletePiggybackPoleLinkAsync(linkId);
@@ -307,6 +309,7 @@ public class SchedulesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> SetStandaloneBelly([FromBody] SetPiggybackStandaloneRequest request)
     {
         if (request == null || !ModelState.IsValid)
@@ -345,6 +348,7 @@ public class SchedulesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> UpsertBellyPoleGroup([FromBody] UpsertBellyPoleGroupRequest request)
     {
         if (request == null || !ModelState.IsValid)
@@ -354,7 +358,7 @@ public class SchedulesController : ControllerBase
 
         try
         {
-            var isOwner = User.IsInRole("Owner");
+            var isOwner = User.IsInRole(AppRoles.Owner);
             var saved = await _schedulingService.UpsertBellyPoleGroupAsync(request, isOwner);
             return Created($"/api/schedules/belly-pole-groups/{saved.GroupId}", saved);
         }
@@ -379,6 +383,7 @@ public class SchedulesController : ControllerBase
     [HttpDelete("belly-pole-groups/{groupId:int}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> DeleteBellyPoleGroup(int groupId, [FromQuery] bool optOutAutoGroup = true)
     {
         var deleted = await _schedulingService.DeleteBellyPoleGroupAsync(groupId, optOutAutoGroup);
@@ -393,6 +398,7 @@ public class SchedulesController : ControllerBase
     [HttpDelete("belly-pole-groups/{groupId:int}/members/{bellyOrderId:int}/{bellyUnitIndex:int}")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> RemoveBellyFromPoleGroup(
         int groupId,
         int bellyOrderId,
@@ -414,6 +420,7 @@ public class SchedulesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> SetBellyAutoGroupOptOut([FromBody] SetBellyAutoGroupOptOutRequest request)
     {
         if (request == null || !ModelState.IsValid)

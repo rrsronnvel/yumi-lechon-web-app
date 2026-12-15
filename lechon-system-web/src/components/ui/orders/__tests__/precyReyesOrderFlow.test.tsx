@@ -75,14 +75,14 @@ const decPromos = [
   },
 ];
 
-function setInputValue(input: HTMLInputElement, value: string) {
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value");
   descriptor?.set?.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-it("pastes Precy Reyes Messenger text into Split Promo Per Pig without double-discounting, supports manual ₱2,400 discount, and submits 8 combined side items", async () => {
+it("books Precy Reyes with the correct promo totals and shows a copyable success dialog", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   notifyManager.setScheduler((cb) => cb());
   const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).replace(/=+$/, "");
@@ -101,9 +101,10 @@ it("pastes Precy Reyes Messenger text into Split Promo Per Pig without double-di
     "Down Payment (DP): 1,000 GCash",
   ].join("\n");
 
+  const copyConfirmation = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
-    value: { readText: vi.fn().mockResolvedValue(precyText) },
+    value: { readText: vi.fn().mockResolvedValue(precyText), writeText: copyConfirmation },
   });
 
   const container = document.body.appendChild(document.createElement("div"));
@@ -168,6 +169,7 @@ it("pastes Precy Reyes Messenger text into Split Promo Per Pig without double-di
     await act(async () => setInputValue(discountInput, "2400"));
     expect(container.textContent).toContain("₱24,925");
     expect(container.textContent).toContain("₱23,925");
+    await act(async () => setInputValue(container.querySelector<HTMLTextAreaElement>('[name="remarks"]')!, "Kitchen-only prep note"));
 
     const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     await act(async () => submitBtn.click());
@@ -187,6 +189,28 @@ it("pastes Precy Reyes Messenger text into Split Promo Per Pig without double-di
     expect(config.promoCounts.Sarsa).toBe(2);
     expect(config.promoCounts["Fried Chicken"]).toBe(1);
     expect(config.promoCounts.Dinuguan).toBe(1);
+    expect(submitted.remarks).toBe("Kitchen-only prep note");
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Order Ingested Successfully!");
+    expect(dialog.textContent).toContain("Grand Total₱24,925");
+    expect(dialog.textContent).toContain("Balance Due ₱23,925");
+    expect(dialog.className).toMatch(/max-w-lg/);
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]')!;
+    const actions = [...footer.querySelectorAll("button")];
+    expect(actions.map((button) => button.textContent?.trim())).toEqual([
+      "Copy Messenger Confirmation", "+ Book Another Order", "Done / Close",
+    ]);
+    expect(actions[0].classList.contains("w-full")).toBe(true);
+    expect(actions[1].parentElement?.classList.contains("grid-cols-2")).toBe(true);
+    await act(async () => actions[0].click());
+    const message = copyConfirmation.mock.calls[0][0];
+    expect(message).toContain("ORDER CONFIRMATION");
+    expect(message).toContain("Precy Reyes");
+    expect(message).not.toMatch(/Remarks|Kitchen-only prep note/i);
+    expect(actions[0].textContent).toBe("Copied!");
+    await act(async () => actions[1].click());
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
   } finally {
     await act(async () => root.unmount());
     client.clear();

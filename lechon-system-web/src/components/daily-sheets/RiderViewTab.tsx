@@ -23,7 +23,7 @@ import { isWalkInOrder } from "@/utils/walkIn";
 import { getKitchenRosterRows, groupRiderRoster, rosterNeedsDownpayment } from "@/utils/dispatchRoster";
 import { formatDispatchLocation } from "@/utils/fulfillmentAddress";
 import { getHeavyweightSize } from "@/utils/heavyweightSizes";
-import { backupRiderLabel, namedRider } from "@/utils/splitMoto";
+import { backupRiderLabel, canSplitMoto, namedRider } from "@/utils/splitMoto";
 
 interface RiderViewTabProps {
   mode?: "edit" | "clean";
@@ -152,6 +152,7 @@ export function RiderViewTab({
     const alertText = generateDispatchNotification(orderData, {
       name: item.riderName || "Freelance Courier",
       phone: matchedRider?.phoneNumber,
+      backupName: namedRider(item.supportRiderName),
     });
 
     navigator.clipboard.writeText(alertText);
@@ -369,7 +370,7 @@ export function RiderViewTab({
                         />
                       ) : <span className={lead ? "break-words" : "font-normal italic text-slate-500"}>{lead || "Unassigned"}{backupLabel && lead ? " · Lead" : ""}</span>}
                       {backupLabel && !isStorePickup && !isLalamove && <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[10px] leading-tight text-amber-950">{backupLabel}</span>}
-                      {canEditAssignment && orderId && (backupLabel || item.wholeLechonQty > 2) && (
+                      {canEditAssignment && orderId && (backupLabel || canSplitMoto(item.wholeLechonQty)) && (
                         <SplitRiderButton hasSupport={Boolean(backupLabel)} reference={reference} onClick={openOrderRiders} />
                       )}
                       {!isCleanView && (lead || isStorePickup || isLalamove) && (

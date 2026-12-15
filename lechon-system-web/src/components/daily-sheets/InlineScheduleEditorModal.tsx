@@ -32,6 +32,7 @@ interface InlineScheduleEditorModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   editHead?: boolean;
+  canSubstitute?: boolean;
   allRows?: RenderedKitchenRow[];
   onPushUndo?: (entry: ScheduleUndoEntry) => void;
 }
@@ -324,6 +325,7 @@ export function InlineScheduleEditorModal({
   open,
   onOpenChange,
   editHead = false,
+  canSubstitute = true,
   allRows = [],
   onPushUndo,
 }: InlineScheduleEditorModalProps) {
@@ -575,7 +577,7 @@ export function InlineScheduleEditorModal({
         remarks: isOven ? remarks.trim() : remarks.trim() || undefined,
         riderName: isOven && item.fulfillment === 1 && ovenRider !== (namedRider(item.riderName) ?? "") ? ovenRider : undefined,
         customWeightDisplay: isOven ? undefined : customWeightDisplay,
-        fulfilledItemCategoryId: isOven ? undefined : fulfilledCategoryId ?? 0,
+        fulfilledItemCategoryId: isOven || !canSubstitute ? undefined : fulfilledCategoryId ?? 0,
         shiftEntirePole: Boolean(poleContext && shiftEntirePole),
         poleScheduleIds: poleContext && shiftEntirePole ? poleContext.poleScheduleIds : undefined,
       });
@@ -848,7 +850,7 @@ export function InlineScheduleEditorModal({
           </div>
 
           {/* Freezer Stock Substitution (Free Upgrade) */}
-          {(() => {
+          {canSubstitute && (() => {
             const bookedCatId = item.bookedItemCategoryId || (menuCategories.find((c) => c.name.toLowerCase() === (item.bookedSizeName || item.size || "").toLowerCase())?.id);
             const bookedCategory = bookedCatId ? menuCategories.find((c) => c.id === bookedCatId) : null;
             const bookedCatName = item.bookedSizeName || (bookedCategory ? bookedCategory.name : item.size) || "Booked";

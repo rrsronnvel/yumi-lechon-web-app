@@ -46,7 +46,7 @@ function isPublicAuthRoute(method: string | undefined, url: string | undefined) 
   const path = url?.split('?')[0];
   if (method === 'get') return /^\/logistics\/settlements\/qr-session\/[^/]+$/.test(path ?? '');
   return method === 'post' && (path === '/auth/login' ||
-    /^\/logistics\/settlements\/qr-session\/[^/]+\/(rider-sign|owner-approve)$/.test(path ?? ''));
+    /^\/logistics\/settlements\/qr-session\/[^/]+\/rider-sign$/.test(path ?? ''));
 }
 
 apiClient.interceptors.request.use((config) => {

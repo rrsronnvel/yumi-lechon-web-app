@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using Microsoft.AspNetCore.Authorization;
 using LechonSystem.Api.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -6,7 +7,7 @@ namespace LechonSystem.Api.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    [Authorize(Roles = "Owner,Cashier")]
+    [Authorize(Roles = AppRoles.Owner)]
     public class AnalyticsController : ControllerBase
     {
         private readonly IAnalyticsService _analyticsService;

@@ -162,7 +162,6 @@ ${addressLine}${landmarkLine}
 
 📋 ORDER SUMMARY:
 ${itemsList}${freebiesLine}
-${order.remarks ? `Bilin/Remarks: ${order.remarks}\n` : ''}
 💰 FINANCIAL SUMMARY:
 • Lechon & Items: ₱${subtotal.toLocaleString()}
 • Delivery Fee: ₱${deliveryFee.toLocaleString()}
@@ -250,6 +249,35 @@ ${riderDetails}
 (Pakihanda po ang eksaktong halaga para mabilis po ang turnover. Enjoy your lechon!)`;
 };
 
+
+export function generateCustomerFollowUp(order: {
+  id: number;
+  orderReference?: string;
+  customerName: string;
+  targetDeliveryTime: string;
+  itemsSummary: string;
+  grandTotal?: number;
+  totalAmount?: number;
+  balanceDue?: number;
+  attentionFlags: readonly string[];
+}, schedule: string): string {
+  const flags = order.attentionFlags;
+  if (flags.length === 1 && flags[0] === 'No DP') {
+    return generateDownpaymentReminder({
+      customerName: order.customerName,
+      targetDeliveryTime: order.targetDeliveryTime,
+      itemsSummary: order.itemsSummary,
+      grandTotal: order.grandTotal ?? order.totalAmount ?? 0,
+      balanceDue: order.balanceDue ?? order.grandTotal ?? 0,
+    });
+  }
+  const tasks = [];
+  if (flags.includes('Time TBD')) tasks.push('confirm your preferred time');
+  if (flags.includes('No Location')) tasks.push('share your delivery address');
+  if (flags.includes('Incomplete Draft')) tasks.push('confirm the remaining order details');
+  if (flags.includes('No DP')) tasks.push('send your downpayment to confirm the reservation');
+  return `Hi ${order.customerName}! We're following up on order #${order.orderReference || order.id} for ${schedule} (${order.itemsSummary || 'your reservation'}). Could you please ${tasks.join(', and ')}? Thank you!`;
+}
 
 export interface DownpaymentReminderData {
   customerName: string;
@@ -400,33 +428,36 @@ export const generateDefrostRosterMessage = (
     ? new Date(Date.now() + 86400000)
     : resolvedDate;
 
-  const dateLabel = validDate.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
+  const dateLabel = validDate.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: "Asia/Manila",
   });
 
   const wholeLechonLines: string[] = [];
   const bellyLines: string[] = [];
 
+  const nonCarcassPattern = /\b(?:sarsa|sauce|dinuguan|pancit|pansit|palabok|spaghetti|puto|coke)\b/i;
+
   for (const item of rosterItems || []) {
+    const categoryLabel = [item.categoryName, item.weightCategory, item.weightRange]
+      .filter(Boolean)
+      .join(" ");
+    if (
+      (item.minimumWeightKg !== undefined && item.minimumWeightKg <= 0) ||
+      nonCarcassPattern.test(categoryLabel)
+    ) {
+      continue;
+    }
+    const qty = Math.max(1, Number(item.quantity) || 1);
     const nameLabel = (
       item.categoryName ||
       item.weightCategory ||
       item.weightRange ||
-      ''
+      ""
     ).toLowerCase();
-    const hasNonPositiveWeight =
-      item.minimumWeightKg !== undefined &&
-      Number(item.minimumWeightKg) <= 0;
-    const isKnownAddOn =
-      /sarsa|sauce|dinuguan|pancit|pansit|palabok|spaghetti|puto|coke/i.test(
-        nameLabel
-      );
-    if (hasNonPositiveWeight || isKnownAddOn) continue;
-
-    const qty = Math.max(1, Number(item.quantity) || 1);
-    const isBelly = nameLabel.includes('belly');
-    const customer = (item.customerName || 'Customer').trim();
+    const isBelly = nameLabel.includes("belly");
+    const customer = (item.customerName || "Customer").trim();
 
     if (isBelly) {
       const sizeLabel = extractBellySizeLabel(item);
@@ -437,7 +468,7 @@ export const generateDefrostRosterMessage = (
       if (item.customWeightDisplay) {
         for (let i = 0; i < qty; i++) {
           wholeLechonLines.push(
-            `${item.customWeightDisplay}kg (${item.categoryName || item.weightCategory || 'Lechon'}) - ${customer}`
+            `${item.customWeightDisplay}kg (${item.categoryName || item.weightCategory || "Lechon"}) - ${customer}`
           );
         }
         continue;
@@ -451,13 +482,9 @@ export const generateDefrostRosterMessage = (
 
   const sections: string[] = [`Ito po mga ilalabas para bukas, ${dateLabel}`];
 
-  if (wholeLechonLines.length > 0) {
-    sections.push(`Whole Lechon\n${wholeLechonLines.join('\n')}`);
-  }
-
-  if (bellyLines.length > 0) {
-    sections.push(`Belly\n${bellyLines.join('\n')}`);
-  }
-
-  return sections.join('\n\n');
+  sections.push(
+    ["Whole Lechon (Total: " + wholeLechonLines.length + ")", ...wholeLechonLines].join("\n"),
+    ["Belly (Total: " + bellyLines.length + ")", ...bellyLines].join("\n"),
+  );
+  return sections.join("\n\n");
 };

@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using Microsoft.AspNetCore.Mvc;
 using System;
 using System.Threading.Tasks;
@@ -16,7 +17,7 @@ public class UpdateStatusDto
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = "Owner,Cashier")]
+[Authorize(Roles = AppRoles.Dispatch)]
 public class RoastingController : ControllerBase
 {
     private readonly IRoastingService _roastingService;

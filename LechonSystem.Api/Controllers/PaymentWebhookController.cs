@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using System;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
@@ -51,7 +52,7 @@ namespace LechonSystem.Api.Controllers
 
         // --- DOOR 2: CASHIER MANUAL DASHBOARD ENTRANCE ---
         [HttpPost("internal/payments/manual")]
-        [Authorize(Roles = "Owner,Cashier")]
+        [Authorize(Roles = AppRoles.Operations)]
         public async Task<IActionResult> HandleManualPayment([FromBody] ManualPaymentDto dto)
         {
             try

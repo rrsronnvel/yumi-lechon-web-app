@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using LechonSystem.Api.DTOs;
@@ -5,7 +6,7 @@ using LechonSystem.Api.Services;
 
 namespace LechonSystem.Api.Controllers;
 
-[Authorize(Roles = "Owner,Cashier")]
+[Authorize(Roles = AppRoles.Operations)]
 [ApiController]
 [Route("api/[controller]")]
 public class CustomersController : ControllerBase

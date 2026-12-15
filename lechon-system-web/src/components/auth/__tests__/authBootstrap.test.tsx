@@ -128,7 +128,9 @@ describe("Web auth bootstrap", () => {
     expect(adapter).not.toHaveBeenCalled();
     await apiClient.post("/auth/login", {});
     await apiClient.get("/logistics/settlements/qr-session/qa-token");
-    await apiClient.post("/logistics/settlements/qr-session/qa-token/owner-approve", {});
+    await apiClient.post("/logistics/settlements/qr-session/qa-token/rider-sign", {});
+    await expect(apiClient.post("/logistics/settlements/qr-session/qa-token/owner-approve", {}))
+      .rejects.toMatchObject({ code: "ERR_CANCELED" });
     expect(adapter).toHaveBeenCalledTimes(3);
   });
 

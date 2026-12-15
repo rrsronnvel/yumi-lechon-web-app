@@ -7,8 +7,8 @@ namespace LechonSystem.Api.Services;
 public interface IUserService
 {
     Task<List<UserListItemDto>> GetUsersAsync();
-    Task<UserListItemDto> CreateUserAsync(CreateUserRequest request, string currentUsername);
-    Task<UserListItemDto> UpdateUserAsync(int userId, UpdateUserRequest request, string currentUsername);
-    Task UpdatePasswordAsync(int userId, string newPassword);
-    Task<UserListItemDto> ToggleUserStatusAsync(int userId, bool isActive, string currentUsername);
+    Task<UserListItemDto> CreateUserAsync(CreateUserRequest request, bool actorIsOwner);
+    Task<UserListItemDto> UpdateUserAsync(int userId, UpdateUserRequest request, string currentUsername, bool actorIsOwner);
+    Task UpdatePasswordAsync(int userId, string newPassword, bool actorIsOwner);
+    Task<UserListItemDto> ToggleUserStatusAsync(int userId, bool isActive, string currentUsername, bool actorIsOwner);
 }

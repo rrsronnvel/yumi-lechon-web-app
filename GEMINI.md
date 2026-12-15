@@ -6,6 +6,24 @@
 
 ---
 
+## December 15, 2026 POS, pricing and split motorcycle deliveries
+
+- The POS success dialog fits narrow screens and gives immediate Messenger copy feedback. Delivery Configuration saves preserve the legacy no-freebies discount after removal of its separate CMS card.
+- Owner, Admin and Manager can assign a backup on deliveries with two or more whole lechons. Use the Dossier, Drawer or Dispatch Planner's split control. On a two-head order with a lead, Kitchen View can assign the second head directly. There is one customer collection and one linked backup Labor fee when Hop 1 expense logging is selected.
+
+## December 14, 2026 Pass 2 role matrix
+
+- Owner has every module and financial approval. Admin has Settings, Dispatch edits, and Manifest totals. Manager has Logistics, Daily Sheets viewing and export, and Inventory. Cashier has Dashboard, Orders/POS, booking lookups, and Manifest. Accountant uses Web Expenses and sees a restricted Mobile notice.
+- Owner and Admin see Manifest and DP Tracker aggregate money. Manager and Cashier retain operational tabs and individual payment records. Admin can manage staff except Owner accounts, which require an Owner. Active sessions are checked against the current staff role.
+- Keep Owner confirmation, payment voids, Hop 2 remittance, digital and DP verification, capacity exceptions, and price renegotiation under the Owner role. Use the Pass 1 local settings with database startup enabled and QA fixtures disabled.
+
+## December 14, 2026 Pass 1 operations
+
+- Freebies Prep uses six departure and pickup batches for all day types and displays fixed rows for each dish, including zero buckets. Clean View keeps its dedicated totals board on multi-page PNGs. The Order Calendar uses monthly capacity reads and shows full-slot badges plus the selected date's slot and oven availability.
+- Web Dashboard and Mobile Floor Action show detailed approval cards with explicit departure or pickup, DP channel, balance, and freebies. Owners can open DP & Walk-In Tracker from the digital deposit alert. Customer copies omit internal Remarks, and both Defrost sections report unit totals.
+- Settings retains Roasting Branches and shows a read-only Schedule Rules Reference. Dispatch creates clean export tables on demand, closes pairing popovers at action time, memoizes rows, coalesces refreshes, and saves pole mutations and resequenced labels together.
+- Start the local API on port 5199 with `SkipDatabaseStartup=false` and `SeedQaFixtures=false`.
+
 ## Unified Date-Driven Promo Campaigns & Multi-Pig Split Promos
 
 - **Date-Driven Promo Campaigns CMS (`PromoPackages`):** `PromoPackage` adds nullable `StartDate`/`EndDate` (`date` columns via idempotent `COL_LENGTH` guards in `Program.cs`) and `SeasonScope = "DateRange"` (requiring `StartDate <= EndDate`; cleared for non-`DateRange` scopes). `GET /api/promos/for-date?date=YYYY-MM-DD[&includeMeta=true]` (and `GET /api/promos/resolve`) resolves active Whole Lechon packages in strict 4-tier priority: (1) Peak Dates (`Dec 24, 25, 31`: `DecemberPeak` + eligible `AllowOnPeakDates` across `DecemberRegular`/`Regular`/`AllDates`/covering `DateRange`), (2) Active `DateRange` covering `date` + `AllDates`, (3) `DecemberRegular` (`Dec 1–23, 26–30`) + `AllDates`, (4) `Regular` fallback + `AllDates`, while returning backward-compatible `PromoPackage[]` by default and additive `X-Promo-Resolved-Scope`, `X-Promo-Is-Peak-Date`, and `X-Promo-Default-No-Freebies-Discount` headers. Owner-only `[Authorize(Roles = "Owner")]` `POST /api/promos/clone-campaign` clones any source scope/date-range into `DateRange` or `Regular` with collision-safe unique `Code` values and zero mutation of source packages; `PromoPackagesCms.tsx` exposes `Custom Date Range`, `Scheduled Date-Range Campaigns` pills, top **`📋 Copy Campaign`**, and per-card **`Duplicate`**.
@@ -270,7 +288,7 @@ yumi-lechon-web-app/
 │   │   ├── NotificationLog.cs       # SMS/push delivery records
 │   │   ├── KitchenPrepRequest.cs    # Extra kitchen prep requests (Staff Meryenda, VIP, Buffer)
 │   │   ├── SystemSetting.cs         # Configurable system settings (e.g., delivery pricing)
-│   │   ├── User.cs                  # User credentials, roles (Owner/Cashier), active status & timestamps
+│   │   ├── User.cs                  # User credentials, five staff roles, active status & timestamps
 │   │   └── LogisticsEnums.cs / ProductionStatus.cs / ReservationStatus.cs / TransactionType.cs
 │   │
 │   └── DTOs/                        # High-speed data contracts & flat projections
@@ -633,7 +651,7 @@ Push-Location lechon-system-mobile; npx tsc --noEmit; Pop-Location
 ### 2026-11-26 Web Sign-In and Split Moto Rider Contract
 
 * **Web session bootstrap** Check the stored JWT and expiry before rendering protected routes. Clear stale credentials, route directly to `/login`, and defer authenticated modules and queries. Login and public QR actions remain available without a staff session.
-* **Dispatch layout and assignment** Departure / Pickup wraps within its column and whole-head badges retain a single line. For delivery orders with more than two whole heads, the order identifies the lead and backup while individual schedule rows identify the carrier for each head.
+* **Dispatch layout and assignment** Departure / Pickup wraps within its column and whole-head badges retain a single line. For delivery orders with two or more whole heads, the order identifies the lead and backup while individual schedule rows identify the carrier for each head.
 * **Single collector** The lead rider collects the whole balance and remits the balance less `DeliveryFee`. Backup riders collect ₱0. Keep a single Rider Sheet and Manifest collection row per order.
 * **Backup ride expense** The backup fee is a store-shouldered Labor expense. Hop 1 posts it by default in the custody transaction and stores `SupportRiderExpenseId`. Leave that link intact for subsequent custody reversals and re-settlements.
 * **Development fixture** `112626-903` has three M heads with Adrianne as lead and Randy as backup. Verify ₱33,600 collected, ₱500 lead fee, ₱33,100 net remittance, and one ₱500 expense after Hop 1 and re-settlement of a QA clone.

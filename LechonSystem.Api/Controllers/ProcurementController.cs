@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,7 +14,7 @@ namespace LechonSystem.Api.Controllers
 {
     [ApiController]
     [Route("api/[controller]")]
-    [Authorize(Roles = "Owner,Cashier")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     public class ProcurementController : ControllerBase
     {
         private readonly IProcurementService _procurementService;

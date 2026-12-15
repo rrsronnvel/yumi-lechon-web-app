@@ -272,11 +272,19 @@ export interface DailySheetAttentionDraft {
   missingReasons: string[];
 }
 
+export const poleMutationKey = ["schedules", "pole-mutation"] as const;
+
 export function useDailySheets(targetDate?: string) {
+  const client = useQueryClient();
+  const canRefresh = () => client.isMutating({ mutationKey: poleMutationKey }) === 0;
   return useQuery({
+    refetchOnMount: canRefresh,
+    refetchOnWindowFocus: canRefresh,
+    refetchOnReconnect: canRefresh,
     queryKey: ['schedules', 'daily-sheets', targetDate],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get('/schedules/daily-sheets', {
+        signal,
         params: targetDate ? { date: targetDate } : undefined,
       });
       return response.data as DailySheetsResponse;
@@ -285,10 +293,16 @@ export function useDailySheets(targetDate?: string) {
 }
 
 export function useRoastingRoster(date?: string) {
+  const client = useQueryClient();
+  const canRefresh = () => client.isMutating({ mutationKey: poleMutationKey }) === 0;
   return useQuery({
+    refetchOnMount: canRefresh,
+    refetchOnWindowFocus: canRefresh,
+    refetchOnReconnect: canRefresh,
     queryKey: ['roster', date],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await apiClient.get('/schedules/roster', {
+        signal,
         params: date ? { date } : undefined,
       });
       return response.data as RoastingScheduleItem[];
@@ -322,7 +336,6 @@ export const useOverrideScheduleMutation = () => {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["riders"] });
-      queryClient.invalidateQueries({ queryKey: ["schedules", "daily-sheets"] });
       queryClient.invalidateQueries({ queryKey: ["roster"] });
       queryClient.invalidateQueries({ queryKey: ["logistics", "unassigned-orders"] });
       queryClient.invalidateQueries({ queryKey: ["schedules"] });
@@ -355,7 +368,6 @@ export const useResetSchedulesToAutoMutation = () => {
 const invalidateDispatchAndCapacity = (queryClient: ReturnType<typeof useQueryClient>) =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: ["schedules"] }),
-    queryClient.invalidateQueries({ queryKey: ["schedules", "daily-sheets"] }),
     queryClient.invalidateQueries({ queryKey: ["roster"] }),
     queryClient.invalidateQueries({ queryKey: ["daily-sheets"] }),
     queryClient.invalidateQueries({ queryKey: ["kitchen-capacity"] }),
@@ -381,6 +393,18 @@ export function useSyncOvenWaveSalangMutation() {
   });
 }
 
+function poleMutationOptions(client: ReturnType<typeof useQueryClient>) {
+  return {
+    mutationKey: poleMutationKey,
+    onMutate: () => Promise.all([
+      client.cancelQueries({ queryKey: ["schedules"] }),
+      client.cancelQueries({ queryKey: ["roster"] }),
+      client.cancelQueries({ queryKey: ["kitchen-capacity"] }),
+    ]),
+    onSuccess: () => invalidateDispatchAndCapacity(client),
+  };
+}
+
 export interface CreatePiggybackLinkPayload {
   scheduleDate: string;
   hostOrderId: number;
@@ -394,18 +418,18 @@ export interface CreatePiggybackLinkPayload {
 export function useCreatePiggybackLinkMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async (payload: CreatePiggybackLinkPayload) =>
       (await apiClient.post<PiggybackPoleLink>("/schedules/piggyback-links", payload)).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }
 
 export function useDeletePiggybackLinkMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async (linkId: number) =>
       (await apiClient.delete(`/schedules/piggyback-links/${linkId}`)).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }
 
@@ -420,9 +444,9 @@ export interface SetStandaloneBellyPayload {
 export function useSetStandaloneBellyMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async (payload: SetStandaloneBellyPayload) =>
       (await apiClient.post("/schedules/piggyback-standalone", payload)).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }
 
@@ -450,24 +474,25 @@ export interface SetBellyAutoGroupOptOutPayload {
 export function useUpsertBellyPoleGroupMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async (payload: UpsertBellyPoleGroupPayload) =>
       (await apiClient.post<BellyPoleGroupDto>("/schedules/belly-pole-groups", payload)).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }
 
 export function useDeleteBellyPoleGroupMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async ({ groupId, optOutAutoGroup = true }: { groupId: number; optOutAutoGroup?: boolean }) =>
       (await apiClient.delete(`/schedules/belly-pole-groups/${groupId}`, { params: { optOutAutoGroup } })).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }
 
 export function useRemoveBellyFromPoleGroupMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async ({
       groupId,
       bellyOrderId,
@@ -485,15 +510,14 @@ export function useRemoveBellyFromPoleGroupMutation() {
           { params: { optOutAutoGroup } }
         )
       ).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }
 
 export function useSetBellyAutoGroupOptOutMutation() {
   const queryClient = useQueryClient();
   return useMutation({
+    ...poleMutationOptions(queryClient),
     mutationFn: async (payload: SetBellyAutoGroupOptOutPayload) =>
       (await apiClient.post("/schedules/belly-auto-group-opt-out", payload)).data,
-    onSuccess: () => invalidateDispatchAndCapacity(queryClient),
   });
 }

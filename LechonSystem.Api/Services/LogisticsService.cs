@@ -410,6 +410,19 @@ namespace LechonSystem.Api.Services
                 && !payment.GatewayReferenceId.StartsWith("SETTLE_")
                 && !payment.GatewayReferenceId.Contains("_ORDER_"));
 
+        public async Task<UnverifiedDigitalDpStatusDto> GetUnverifiedDigitalDpStatusAsync(CancellationToken cancellationToken)
+        {
+            var status = await ActiveAdvancePayments()
+                .Where(payment => !payment.IsRemittedToOwner && payment.Order != null && !payment.Order.IsCancelled)
+                .Where(payment => payment.PaymentMethod.ToUpper().Contains("GCASH")
+                    || payment.PaymentMethod.ToUpper().Contains("MAYA")
+                    || payment.PaymentMethod.ToUpper().Contains("BANK"))
+                .GroupBy(_ => 1)
+                .Select(payments => new UnverifiedDigitalDpStatusDto(payments.Count(), payments.Max(payment => payment.Id)))
+                .SingleOrDefaultAsync(cancellationToken);
+            return status ?? new(0, null);
+        }
+
         public async Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync()
         {
             var activeAdvancePayments = ActiveAdvancePayments();
@@ -1450,38 +1463,10 @@ namespace LechonSystem.Api.Services
             string? authenticatedUsername,
             bool isOwnerRole)
         {
-            string? verifiedOwnerUsername = null;
+            if (!isOwnerRole || string.IsNullOrWhiteSpace(authenticatedUsername))
+                throw new UnauthorizedAccessException("An authenticated Owner is required.");
 
-            if (isOwnerRole && !string.IsNullOrWhiteSpace(authenticatedUsername))
-            {
-                verifiedOwnerUsername = authenticatedUsername;
-            }
-            else if (!string.IsNullOrWhiteSpace(request?.OwnerPinOrPassword))
-            {
-                var pinOrPassword = request.OwnerPinOrPassword.Trim();
-                var ownerQuery = _context.Users.Where(u => u.Role == "Owner" && u.IsActive);
-                if (!string.IsNullOrWhiteSpace(request.OwnerUsername))
-                {
-                    var reqUser = request.OwnerUsername.Trim().ToLower();
-                    ownerQuery = ownerQuery.Where(u => u.Username.ToLower() == reqUser);
-                }
-
-                var candidateOwners = await ownerQuery.ToListAsync();
-                foreach (var owner in candidateOwners)
-                {
-                    if (BCrypt.Net.BCrypt.Verify(pinOrPassword, owner.PasswordHash))
-                    {
-                        verifiedOwnerUsername = owner.Username;
-                        break;
-                    }
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(verifiedOwnerUsername))
-            {
-                throw new UnauthorizedAccessException("Invalid Owner credentials. Owner approval required.");
-            }
-
+            var verifiedOwnerUsername = authenticatedUsername;
             var orderId = await GetQrOrderIdAsync(token);
             await using var transaction = await _context.Database.BeginTransactionAsync();
             await SplitRiderSchema.LockOrderAsync(_context, orderId);

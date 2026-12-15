@@ -1,5 +1,6 @@
+import { hasRole, roleAccess } from "./src/utils/roles";
 import React from 'react';
-import { StyleSheet, View, ActivityIndicator, Text } from 'react-native';
+import { StyleSheet, View, ActivityIndicator, Text, Pressable } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -17,7 +18,7 @@ const queryClient = new QueryClient({
 });
 
 function RootNavigator() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user, logout } = useAuth();
 
   if (isLoading) {
     return (
@@ -28,7 +29,17 @@ function RootNavigator() {
     );
   }
 
-  return isAuthenticated ? <MainShell /> : <LoginScreen />;
+  if (!isAuthenticated) return <LoginScreen />;
+  if (hasRole(user?.role, roleAccess.operations)) return <MainShell />;
+
+  return (
+    <View style={styles.bootContainer}>
+      <Text style={styles.bootText}>Accountant access is available on Web Expenses Ledger only</Text>
+      <Pressable accessibilityRole="button" onPress={logout} style={styles.logoutButton}>
+        <Text style={styles.bootText}>Logout</Text>
+      </Pressable>
+    </View>
+  );
 }
 
 export default function App() {
@@ -52,7 +63,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 12,
   },
+  logoutButton: { padding: 12, borderRadius: 8, backgroundColor: '#C81E1E' },
   bootText: {
+    textAlign: 'center',
+    paddingHorizontal: 16,
     fontSize: 13,
     fontWeight: '600',
     color: '#D6D3D1',

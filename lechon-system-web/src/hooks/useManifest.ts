@@ -744,7 +744,8 @@ export interface CustodyOverviewMetrics {
 
 export function computeCustodyMetrics(
   riderDrops: PendingSettlementDrop[] = [],
-  pickupDrops: PendingPickupSettlement[] = []
+  pickupDrops: PendingPickupSettlement[] = [],
+  includeTotals = true,
 ): CustodyOverviewMetrics {
   let inDrawerTotal = 0;
   let inDrawerCount = 0;
@@ -762,15 +763,15 @@ export function computeCustodyMetrics(
 
     if (isCashInStaffCustody(status)) {
       if (physicalAmount > 0) {
-        inDrawerTotal += physicalAmount;
+        if (includeTotals) inDrawerTotal += physicalAmount;
         inDrawerCount += 1;
       }
     } else if (status === "Uncollected" && !hasPendingDigital && amount > 0) {
-      uncollectedTotal += amount;
+      if (includeTotals) uncollectedTotal += amount;
       uncollectedCount += 1;
     }
     if (hasPendingDigital) {
-      pendingDigitalTotal += digitalAmount;
+      if (includeTotals) pendingDigitalTotal += digitalAmount;
       pendingDigitalCount += 1;
     }
   }
@@ -784,15 +785,15 @@ export function computeCustodyMetrics(
 
     if (status === "InStaffDrawer") {
       if (physicalAmount > 0) {
-        inDrawerTotal += physicalAmount;
+        if (includeTotals) inDrawerTotal += physicalAmount;
         inDrawerCount += 1;
       }
     } else if (status === "Uncollected" && !hasPendingDigital && amount > 0) {
-      uncollectedTotal += amount;
+      if (includeTotals) uncollectedTotal += amount;
       uncollectedCount += 1;
     }
     if (hasPendingDigital) {
-      pendingDigitalTotal += digitalAmount;
+      if (includeTotals) pendingDigitalTotal += digitalAmount;
       pendingDigitalCount += 1;
     }
   }

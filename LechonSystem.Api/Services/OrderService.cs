@@ -308,8 +308,8 @@ namespace LechonSystem.Api.Services
                 request.RiderDepartureTime = PhilippineTime.NormalizeYear(request.RiderDepartureTime.Value);
             }
 
-            var isOwner = _httpContextAccessor.HttpContext?.User.IsInRole("Owner") ?? false;
-            var isOwnerConfirmed = isDraft || isOwner;
+            var isOwner = _httpContextAccessor.HttpContext?.User.IsInRole(AppRoles.Owner) ?? false;
+            var isOwnerConfirmed = isOwner;
             var downpaymentMethod = request.Downpayment > 0
                 ? PaymentChannels.Normalize(request.DownpaymentMethod, "GCash")
                 : "None";
@@ -1068,8 +1068,8 @@ namespace LechonSystem.Api.Services
             bool requestedDraft = request.IsDraft || !request.TargetDeliveryTime.HasValue;
             bool isFinalizing = wasDraft && !requestedDraft;
             bool staysDraft = wasDraft && requestedDraft;
-            var isOwner = _httpContextAccessor.HttpContext?.User.IsInRole("Owner") ?? false;
-            var isCashier = _httpContextAccessor.HttpContext?.User.IsInRole("Cashier") ?? false;
+            var isOwner = _httpContextAccessor.HttpContext?.User.IsInRole(AppRoles.Owner) ?? false;
+            var isCashier = _httpContextAccessor.HttpContext?.User.IsInRole(AppRoles.Cashier) ?? false;
             var previousDownpayment = order.Downpayment;
             var requestedCategoryIds = request.Items
                 .SelectMany(item => new[] { item.ItemCategoryId, item.FulfilledItemCategoryId ?? item.ItemCategoryId })
@@ -1451,7 +1451,7 @@ namespace LechonSystem.Api.Services
                 var wholeHeads = request.Items.Where(item => SplitRiderService.IsWholeLechon(
                     requestedCategories.GetValueOrDefault(item.FulfilledItemCategoryId ?? item.ItemCategoryId)))
                     .Sum(item => item.Quantity);
-                if (request.Fulfillment != FulfillmentType.Delivery || requestedDraft || wholeHeads <= 2)
+                if (request.Fulfillment != FulfillmentType.Delivery || requestedDraft || wholeHeads < SplitRiderService.MinimumSplitHeads)
                     _splitRiders.SetSupport(order, null, 0, 0, CurrentUser);
                 else if (order.SupportRiderHeads >= wholeHeads)
                     _splitRiders.SetSupport(order, order.SupportRiderName, order.SupportRiderFee, wholeHeads - 1, CurrentUser);

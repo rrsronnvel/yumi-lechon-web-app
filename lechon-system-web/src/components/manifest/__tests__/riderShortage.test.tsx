@@ -6,6 +6,7 @@ import { RiderRemittanceDetails } from "@/components/manifest/RiderRemittanceDet
 import { AuthProvider } from "@/context/AuthContext";
 import type { PendingSettlementDrop } from "@/hooks/useManifest";
 import ManifestPage from "@/pages/ManifestPage";
+import { MemoryRouter } from "react-router-dom";
 import apiClient from "@/services/apiClient";
 import { TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from "@/services/authSession";
 
@@ -115,7 +116,7 @@ describe("Freelance rider shortage reconciliation", () => {
 
     await act(async () => root.render(
       <QueryClientProvider client={client}>
-        <AuthProvider><ManifestPage /></AuthProvider>
+        <AuthProvider><MemoryRouter><ManifestPage /></MemoryRouter></AuthProvider>
       </QueryClientProvider>,
     ));
     await vi.waitFor(() => expect(buttonByText(container, "Settle Drop")).toBeDefined());
@@ -153,12 +154,12 @@ describe("Freelance rider shortage reconciliation", () => {
     });
     expect(validations.mock.calls[0]?.[0]).not.toHaveProperty("manualOverrideRiderName");
 
-    await vi.waitFor(() => expect(container.textContent).toContain("Open Rider Shortages (1 • ₱790)"));
+    await vi.waitFor(() => expect(container.textContent).toContain("Open Rider Shortages (1)"));
     expect(container.textContent).toContain("Adrianne • #112126-006 PERLA PASARABA • Owes ₱790");
     const row = container.querySelector("tbody tr")!;
     await vi.waitFor(() => expect(row.textContent).toContain("₱12,420"));
     expect(row.textContent).toContain("Short ₱790 (Exp ₱13,210)");
-    expect(container.querySelector('[aria-labelledby="physical-cash-heading"]')?.textContent).toContain("₱12,420");
+    expect(container.querySelector('[aria-labelledby="physical-cash-heading"]')).toBeNull();
 
     await act(async () => buttonByText(container, "Collect Shortage")!.click());
     const collectionDialog = document.querySelector('[role="dialog"]')!;

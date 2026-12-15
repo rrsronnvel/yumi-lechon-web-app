@@ -32,6 +32,17 @@ const december: OrderCalendarMonth = {
       heavyweightCount: day === 25 ? 3 : 0,
       orderCount: day === 25 ? 12 : 0,
       draftCount: day === 25 ? 2 : 0,
+      hasFullSlot: day === 24 || day === 25,
+      isFullyBooked: day === 25,
+      fullSlotCount: day === 25 ? 4 : day === 24 ? 2 : 0,
+      totalSlotCount: day === 25 ? 4 : 5,
+      slotStatuses: day === 24 ? [
+        { label: "7 AM", status: "full", usedPits: 14, totalPits: 14, peakOvenEnabled: true, ovenUsedBellies: 10, ovenCapacityBellies: 10 },
+        { label: "10 AM", status: "full", usedPits: 14, totalPits: 14, peakOvenEnabled: true, ovenUsedBellies: 10, ovenCapacityBellies: 10 },
+        { label: "2 PM", status: "limited", usedPits: 13, totalPits: 14, peakOvenEnabled: true, ovenUsedBellies: 4, ovenCapacityBellies: 10 },
+        { label: "5 PM", status: "open", usedPits: 0, totalPits: 14, peakOvenEnabled: true, ovenUsedBellies: 0, ovenCapacityBellies: 10 },
+        { label: "8 PM", status: "open", usedPits: 0, totalPits: 14, peakOvenEnabled: true, ovenUsedBellies: 0, ovenCapacityBellies: 10 },
+      ] : [],
       wholeSizeBreakdown: day === 25 ? [
         { sizeLabel: "S. Jumbo", count: 1, sortOrder: 0, isHeavyweight: true },
         { sizeLabel: "Jumbo", count: 2, sortOrder: 1, isHeavyweight: true },
@@ -53,7 +64,7 @@ function CalendarEntry() {
   return (
     <>
       <button onClick={() => setOpen(true)}>Order Calendar</button>
-      {open && <OrderCalendarModal onClose={() => setOpen(false)} />}
+      {open && <OrderCalendarModal canOpenDailySheets onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -140,6 +151,22 @@ describe("Order Calendar", () => {
     if (!found) throw new Error(`Missing button ${label}`);
     return found;
   }
+
+  it("shows full-slot badges in the grid and availability and oven counts on the selected date", async () => {
+    await renderRoute("/");
+    await act(async () => button("Order Calendar").click());
+    const cell = (date: string) => container.querySelector<HTMLButtonElement>(`button[data-date="${date}"]`);
+    await vi.waitFor(() => expect(cell("2026-12-25")?.textContent).toContain("FULL"));
+    expect(cell("2026-12-24")?.textContent).toContain("2 Full");
+    expect(cell("2026-12-23")?.textContent).not.toMatch(/full/i);
+    await act(async () => cell("2026-12-24")?.click());
+    const detail = container.querySelector('[aria-label="Selected date size breakdown"]');
+    expect(detail?.textContent).toContain("Slot Availability");
+    expect(detail?.textContent).toContain("7 AM · FULL");
+    expect(detail?.textContent).toContain("2 PM · LIMITED");
+    expect(detail?.textContent).toContain("8 PM · OPEN");
+    expect(detail?.textContent).toContain("Oven 4/10");
+  });
 
   it("loads on click and shows Philippine Today, demand, draft counts, and the three peak dates", async () => {
     await renderRoute("/");

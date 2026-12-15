@@ -16,6 +16,16 @@ export interface OrderCalendarBellySize {
   sortOrder: number;
 }
 
+export interface OrderCalendarSlot {
+  label: string;
+  status: "open" | "limited" | "full";
+  usedPits: number;
+  totalPits: number;
+  peakOvenEnabled: boolean;
+  ovenUsedBellies: number;
+  ovenCapacityBellies: number;
+}
+
 export interface OrderCalendarDay {
   date: string;
   wholeHeadsCount: number;
@@ -24,6 +34,11 @@ export interface OrderCalendarDay {
   orderCount: number;
   draftCount: number;
   isPeakHoliday: boolean;
+  fullSlotCount?: number;
+  totalSlotCount?: number;
+  isFullyBooked?: boolean;
+  hasFullSlot?: boolean;
+  slotStatuses?: OrderCalendarSlot[];
   wholeSizeBreakdown?: OrderCalendarWholeSize[];
   bellySizeBreakdown?: OrderCalendarBellySize[];
 }
@@ -110,6 +125,14 @@ export interface PendingOwnerConfirmationDto {
   facebookName?: string | null;
   source?: string;
   targetDeliveryTime?: string | null;
+  isTimeTbd?: boolean;
+  contactNumber?: string;
+  riderDepartureTime?: string | null;
+  fulfillment?: number;
+  deliveryAddress?: string | null;
+  balanceDue?: number;
+  promoPackageLabel?: string | null;
+  assistedByAdmin?: string | null;
   itemsSummary: string;
   freebiesSummary?: string | null;
   freebiesConfigJson?: string | null;
@@ -217,3 +240,20 @@ export const useRenegotiationTasks = () => {
     },
   });
 };
+
+export interface UnverifiedDigitalDpStatus {
+  unverifiedDigitalDpCount: number;
+  latestPaymentLogId: number | null;
+}
+
+export function useUnverifiedDigitalDpStatus() {
+  const { isAuthenticated, isOwner } = useAuth();
+  return useQuery({
+    queryKey: ["dashboard", "unverified-digital-dp"],
+    enabled: isAuthenticated && isOwner,
+    queryFn: async ({ signal }) => (await apiClient.get<UnverifiedDigitalDpStatus>(
+      "/logistics/downpayments/unverified-digital-status", { signal },
+    )).data,
+    refetchInterval: 15_000,
+  });
+}

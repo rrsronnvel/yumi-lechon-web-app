@@ -1,3 +1,4 @@
+using LechonSystem.Api.Common;
 namespace LechonSystem.Api.DTOs;
 
 public class UserListItemDto
@@ -15,13 +16,13 @@ public class CreateUserRequest
     public string Username { get; set; } = string.Empty;
     public string Password { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
-    public string Role { get; set; } = "Cashier"; // "Owner" | "Cashier" | "Accountant"
+    public string Role { get; set; } = AppRoles.Cashier;
 }
 
 public class UpdateUserRequest
 {
     public string FullName { get; set; } = string.Empty;
-    public string Role { get; set; } = "Cashier";
+    public string Role { get; set; } = AppRoles.Cashier;
 }
 
 public class UpdateUserPasswordRequest

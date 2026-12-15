@@ -32,7 +32,13 @@ function demandTint(units: number) {
   return "bg-white";
 }
 
-export function OrderCalendarModal({ onClose }: { onClose: () => void }) {
+const slotColors = {
+  open: "border-emerald-200 bg-emerald-100 text-emerald-950",
+  limited: "border-amber-300 bg-amber-100 text-amber-950",
+  full: "border-red-300 bg-red-100 text-red-950",
+};
+
+export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: () => void; canOpenDailySheets: boolean }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const breakdownRef = useRef<HTMLElement>(null);
   const pressedOutside = useRef(false);
@@ -153,7 +159,8 @@ export function OrderCalendarModal({ onClose }: { onClose: () => void }) {
                     type="button"
                     data-date={day.date}
                     onClick={() => setSelectedDate(day.date)}
-                    aria-label={description}
+                    aria-label={day.isFullyBooked ? `${description}, fully booked`
+                      : day.hasFullSlot ? `${description}, ${day.fullSlotCount} full slots` : description}
                     aria-current={isToday ? "date" : undefined}
                     aria-pressed={isSelected}
                     className={cn(
@@ -173,6 +180,12 @@ export function OrderCalendarModal({ onClose }: { onClose: () => void }) {
                         {day.bellyCount > 0 && <span className="rounded bg-teal-800 px-1 py-px text-white">{day.bellyCount}B</span>}
                       </span>
                     )}
+                    {day.hasFullSlot || day.isFullyBooked ? (
+                      <span className={cn("block w-fit whitespace-nowrap rounded-full px-1 text-[9px] font-black leading-4 sm:px-1.5 sm:text-[10px]",
+                        day.isFullyBooked ? "bg-red-700 text-white" : "bg-rose-100 text-rose-900")}>
+                        {day.isFullyBooked ? "FULL" : `${day.fullSlotCount} Full`}
+                      </span>
+                    ) : null}
                     {day.draftCount > 0 && <span className="block text-[10px] font-semibold text-stone-600">+{day.draftCount} draft{day.draftCount === 1 ? "" : "s"}</span>}
                   </button>
                 );
@@ -209,14 +222,29 @@ export function OrderCalendarModal({ onClose }: { onClose: () => void }) {
                     {` · ${selectedDay.orderCount} ${selectedDay.orderCount === 1 ? "order" : "orders"}`}
                   </p>
                 </div>
-                <Link
+              </div>
+              {!!selectedDay.slotStatuses?.length && (
+                <div className="space-y-1">
+                  <h4 className="text-[11px] font-black uppercase tracking-wide text-stone-700">Slot Availability</h4>
+                  <ul className="flex flex-wrap gap-1.5">
+                    {selectedDay.slotStatuses.map((slot, index) => (
+                      <li key={`${slot.label}-${index}`} className={cn("rounded-md border px-2 py-1 text-xs font-bold", slotColors[slot.status])}>
+                        <span>{slot.label} · {slot.status.toUpperCase()}</span>
+                        {slot.peakOvenEnabled && (
+                          <span className="ml-1.5 whitespace-nowrap text-[10px]">♨️ Oven {slot.ovenUsedBellies}/{slot.ovenCapacityBellies}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+                {canOpenDailySheets && <Link
                   to={`/daily-sheets?date=${selectedDay.date}`}
                   onClick={dismiss}
                   className="inline-flex items-center justify-center rounded-md bg-stone-900 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700"
                 >
                   Open Daily Sheets →
-                </Link>
-              </div>
+                </Link>}
               {selectedDay.wholeHeadsCount === 0 && selectedDay.bellyCount === 0 ? (
                 <p className="text-xs font-medium text-stone-600">
                   No committed whole lechon or belly orders on this date.

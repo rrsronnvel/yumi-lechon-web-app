@@ -11,7 +11,7 @@ namespace LechonSystem.Api.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = "Owner,Cashier")]
+    [Authorize(Roles = AppRoles.Operations)]
     public class OrdersController : ControllerBase
     {
         private readonly IOrderService _orderService;
@@ -59,6 +59,9 @@ namespace LechonSystem.Api.Controllers
         [HttpPost]
         public async Task<IActionResult> CreateOrder([FromBody] CreateOrderRequest request)
         {
+            if (request.CapacityOverrideApproved && !User.IsInRole(AppRoles.Owner))
+                return Forbid();
+
             try
             {
                 return Ok(await _orderService.CreateOrderAsync(request));
@@ -124,6 +127,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPatch("{id}/confirm-delivery")]
+        [Authorize(Roles = AppRoles.Dispatch)]
         public async Task<IActionResult> ConfirmDelivery(int id)
         {
             var success = await _orderService.ConfirmDeliveryDetailsAsync(id);
@@ -135,7 +139,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPost("{id}/confirm-owner")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> ConfirmOrderByOwner(int id)
         {
             var ownerUsername = UserIdentityHelper.ResolveDisplayName(User, "Owner");
@@ -180,6 +184,12 @@ namespace LechonSystem.Api.Controllers
         [HttpPut("{id}")]
         public async Task<IActionResult> UpdateOrderAsync(int id, [FromBody] UpdateOrderDto request)
         {
+            if (request.CapacityOverrideApproved && !User.IsInRole(AppRoles.Owner))
+                return Forbid();
+            // Older Cashier clients still send the saved rider when editing an order.
+            if (User.IsInRole(AppRoles.Cashier))
+                request.AssignedRiderName = null;
+
             // 1. The Safety Bouncer: Ensure the URL ID matches the Payload ID
             if (id != request.Id)
             {
@@ -247,6 +257,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPut("{id:int}/riders")]
+        [Authorize(Roles = AppRoles.Dispatch)]
         public async Task<IActionResult> AssignOrderRiders(int id, AssignOrderRidersRequest request)
         {
             try
@@ -265,18 +276,12 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPost("{orderId}/payments/{paymentLogId}/void")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> VoidPayment(
             int orderId,
             int paymentLogId,
             [FromBody] VoidPaymentRequest request)
         {
-            if (!User.IsInRole("Owner"))
-            {
-                return StatusCode(
-                    StatusCodes.Status403Forbidden,
-                    new { Message = "Only store owners are authorized to void payments" });
-            }
-
             try
             {
                 var updatedOrder = await _orderService.VoidPaymentAsync(
@@ -300,7 +305,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPatch("{id}/renegotiate/agree")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> AgreeToPriceHike(int id)
         {
             var success = await _orderService.ApplyNewMenuPricesAsync(id);
@@ -309,7 +314,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPatch("{id}/renegotiate/waive")]
-        [Authorize(Roles = "Owner")]
+        [Authorize(Roles = AppRoles.Owner)]
         public async Task<IActionResult> WaivePriceHike(int id)
         {
             var success = await _orderService.WaivePriceHikeAsync(id);
@@ -319,7 +324,7 @@ namespace LechonSystem.Api.Controllers
 
 
         [HttpGet("{id}/audit-logs")]
-        [Authorize(Roles = "Owner,Cashier")]
+        [Authorize(Roles = AppRoles.Operations)]
         public async Task<IActionResult> GetAuditLogs(int id)
         {
             var logs = await _orderService.GetOrderAuditLogsAsync(id);

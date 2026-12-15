@@ -90,7 +90,11 @@ const sampleFreebiesData: FreebiesPrepResponseDto = {
   formattedDate: "Thursday, December 31, 2026",
   prepRequests: [],
   summary: {
-    sarsa: { total: 14, morningCount: 8, afternoonCount: 6, freebies: 14, wholeFreebies: 10, bellyFreebies: 4, paidAddOns: 0, paluto: 0, noFreebiesSarsaGuaranteed: 0 },
+    sarsa: {
+      total: 14, morningCount: 8, afternoonCount: 6, freebies: 14, wholeFreebies: 10, bellyFreebies: 4,
+      paidAddOns: 0, paluto: 0, noFreebiesSarsaGuaranteed: 0,
+      batches: [5, 0, 3, 0, 2, 4].map((count, index) => ({ key: `B${index + 1}`, count, label: "" })),
+    },
     pancit: { total: 6, morningCount: 4, afternoonCount: 2, freebies: 6, paidAddOns: 0, paluto: 0 },
     palabok: { total: 0, morningCount: 0, afternoonCount: 0, freebies: 0, paidAddOns: 0, paluto: 0 },
     spaghetti: { total: 0, morningCount: 0, afternoonCount: 0, freebies: 0, paidAddOns: 0, paluto: 0 },
@@ -451,7 +455,16 @@ describe("Dispatch Ops Polish (Dec 06) — UI Verification", () => {
       expect(cards).toHaveLength(7);
       const grid = container.querySelector<HTMLDivElement>('[data-totals-board-grid="true"]');
       expect(grid).not.toBeNull();
-      expect(grid?.style.gridTemplateColumns).toBe("repeat(4, minmax(0, 1fr))");
+      expect(grid?.style.gridTemplateColumns).toContain("auto-fit");
+      expect(grid?.style.gridTemplateColumns).toContain("/ 4");
+      for (const card of cards) {
+        expect(card.querySelectorAll("[data-prep-batch]")).toHaveLength(6);
+      }
+      const sarsa = grid?.querySelector('[data-prep-card="sarsa"]');
+      expect(sarsa?.querySelector('[data-prep-batch="B1"]')?.textContent).toBe("≤ 9:00 AM5");
+      expect(sarsa?.querySelector('[data-prep-batch="B1"]')?.className).toContain("bg-amber-100");
+      expect(sarsa?.querySelector('[data-prep-batch="B5"]')?.className).toContain("bg-sky-100");
+      expect(sarsa?.querySelector('[data-prep-batch="B2"]')?.className).toContain("opacity-45");
       expect(container.textContent).not.toContain("Palabok");
       expect(container.textContent).not.toContain("Spaghetti");
       expect(container.textContent).not.toContain("Shanghai");

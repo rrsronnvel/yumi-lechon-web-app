@@ -1,3 +1,4 @@
+import { useAuth } from '../context/AuthContext';
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import type { AttentionFlag } from '../utils/orderAttention';
@@ -56,6 +57,14 @@ export interface PendingOwnerConfirmationDto {
   facebookName?: string | null;
   source?: string;
   targetDeliveryTime?: string | null;
+  isTimeTbd?: boolean;
+  contactNumber?: string;
+  riderDepartureTime?: string | null;
+  fulfillment?: number;
+  deliveryAddress?: string | null;
+  balanceDue?: number;
+  promoPackageLabel?: string | null;
+  assistedByAdmin?: string | null;
   itemsSummary: string;
   freebiesSummary?: string | null;
   freebiesConfigJson?: string | null;
@@ -110,3 +119,20 @@ export const usePendingOwnerConfirmationsQuery = () => {
     staleTime: 1000 * 30,
   });
 };
+
+export interface UnverifiedDigitalDpStatus {
+  unverifiedDigitalDpCount: number;
+  latestPaymentLogId: number | null;
+}
+
+export function useUnverifiedDigitalDpStatusQuery() {
+  const { isAuthenticated, isOwner } = useAuth();
+  return useQuery({
+    queryKey: ["dashboard", "unverified-digital-dp"],
+    enabled: isAuthenticated && isOwner,
+    queryFn: async ({ signal }) => (await apiClient.get<UnverifiedDigitalDpStatus>(
+      "/logistics/downpayments/unverified-digital-status", { signal },
+    )).data,
+    refetchInterval: 15_000,
+  });
+}

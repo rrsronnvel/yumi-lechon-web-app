@@ -1,3 +1,4 @@
+import { hasRole, roleAccess } from "../../utils/roles";
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   StyleSheet,
@@ -960,7 +961,7 @@ export default function OrderDossierModal({
                     key={orderId}
                     orderId={orderId}
                     value={orderDetails ? orderDetails.assistedByAdmin : fallbackOrder?.assistedByAdmin}
-                    canEdit={isOwner || user?.role === 'Cashier'}
+                    canEdit={hasRole(user?.role, roleAccess.operations)}
                   />
                 )}
 

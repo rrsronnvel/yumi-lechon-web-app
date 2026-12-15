@@ -48,6 +48,8 @@ interface UseNotificationsOptions {
   isOwner: boolean;
   pendingOwnerConfirmations: number;
   rushDefrostIds: string[];
+  latestUnverifiedDigitalDpId: number | null | undefined;
+  openDownpaymentTracker: () => void;
 }
 
 export const useNotifications = ({
@@ -55,10 +57,13 @@ export const useNotifications = ({
   isOwner,
   pendingOwnerConfirmations,
   rushDefrostIds,
+  latestUnverifiedDigitalDpId,
+  openDownpaymentTracker,
 }: UseNotificationsOptions) => {
   const [hasPermission, setHasPermission] = useState(false);
   const [usesInAppFallback, setUsesInAppFallback] =
     useState(IS_ANDROID_EXPO_GO);
+  const latestDigitalDp = useRef<number | undefined>(undefined);
   const previousOwnerCount = useRef<number | null>(null);
   const previousRushIds = useRef<Set<string> | null>(null);
 
@@ -190,6 +195,22 @@ export const useNotifications = ({
 
     previousOwnerCount.current = pendingOwnerConfirmations;
   }, [hasPermission, isOwner, pendingOwnerConfirmations]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !isOwner) {
+      latestDigitalDp.current = undefined;
+      return;
+    }
+    if (latestUnverifiedDigitalDpId === undefined) return;
+    const paymentId = latestUnverifiedDigitalDpId ?? 0;
+    if (latestDigitalDp.current !== undefined && paymentId > latestDigitalDp.current) {
+      Alert.alert('New digital downpayment', 'A digital downpayment is ready for Owner verification.', [
+        { text: 'Later', style: 'cancel' },
+        { text: 'DP & Walk-In Tracker', onPress: openDownpaymentTracker },
+      ]);
+    }
+    latestDigitalDp.current = Math.max(latestDigitalDp.current ?? 0, paymentId);
+  }, [isAuthenticated, isOwner, latestUnverifiedDigitalDpId, openDownpaymentTracker]);
 
   useEffect(() => {
     const currentRushIds = new Set(rushDefrostIds);

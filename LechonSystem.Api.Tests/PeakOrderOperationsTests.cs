@@ -1,7 +1,10 @@
+using LechonSystem.Api.Common;
 using System.Net;
+using System.Data.Common;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 using LechonSystem.Api.Controllers;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -17,12 +20,228 @@ using LechonSystem.Api.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace LechonSystem.Api.Tests;
 
 public class PeakOrderOperationsTests
 {
+    [Theory]
+    [InlineData(14)]
+    [InlineData(19)]
+    [InlineData(24)]
+    public async Task PrepBatchesUseDepartureAndPalutoTimeOnEveryScheduleType(int dayOfMonth)
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var day = new DateTime(2026, 12, dayOfMonth);
+        TimeSpan[] times =
+        [
+            new(6, 59, 0), new(9, 0, 59), new(9, 1, 0), new(11, 0, 59), new(11, 1, 0),
+            new(12, 0, 59), new(12, 1, 0), new(14, 0, 59), new(14, 1, 0), new(16, 0, 59),
+            new(16, 1, 0), new(22, 0, 0)
+        ];
+        var quantities = new[] { "Sarsa", "Pancit", "Palabok", "Spaghetti", "Dinuguan", "Puto",
+            "1.5L Coke", "Raw Innards", "Fried Chicken", "Shanghai", "Bopis" }
+            .ToDictionary(name => name, _ => 1);
+        fixture.Db.KitchenPrepRequests.AddRange(times.Select(time => new KitchenPrepRequest
+        {
+            TargetDate = day,
+            TargetTime = day.Add(time),
+            Category = "Store Buffer",
+            ItemsJson = JsonSerializer.Serialize(quantities)
+        }));
+        fixture.Db.Orders.AddRange(
+            new Order
+            {
+                OrderReference = "DEPARTURE", TargetDeliveryTime = day.AddDays(1).AddHours(10),
+                RiderDepartureTime = day.AddHours(9), Fulfillment = FulfillmentType.Delivery,
+                OrderItems = [new() { ItemCategoryId = 14, Quantity = 3 }]
+            },
+            new Order
+            {
+                OrderReference = "PICKUP", TargetDeliveryTime = day.Add(new TimeSpan(11, 1, 0)),
+                OrderItems = [new() { ItemCategoryId = 14, Quantity = 5 }]
+            },
+            new Order
+            {
+                OrderReference = "TBD", TargetDeliveryTime = day.AddHours(12), IsTimeTbd = true,
+                OrderItems = [new() { ItemCategoryId = 14, Quantity = 4 }]
+            });
+        await fixture.Db.SaveChangesAsync();
+
+        var response = await fixture.Scheduling.GetFreebiesPrepSheetAsync(day);
+        var prep = response.Summary;
+        Assert.Equal(new[] { 5, 2, 7, 2, 2, 6 }, prep.Sarsa.Batches.Select(batch => batch.Count));
+        Assert.Equal(19, prep.Sarsa.MorningCount);
+        Assert.Equal(5, prep.Sarsa.AfternoonCount);
+        FreebieItemSummaryDto[] items = [prep.Sarsa, prep.Pancit, prep.Palabok, prep.Spaghetti,
+            prep.Dinuguan, prep.Puto, prep.Coke15L, prep.FriedChicken, prep.Shanghai, prep.Bopis];
+        foreach (var item in items)
+        {
+            Assert.Equal(new[] { "B1", "B2", "B3", "B4", "B5", "B6" }, item.Batches.Select(batch => batch.Key));
+            Assert.Equal(item.TotalCount, item.Batches.Sum(batch => batch.Count));
+            if (item != prep.Sarsa)
+                Assert.All(item.Batches, batch => Assert.Equal(2, batch.Count));
+        }
+        Assert.Equal(6, prep.RawInnardsHilaw.Batches.Count);
+        Assert.All(prep.RawInnardsHilaw.Batches, batch => Assert.Equal(2, batch.Count));
+        Assert.Equal(prep.RawInnardsHilaw.TotalCount, prep.RawInnardsHilaw.Batches.Sum(batch => batch.Count));
+        Assert.DoesNotContain((await fixture.Scheduling.GetFreebiesPrepSheetAsync(day.AddDays(1))).Roster,
+            row => row.OrderReference == "#DEPARTURE");
+    }
+
+    [Fact]
+    public async Task CalendarUsesBatchedReadsAndMatchesLiveCapacityOnRegularAndPeakDays()
+    {
+        var reads = new CalendarReadCounter();
+        await using var fixture = await TestDatabase.OpenAsync(reads);
+        var branch = await fixture.Db.KitchenBranches.SingleAsync();
+        branch.TotalPits = 1;
+        branch.PeakOvenEnabled = true;
+        branch.PeakOvenBellyCapacity = 1;
+
+        foreach (var hour in new[] { 10, 17 })
+            fixture.Db.KitchenBatchPresets.Add(new()
+            {
+                BranchCode = "CARMONA", ScheduleType = "Weekend", BatchCode = $"TEST{hour}",
+                Label = $"Anchor {hour}", StartTime = TimeSpan.FromHours(hour),
+                AnchorTime = TimeSpan.FromHours(hour), EndTime = TimeSpan.FromHours(hour + 1), MaxPits = 1
+            });
+
+        var regular = new DateTime(2026, 12, 14);
+        var partialPeak = new DateTime(2026, 12, 24);
+        var fullPeak = new DateTime(2026, 12, 25);
+        fixture.Db.Orders.Add(PeakRoast(regular.AddHours(10), 7, 1, regular.AddHours(6)));
+        foreach (var departure in new[] { partialPeak.AddHours(14), fullPeak.AddHours(7),
+                     fullPeak.AddHours(10), fullPeak.AddHours(14), fullPeak.AddHours(17) })
+        {
+            fixture.Db.Orders.Add(PeakRoast(departure, 7, 1, departure.AddHours(-4)));
+            fixture.Db.Orders.Add(PeakRoast(departure, 13, 1, departure.AddMinutes(-165)));
+        }
+        await fixture.Db.SaveChangesAsync();
+        reads.Count = 0;
+
+        var service = new DashboardService(fixture.Db, fixture.Capacity);
+        var month = await service.GetOrderCalendarAsync(new DateOnly(2026, 12, 1), default);
+        Assert.Equal(31, month.Days.Count);
+        Assert.InRange(reads.Count, 1, 13);
+        var regularDay = month.Days[13];
+        var partialPeakDay = month.Days[23];
+        var fullPeakDay = month.Days[24];
+        Assert.True(regularDay.HasFullSlot);
+        Assert.False(regularDay.IsFullyBooked);
+        Assert.Equal(2, regularDay.TotalSlotCount);
+        Assert.Equal(1, regularDay.FullSlotCount);
+        Assert.True(partialPeakDay.HasFullSlot);
+        Assert.False(partialPeakDay.IsFullyBooked);
+        Assert.Equal(5, partialPeakDay.TotalSlotCount);
+        Assert.Equal(1, partialPeakDay.FullSlotCount);
+        Assert.True(fullPeakDay.IsFullyBooked);
+        Assert.True(fullPeakDay.HasFullSlot);
+        Assert.Equal(4, fullPeakDay.TotalSlotCount);
+        Assert.Equal(4, fullPeakDay.FullSlotCount);
+        Assert.All(fullPeakDay.SlotStatuses, slot =>
+        {
+            Assert.Equal("full", slot.Status);
+            Assert.True(slot.PeakOvenEnabled);
+            Assert.Equal(1, slot.OvenUsedBellies);
+        });
+        Assert.False(month.Days[18].HasFullSlot);
+        Assert.All(regularDay.SlotStatuses, slot => Assert.False(slot.PeakOvenEnabled));
+        foreach (var day in new[] { regularDay, partialPeakDay, fullPeakDay })
+        {
+            var capacity = await fixture.Capacity.GetDayAsync(day.Date, "CARMONA", default);
+            Assert.Equal(capacity.Batches.Select(slot => slot.BookingStatus.ToLowerInvariant()),
+                day.SlotStatuses.Select(slot => slot.Status));
+            Assert.Equal(capacity.Batches.Select(slot => slot.PeakPitsDuringSlot),
+                day.SlotStatuses.Select(slot => slot.UsedPits));
+        }
+    }
+
+    [Fact]
+    public async Task PendingOwnerConfirmationIncludesSchedulePaymentAndPromoDetails()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var departure = new DateTime(2026, 12, 14, 9, 0, 0);
+        var order = new Order
+        {
+            OrderReference = "121426-012", CustomerName = "Test Buyer", FacebookName = "Buyer FB",
+            ContactNumber = "09170000000", Fulfillment = FulfillmentType.Delivery, DeliveryAddress = "Carmona",
+            RiderDepartureTime = departure, TargetDeliveryTime = departure.AddHours(1),
+            GrandTotal = 14465, Downpayment = 1000, DownpaymentMethod = "GCash",
+            FreebiesSummary = "🎁 Belly Freebies: 1x Sarsa", PromoPackageLabel = "Belly Bundle",
+            CreatedBy = "Cashier", AssistedByAdmin = "Admin", IsOwnerConfirmed = false,
+            OrderItems = [new() { ItemCategoryId = 11, Quantity = 1 }]
+        };
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+
+        var service = new DashboardService(fixture.Db, fixture.Capacity);
+        var confirmation = Assert.Single(await service.GetPendingOwnerConfirmationsAsync());
+        Assert.Equal(order.Id, confirmation.OrderId);
+        Assert.Equal(order.ContactNumber, confirmation.ContactNumber);
+        Assert.Equal(departure, confirmation.RiderDepartureTime);
+        Assert.Equal(departure.AddHours(1), confirmation.TargetDeliveryTime);
+        Assert.Equal(13465, confirmation.BalanceDue);
+        Assert.Equal("GCash", confirmation.DownpaymentMethod);
+        Assert.Contains("Sarsa", confirmation.FreebiesSummary);
+        Assert.Equal("Belly Bundle", confirmation.PromoPackageLabel);
+        Assert.Equal("Admin", confirmation.AssistedByAdmin);
+        Assert.Equal("1x Belly 3kg", confirmation.ItemsSummary);
+    }
+
+    [Fact]
+    public async Task OwnerDigitalDpStatusTracksOnlyActiveUnverifiedDepositInstallments()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var order = new Order { OrderReference = "ACTIVE" };
+        var cancelled = new Order { OrderReference = "CANCELLED", IsCancelled = true };
+        fixture.Db.Orders.AddRange(order, cancelled);
+        await fixture.Db.SaveChangesAsync();
+
+        PaymentLog NewPayment(Order booking, string channel, string reference) => new()
+        {
+            OrderId = booking.Id, Amount = 1000, PaymentMethod = channel, GatewayReferenceId = reference,
+            Status = PaymentStatus.Success, RecordedBy = "Cashier"
+        };
+        var gcash = NewPayment(order, "GCash", "GCASH-001");
+        var bank = NewPayment(order, "Bank Transfer", "BANK-001");
+        var maya = NewPayment(order, "Maya", "MAYA-001");
+        var voided = NewPayment(order, "GCash", "VOIDED");
+        voided.IsVoided = true;
+        var verified = NewPayment(order, "Maya", "VERIFIED");
+        verified.IsRemittedToOwner = true;
+        fixture.Db.PaymentLogs.AddRange(gcash, bank, maya, voided, verified,
+            NewPayment(order, "Cash", "CASH-001"), NewPayment(order, "GCash", "QR_SETTLE_001"),
+            NewPayment(cancelled, "Bank Transfer", "CANCELLED-001"));
+        await fixture.Db.SaveChangesAsync();
+
+        var logistics = new LogisticsService(fixture.Db, new SmsNotificationService(), new HttpContextAccessor(),
+            new InventoryService(fixture.Db), new SplitRiderService(fixture.Db));
+        var status = await logistics.GetUnverifiedDigitalDpStatusAsync(default);
+        Assert.Equal(3, status.UnverifiedDigitalDpCount);
+        Assert.Equal(maya.Id, status.LatestPaymentLogId);
+
+        maya.IsRemittedToOwner = true;
+        await fixture.Db.SaveChangesAsync();
+        status = await logistics.GetUnverifiedDigitalDpStatusAsync(default);
+        Assert.Equal(2, status.UnverifiedDigitalDpCount);
+        Assert.Equal(bank.Id, status.LatestPaymentLogId);
+    }
+
+    private sealed class CalendarReadCounter : DbCommandInterceptor
+    {
+        public int Count { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command,
+            CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Count++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
     [Theory]
     [InlineData(24)]
     [InlineData(25)]
@@ -781,6 +1000,303 @@ public class PeakOrderOperationsTests
         Assert.Equal(1, Assert.Single(roster.Items).Priority);
     }
 
+    [Theory]
+    [InlineData(8, 8)]
+    [InlineData(9, 9)]
+    [InlineData(8, 9)]
+    [InlineData(7, 7)]
+    public async Task TwoWholeHeadsSupportOneBackupAcrossOrderAssignmentAndKitchenRows(int firstCategory, int secondCategory)
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var order = new Order
+        {
+            OrderReference = "TWO-HEADS", Fulfillment = FulfillmentType.Delivery, DeliveryFee = 500m,
+            OrderItems = firstCategory == secondCategory
+                ? [new() { ItemCategoryId = firstCategory, Quantity = 2, OrderItemSchedules = [new() { UnitIndex = 1, UnitTotal = 2 }, new() { UnitIndex = 2, UnitTotal = 2 }] }]
+                : [new() { ItemCategoryId = firstCategory, Quantity = 1, OrderItemSchedules = [new() { UnitIndex = 1, UnitTotal = 1 }] },
+                   new() { ItemCategoryId = secondCategory, Quantity = 1, OrderItemSchedules = [new() { UnitIndex = 1, UnitTotal = 1 }] }]
+        };
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+        var riders = new SplitRiderService(fixture.Db);
+        var heads = order.OrderItems.SelectMany(item => item.OrderItemSchedules).OrderBy(row => row.Id).ToArray();
+
+        await riders.AssignOrderRidersAsync(order.Id, new() { RiderName = "Lead Rider" }, "Manager");
+        Assert.Null(order.SupportRiderName);
+        Assert.All(heads, head => Assert.Null(head.AssignedRiderName));
+        await Assert.ThrowsAsync<ArgumentException>(() => riders.AssignOrderRidersAsync(order.Id,
+            new() { SupportRiderName = "Backup Rider", SupportRiderHeads = 2 }, "Manager"));
+
+        await riders.AssignHeadAsync(heads[1].Id, "Backup Rider", "Manager");
+        Assert.Equal("Lead Rider", order.DeliveryTrip?.RiderName);
+        Assert.Equal("Backup Rider", order.SupportRiderName);
+        Assert.Equal(1, order.SupportRiderHeads);
+        Assert.Equal(500m, order.SupportRiderFee);
+        Assert.Null(heads[0].AssignedRiderName);
+        Assert.Equal("Backup Rider", heads[1].AssignedRiderName);
+
+        await riders.AssignHeadAsync(heads[1].Id, "Lead Rider", "Manager");
+        Assert.Equal("Backup Rider", heads[0].AssignedRiderName);
+        Assert.Null(heads[1].AssignedRiderName);
+        await riders.AssignOrderRidersAsync(order.Id,
+            new() { SupportRiderName = "Reserve Rider", SupportRiderHeads = 1, SupportRiderFee = 300m }, "Manager");
+        Assert.Equal("Reserve Rider", order.SupportRiderName);
+        Assert.Equal(1, order.SupportRiderHeads);
+        Assert.Equal(300m, order.SupportRiderFee);
+        Assert.Null(heads[0].AssignedRiderName);
+        Assert.Equal("Reserve Rider", heads[1].AssignedRiderName);
+    }
+
+    [Fact]
+    public async Task OrderEditsKeepSplitOnTwoWholeHeadsAndClearItOnOne()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var target = new DateTime(2099, 11, 26, 14, 0, 0);
+        var order = await fixture.Orders.CreateOrderAsync(new CreateOrderRequest
+        {
+            CustomerName = "Two roast delivery", TargetDeliveryTime = target, Fulfillment = FulfillmentType.Delivery,
+            DeliveryAddress = "Carmona", Price = 40000m, GrandTotal = 40500m, DeliveryFee = 500m,
+            Items = [new() { ItemCategoryId = 8, Quantity = 2, Price = 20000m }]
+        });
+        var riders = new SplitRiderService(fixture.Db);
+        await riders.AssignOrderRidersAsync(order.Id,
+            new() { RiderName = "Lead Rider", SupportRiderName = "Backup Rider", SupportRiderHeads = 1 }, "Manager");
+        var item = Assert.Single(order.OrderItems);
+        var edit = new UpdateOrderDto
+        {
+            TargetDeliveryTime = target, RiderDepartureTime = order.RiderDepartureTime,
+            Fulfillment = order.Fulfillment, CustomerName = order.CustomerName, DeliveryAddress = order.DeliveryAddress,
+            Price = order.Price, GrandTotal = order.GrandTotal, DeliveryFee = order.DeliveryFee,
+            Items = [new() { Id = item.Id, ItemCategoryId = 8, Quantity = 2 }]
+        };
+        fixture.Db.ChangeTracker.Clear();
+        await fixture.Orders.UpdateOrderAsync(order.Id, edit);
+        var latest = await fixture.Orders.GetOrderDetailsAsync(order.Id);
+        Assert.Equal("Backup Rider", latest!.SupportRiderName);
+        Assert.Equal(1, latest.SupportRiderHeads);
+
+        edit.Items[0].Quantity = 1;
+        await fixture.Orders.UpdateOrderAsync(order.Id, edit);
+        Assert.Null((await fixture.Orders.GetOrderDetailsAsync(order.Id))!.SupportRiderName);
+        await Assert.ThrowsAsync<ArgumentException>(() => riders.AssignOrderRidersAsync(order.Id,
+            new() { SupportRiderName = "Backup Rider" }, "Manager"));
+        var remainingHead = await fixture.Db.OrderItemSchedules.SingleAsync(row => row.OrderItem!.OrderId == order.Id);
+        await Assert.ThrowsAsync<ArgumentException>(() => riders.AssignHeadAsync(remainingHead.Id, "Backup Rider", "Manager"));
+    }
+
+    [Fact]
+    public async Task TwoHeadHopOneUsesOneCollectionAndKeepsOneLaborExpenseAcrossCustodyReversal()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var order = new Order
+        {
+            OrderReference = "TWO-HEAD-SPLIT", CustomerName = "Two roast delivery", Fulfillment = FulfillmentType.Delivery,
+            TargetDeliveryTime = PhilippineTime.Today.AddHours(10), Price = 40000m, GrandTotal = 40500m,
+            DeliveryFee = 500m, Downpayment = 1000m, OrderItems = [new() { ItemCategoryId = 9, Quantity = 2 }]
+        };
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+        var riders = new SplitRiderService(fixture.Db);
+        var logistics = new LogisticsService(fixture.Db, new SmsNotificationService(), new HttpContextAccessor(),
+            new InventoryService(fixture.Db), riders);
+        await riders.AssignOrderRidersAsync(order.Id, new()
+        {
+            RiderName = "Lead Rider", SupportRiderName = "Backup Rider", SupportRiderHeads = 1, SupportRiderFee = 450m
+        }, "Manager");
+        var drop = Assert.Single(await logistics.GetPendingSettlementDropsAsync());
+        Assert.Equal(39500m, drop.TotalCollected);
+        Assert.Equal(39000m, drop.ExpectedNetRemittance);
+        Assert.Equal("Lead Rider", drop.RiderName);
+        Assert.Equal("Backup Rider", drop.SupportRiderName);
+
+        await CollectAsync(logExpense: false);
+        Assert.Null(order.SupportRiderExpenseId);
+        Assert.True(await logistics.RevertCustodyAsync(order.Id, "Counter Staff", false));
+        await CollectAsync(logExpense: true);
+        var expense = Assert.Single(await fixture.Db.Expenses.ToListAsync());
+        Assert.Equal(order.SupportRiderExpenseId, expense.Id);
+        Assert.Equal("Labor", expense.Category);
+        Assert.Equal(450m, expense.TotalCost);
+
+        Assert.True(await logistics.RevertCustodyAsync(order.Id, "Counter Staff", false));
+        Assert.Null(order.HeldByStaffAmount);
+        await CollectAsync(logExpense: true);
+        Assert.Equal(expense.Id, Assert.Single(await fixture.Db.Expenses.ToListAsync()).Id);
+
+        async Task CollectAsync(bool logExpense)
+        {
+            var session = await logistics.CreateQrSessionAsync(new() { OrderId = order.Id });
+            Assert.Equal(39000m, session.ExpectedAmount);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => logistics.RiderSignQrSessionAsync(session.Token,
+                new() { RiderName = "Backup Rider", RemittedAmount = 0m }));
+            await logistics.RiderSignQrSessionAsync(session.Token, new() { RiderName = "Lead Rider", RemittedAmount = 39000m });
+            await logistics.StaffValidateQrSessionAsync(session.Token, new() { LogSupportRiderExpense = logExpense }, "Counter Staff");
+            Assert.Equal(39000m, order.HeldByStaffAmount);
+            Assert.Equal("Lead Rider", order.RiderSignedBy);
+        }
+    }
+
+    [Theory]
+    [InlineData(AppRoles.Owner, true, true, true, true)]
+    [InlineData(AppRoles.Admin, true, true, true, false)]
+    [InlineData(AppRoles.Manager, true, true, false, false)]
+    [InlineData(AppRoles.Cashier, true, false, false, false)]
+    [InlineData(AppRoles.Accountant, false, false, false, true)]
+    public async Task RoleMatrixEnforcesModulesAndPreservesPosLookups(
+        string role, bool operations, bool dispatch, bool settings, bool expenses)
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        fixture.Db.Orders.Add(new Order
+        {
+            OrderReference = "ROLE-MATRIX-DP", Downpayment = 1000, DownpaymentMethod = "GCash"
+        });
+        await fixture.Db.SaveChangesAsync();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddSingleton(fixture.Db);
+        builder.Services.AddSingleton(fixture.Capacity);
+        builder.Services.AddSingleton<ISchedulingService>(fixture.Scheduling);
+        builder.Services.AddSingleton<IOrderService>(fixture.Orders);
+        builder.Services.AddSingleton<IInventoryService, InventoryService>();
+        builder.Services.AddSingleton<IDashboardService, DashboardService>();
+        builder.Services.AddSingleton<ILogisticsService, LogisticsService>();
+        builder.Services.AddSingleton<IUserService, UserService>();
+        builder.Services.AddSingleton<ICmsService, CmsService>();
+        builder.Services.AddSingleton<ICustomerService, CustomerService>();
+        builder.Services.AddSingleton<IExpenseService, ExpenseService>();
+        builder.Services.AddSingleton<IReportService, ReportService>();
+        builder.Services.AddHttpClient();
+        builder.Services.AddSingleton<IAiIntakeParserService, AiIntakeParserService>();
+        builder.Services.AddSingleton<SalesAdminService>();
+        builder.Services.AddSingleton<PaymentService>();
+        builder.Services.AddSingleton<SplitRiderService>();
+        builder.Services.AddSingleton<LechonSystem.Api.Interfaces.INotificationSender, SmsNotificationService>();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestRoleAuthentication>("Test", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddControllers().AddApplicationPart(typeof(UsersController).Assembly);
+        await using var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapControllers();
+        await app.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add("Test-Role", role);
+        async Task CheckGet(string path, bool allowed, HttpStatusCode allowedStatus = HttpStatusCode.OK)
+        {
+            using var response = await client.GetAsync(path);
+            Assert.True(response.StatusCode == (allowed ? allowedStatus : HttpStatusCode.Forbidden),
+                $"{role} GET {path} returned {response.StatusCode}");
+        }
+
+        foreach (var path in new[] { "/api/dashboard/order-calendar?year=2026&month=12",
+            "/api/orders", "/api/cms/delivery-pricing", "/api/cms/sales-admins", "/api/promos",
+            "/api/promos/for-date?date=2026-12-14", "/api/riders", "/api/inventory/categories",
+            "/api/inventory/balances", "/api/kitchen-capacity/day?date=2026-12-14",
+            "/api/kitchen-capacity/config",
+            "/api/logistics/trips/pending-settlement", "/api/logistics/settlements/pickups",
+            "/api/logistics/settlements/lalamove", "/api/logistics/downpayments" })
+            await CheckGet(path, operations);
+        await CheckGet("/api/customers/lookup?phone=09170000001", operations, HttpStatusCode.NoContent);
+
+        foreach (var path in new[] { "/api/logistics/unassigned", "/api/logistics/today",
+            "/api/schedules/daily-sheets?date=2026-12-14", "/api/inventory/transactions", "/api/inventory/butcher-plan" })
+            await CheckGet(path, dispatch);
+        var expectedMissing = dispatch ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden;
+        Assert.Equal(expectedMissing, (await client.PutAsJsonAsync("/api/orders/999999/riders", new { riderName = "Lead Rider" })).StatusCode);
+        Assert.Equal(expectedMissing, (await client.PatchAsJsonAsync("/api/schedules/999999", new { assignedRiderName = "Backup Rider" })).StatusCode);
+
+        if (!dispatch)
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/inventory/transactions", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/logistics/assign-rider", new { })).StatusCode);
+        }
+        if (!settings)
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/cms/delivery-pricing", new { })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PutAsJsonAsync("/api/kitchen-capacity/branches/1", new { })).StatusCode);
+        }
+
+        await CheckGet("/api/users", settings);
+        await CheckGet("/api/reports/admin-performance?startDate=2026-12-01&endDate=2026-12-14", role == AppRoles.Owner);
+        await CheckGet("/api/logistics/downpayments/unverified-digital-status", role == AppRoles.Owner);
+        await CheckGet("/api/expenses/summary?year=2026&month=12", expenses);
+
+        using var evaluation = await client.PostAsJsonAsync("/api/kitchen-capacity/evaluate", new
+        {
+            date = "2026-12-14", targetTime = "10:00", fulfillment = 0,
+            branchCode = "CARMONA", items = new[] { new { itemCategoryId = 1, quantity = 1 } }
+        });
+        Assert.Equal(operations ? HttpStatusCode.OK : HttpStatusCode.Forbidden, evaluation.StatusCode);
+
+        if (operations)
+        {
+            foreach (var path in new[] { "/api/logistics/trips/pending-settlement", "/api/logistics/settlements/pickups",
+                "/api/logistics/settlements/lalamove" })
+            {
+                var entries = await client.GetFromJsonAsync<JsonElement>(path);
+                Assert.Equal(JsonValueKind.Array, entries.ValueKind);
+            }
+
+            var deposits = await client.GetFromJsonAsync<JsonElement>("/api/logistics/downpayments");
+            var deposit = Assert.Single(deposits.EnumerateArray());
+            Assert.Equal("ROLE-MATRIX-DP", deposit.GetProperty("orderReference").GetString());
+            Assert.Equal(1000m, deposit.GetProperty("downpaymentAmount").GetDecimal());
+            foreach (var aggregate in new[] { "physicalCashInDrawer", "pendingDigitalTotal", "uncollectedBalanceTotal",
+                "unremittedCashTotal", "unverifiedDigitalTotal", "remittedTotal" })
+                Assert.False(deposit.TryGetProperty(aggregate, out _));
+        }
+        if (role == AppRoles.Accountant)
+        {
+            var summary = await client.GetFromJsonAsync<JsonElement>("/api/expenses/summary?year=2026&month=12");
+            foreach (var key in new[] { "grossRevenue", "netFoodRevenue", "deliveryFeeRevenue", "grossProfit", "operatingNetProfit" })
+                Assert.Equal(JsonValueKind.Null, summary.GetProperty(key).ValueKind);
+        }
+
+        if (role != AppRoles.Owner)
+        {
+            foreach (var path in new[] { "/api/orders/1/confirm-owner", "/api/orders/1/payments/1/void",
+                "/api/logistics/settlements/orders/1/verify-digital", "/api/logistics/downpayments/1/toggle-remittance",
+                "/api/logistics/settlements/qr-session/test-token/owner-approve" })
+                Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(path, new { })).StatusCode);
+
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PostAsJsonAsync("/api/schedules/items/1/cooking-station", new CookingStationRequest("Oven", true))).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PatchAsJsonAsync("/api/orders/1/renegotiate/agree", new { })).StatusCode);
+        }
+
+        if (role == AppRoles.Admin)
+        {
+            var owner = await fixture.Db.Users.FirstAsync(user => user.Role == AppRoles.Owner);
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/users", new
+            {
+                username = "newowner", fullName = "New Owner", password = "test-pass", role = AppRoles.Owner
+            })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PutAsJsonAsync($"/api/users/{owner.Id}/password", new { newPassword = "test-pass" })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PutAsJsonAsync($"/api/users/{owner.Id}", new { fullName = "Other", role = AppRoles.Admin })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden,
+                (await client.PatchAsJsonAsync($"/api/users/{owner.Id}/status", new { isActive = false })).StatusCode);
+            foreach (var staffRole in new[] { AppRoles.Cashier, AppRoles.Manager })
+            {
+                var created = await client.PostAsJsonAsync("/api/users", new
+                {
+                    username = "test" + staffRole.ToLowerInvariant(), fullName = "Test Staff", password = "test-pass", role = staffRole
+                });
+                Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+                var staff = (await created.Content.ReadFromJsonAsync<UserListItemDto>())!;
+                Assert.Equal(staffRole, staff.Role);
+                Assert.Equal(HttpStatusCode.OK,
+                    (await client.PutAsJsonAsync($"/api/users/{staff.Id}/password", new { newPassword = "different-pass" })).StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden,
+                    (await client.PutAsJsonAsync($"/api/users/{staff.Id}", new { fullName = "Test Staff", role = AppRoles.Owner })).StatusCode);
+            }
+        }
+    }
+
     private sealed class TestRoleAuthentication(IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger, UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
     {
@@ -801,10 +1317,11 @@ public class PeakOrderOperationsTests
         public SchedulingService Scheduling { get; }
         public OrderService Orders { get; }
 
-        private TestDatabase(SqliteConnection connection)
+        private TestDatabase(SqliteConnection connection, IInterceptor[] interceptors)
         {
             _connection = connection;
-            Db = new ZeroPitBellyMaximizerTests.TestSqliteDbContext(new DbContextOptionsBuilder<LechonDbContext>().UseSqlite(connection).Options);
+            Db = new ZeroPitBellyMaximizerTests.TestSqliteDbContext(new DbContextOptionsBuilder<LechonDbContext>()
+                .UseSqlite(connection).AddInterceptors(interceptors).Options);
             SetRole("Cashier");
             Capacity = new(Db);
             var riders = new SplitRiderService(Db);
@@ -818,11 +1335,11 @@ public class PeakOrderOperationsTests
             User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Role, role)], "test"))
         };
 
-        public static async Task<TestDatabase> OpenAsync()
+        public static async Task<TestDatabase> OpenAsync(params IInterceptor[] interceptors)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
-            var fixture = new TestDatabase(connection);
+            var fixture = new TestDatabase(connection, interceptors);
             await fixture.Db.Database.EnsureCreatedAsync();
             fixture.Db.KitchenBranches.Add(new() { Code = "CARMONA", TotalPits = 14, IsActive = true, IsDefault = true });
             fixture.Db.ItemCategories.AddRange(

@@ -21,10 +21,10 @@ import {
 import { useConfirmOwnerOrderMutation } from '../../hooks/useOrders';
 import { useAuth } from '../../context/AuthContext';
 import {
-  generateDownpaymentReminder,
+  generateCustomerFollowUp,
   generateDefrostRosterMessage,
 } from '../../utils/messengerTemplates';
-import { sanitizeFreebiesSummary } from '../../utils/freebiesHelper';
+import { getApprovalCardDetails } from '../../utils/approvalCard';
 import { attentionLabels } from '../../utils/orderAttention';
 import WalkInBadge from './WalkInBadge';
 
@@ -145,43 +145,19 @@ export default function FloorActionView({
     void sendTestNotification();
   };
 
-  const handleConfirmOwnerOrder = (orderId: number, reference: string) => {
-    Alert.alert(
-      'Confirm Order',
-      `Verify and confirm order ${reference || `#${orderId}`}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Confirm Order',
-          onPress: () => {
-            confirmOwnerMutation.mutate(orderId, {
-              onSuccess: () => Alert.alert('Confirmed', 'Owner review is complete.'),
-              onError: () =>
-                Alert.alert('Could Not Confirm', 'Please retry the owner confirmation.'),
-            });
-          },
-        },
-      ]
-    );
+  const handleConfirmOwnerOrder = (orderId: number) => {
+    if (!isOwner || confirmOwnerMutation.isPending) return;
+    confirmOwnerMutation.mutate(orderId, {
+      onSuccess: () => Alert.alert('Confirmed', 'Owner review is complete.'),
+      onError: () => Alert.alert('Could Not Confirm', 'Please retry the owner confirmation.'),
+    });
   };
 
   const handleCopyReminder = async (item: PendingConfirmationItemDto) => {
     const flags = item.attentionFlags;
-    const tasks = [];
-    if (flags.includes('Time TBD')) tasks.push('confirm your preferred time');
-    if (flags.includes('No Location')) tasks.push('share your delivery address');
-    if (flags.includes('Incomplete Draft')) tasks.push('confirm the remaining order details');
-    if (flags.includes('No DP')) tasks.push('send your downpayment to confirm the reservation');
     const date = new Date(item.targetDeliveryTime);
     const schedule = flags.includes('Time TBD') ? date.toLocaleDateString() : formatSchedule(date);
-    const message = flags.length === 1 && flags[0] === 'No DP' ? generateDownpaymentReminder({
-      customerName: item.customerName,
-      targetDeliveryTime: item.targetDeliveryTime,
-      itemsSummary: item.itemsSummary,
-      grandTotal: item.grandTotal ?? item.totalAmount ?? 0,
-      balanceDue: item.balanceDue ?? item.grandTotal ?? 0,
-    }) : `Hi ${item.customerName}! We're following up on order #${item.orderReference || item.id} for ${schedule} (${item.itemsSummary || 'your reservation'}). Could you please ${tasks.join(', and ')}? Thank you!`;
-    await Clipboard.setStringAsync(message);
+    await Clipboard.setStringAsync(generateCustomerFollowUp(item, schedule));
     Alert.alert('Copied!', 'Copied your follow-up reminder for Messenger.');
   };
 
@@ -291,36 +267,68 @@ export default function FloorActionView({
               <Text style={styles.ownerCountText}>{ownerConfirmations.length}</Text>
             </View>
           </View>
-          {ownerConfirmations.map((item) => (
-            <View key={item.orderId} style={styles.ownerCard}>
-              <Text style={styles.ownerOrderReference}>{item.orderReference}</Text>
-              <Text style={styles.ownerCustomer}>{item.customerName}</Text>
-              <WalkInBadge {...item} />
-              <Text style={styles.ownerMeta} numberOfLines={2}>
-                {item.itemsSummary} • encoded by {item.createdBy}
-              </Text>
-              {sanitizeFreebiesSummary(item.freebiesSummary) ? (
-                <Text style={styles.ownerFreebies}>{sanitizeFreebiesSummary(item.freebiesSummary)}</Text>
-              ) : null}
-              <View style={styles.ownerCardFooter}>
-                <Text style={styles.ownerAmount}>
-                  ₱{item.grandTotal.toLocaleString()} • DP ₱
-                  {item.downpayment.toLocaleString()} {item.downpaymentMethod}
-                </Text>
-                {isOwner && (
+          {ownerConfirmations.map((item) => {
+            const details = getApprovalCardDetails(item);
+            return (
+              <View key={item.orderId} style={styles.ownerCard}>
+                <View style={styles.ownerRow}>
+                  <View style={styles.ownerIdentity}>
+                    <Text style={styles.ownerCustomer}>{details.title}</Text>
+                    <WalkInBadge {...item} />
+                    <Text style={styles.ownerMeta}>{[item.facebookName, item.contactNumber].filter(Boolean).join(' · ')}</Text>
+                  </View>
+                  <View>
+                    <Text style={styles.ownerMeta}>Grand Total</Text>
+                    <Text style={styles.ownerAmount}>{details.total}</Text>
+                  </View>
+                </View>
+                <View style={styles.ownerRow}>
+                  <View>
+                    <Text style={styles.ownerMeta}>Target Delivery</Text>
+                    <Text style={styles.ownerAmount}>{details.schedule}</Text>
+                  </View>
+                  <Text accessibilityLabel={'Rider Departure. ' + details.departure} style={styles.ownerDeparture}>
+                    {details.departure}
+                  </Text>
+                </View>
+                <View style={styles.ownerRow}>
+                  <Text style={[styles.ownerChip, item.downpayment > 0 ? styles.ownerDp : styles.ownerFreebies]}>
+                    {details.deposit}
+                  </Text>
+                  <Text style={styles.ownerAmount}>{details.balance}</Text>
+                </View>
+                <Text style={styles.ownerMeta}>{details.fulfillment}</Text>
+                <View style={styles.ownerItems}>
+                  {details.items.map((name, index) => (
+                    <Text key={name + index} style={styles.ownerChip}>{name}</Text>
+                  ))}
+                  {details.promoSummary ? (
+                    <Text style={[styles.ownerChip, styles.ownerFreebies]}>{details.promoSummary}</Text>
+                  ) : null}
+                </View>
+                <Text style={styles.ownerMeta}>{details.encodedBy}</Text>
+                <View style={styles.ownerItems}>
+                  {isOwner && (
+                    <Pressable
+                      accessibilityRole="button"
+                      style={styles.confirmOwnerButton}
+                      disabled={confirmOwnerMutation.isPending}
+                      onPress={() => handleConfirmOwnerOrder(item.orderId)}
+                    >
+                      <Text style={styles.confirmOwnerButtonText}>✓ Confirm Order</Text>
+                    </Pressable>
+                  )}
                   <Pressable
-                    style={styles.confirmOwnerButton}
-                    disabled={confirmOwnerMutation.isPending}
-                    onPress={() =>
-                      handleConfirmOwnerOrder(item.orderId, item.orderReference)
-                    }
+                    accessibilityRole="button"
+                    style={[styles.confirmOwnerButton, styles.viewOwnerButton]}
+                    onPress={() => onSelectOrder(item.orderId, 'details')}
                   >
-                    <Text style={styles.confirmOwnerButtonText}>✅ Confirm Order</Text>
+                    <Text style={styles.ownerCustomer}>View / Edit</Text>
                   </Pressable>
-                )}
+                </View>
               </View>
-            </View>
-          ))}
+            );
+          })}
         </View>
       )}
 
@@ -667,60 +675,85 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#FED7AA',
     borderRadius: 10,
-    padding: 11,
+    padding: 12,
     marginTop: 9,
+    gap: 7,
   },
-  ownerOrderReference: {
-    color: '#9A3412',
-    fontSize: 11,
-    fontWeight: '900',
+  ownerRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  ownerIdentity: {
+    flex: 1,
   },
   ownerCustomer: {
     color: '#1C1917',
     fontSize: 14,
     fontWeight: '800',
-    marginTop: 2,
   },
   ownerMeta: {
     color: '#57534E',
     fontSize: 11,
     lineHeight: 16,
-    marginTop: 3,
-  },
-  ownerFreebies: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#FEF3C7',
-    color: '#92400E',
-    fontSize: 11,
-    fontWeight: '800',
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    marginTop: 6,
-  },
-  ownerCardFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    marginTop: 9,
   },
   ownerAmount: {
-    flex: 1,
-    color: '#44403C',
-    fontSize: 11,
+    color: '#1C1917',
+    fontSize: 14,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  ownerDeparture: {
+    backgroundColor: '#E0F2FE',
+    color: '#0C4A6E',
+    fontSize: 12,
+    fontWeight: '800',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  ownerItems: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  ownerChip: {
+    backgroundColor: '#F5F5F4',
+    color: '#292524',
+    fontSize: 12,
     fontWeight: '700',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  ownerDp: {
+    backgroundColor: '#D1FAE5',
+    color: '#065F46',
+  },
+  ownerFreebies: {
+    backgroundColor: '#FEF3C7',
+    color: '#78350F',
   },
   confirmOwnerButton: {
-    backgroundColor: '#16A34A',
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#047857',
     borderRadius: 8,
+    minHeight: 42,
     paddingHorizontal: 10,
-    paddingVertical: 7,
   },
   confirmOwnerButtonText: {
     color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '900',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  viewOwnerButton: {
+    backgroundColor: '#F5F5F4',
+    borderWidth: 1,
+    borderColor: '#D6D3D1',
   },
   centerBox: {
     flex: 1,
