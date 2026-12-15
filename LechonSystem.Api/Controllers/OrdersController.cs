@@ -186,6 +186,9 @@ namespace LechonSystem.Api.Controllers
         {
             if (request.CapacityOverrideApproved && !User.IsInRole(AppRoles.Owner))
                 return Forbid();
+            // Older Cashier clients still send the saved rider when editing an order.
+            if (User.IsInRole(AppRoles.Cashier))
+                request.AssignedRiderName = null;
 
             // 1. The Safety Bouncer: Ensure the URL ID matches the Payload ID
             if (id != request.Id)

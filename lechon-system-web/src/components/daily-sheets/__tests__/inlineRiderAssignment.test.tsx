@@ -58,13 +58,21 @@ describe("Daily Dispatch Planner rider assignment", () => {
         writes.push({ method, url, body });
         rows = rows.map((row) => ({ ...row, riderName: body.riderName || "Unassigned" }));
         data = { id: 101, assignedRiderName: body.riderName || null };
-      } else if (method === "patch" && url === "/schedules/21") {
+      } else if (method === "patch" && (url === "/schedules/21" || url === "/schedules/22")) {
+        const scheduleId = Number(url.split("/").at(-1));
         const body = JSON.parse(config.data) as { assignedRiderName: string };
         writes.push({ method, url, body });
-        rows = rows.map((row) => ({ ...row, assignedRiderName: row.id === 21 ? body.assignedRiderName : null }));
-        data = rows[0];
+        rows = rows.map((row) => ({
+          ...row, supportRiderName: body.assignedRiderName, supportRiderHeads: 1,
+          assignedRiderName: row.id === scheduleId ? body.assignedRiderName : null,
+        }));
+        data = rows.find((row) => row.id === scheduleId);
       } else if (url === "/orders/101") {
-        data = { id: 101, orderReference: "112826-001", orderItems: [{ quantity: 1, itemCategory: { name: "M", minimumWeightKg: 15 } }] };
+        const row = rows[0];
+        data = {
+          id: 101, orderReference: "112826-001", assignedRiderName: row.riderName, deliveryFee: 500,
+          orderItems: [{ quantity: row.quantity, itemCategory: { name: row.size, minimumWeightKg: row.minimumWeightKg } }],
+        };
       }
       return { config, status: 200, statusText: "OK", headers: {}, data };
     };
@@ -242,5 +250,54 @@ describe("Daily Dispatch Planner rider assignment", () => {
     await waitFor(() => expect(dialog.querySelector('button[aria-expanded="false"]')?.textContent).toBe("+ Split Moto Rider"));
     expect(dialog.textContent).not.toContain("Backup Rider (Collects ₱0)");
     expect(writes).toHaveLength(0);
+  });
+
+  it("starts a 2× Jumbo split directly from Kitchen Head 2 and shows both riders on the clean sheet", async () => {
+    const jumbo = { ...unassigned, size: "Jumbo", minimumWeightKg: 37, quantity: 2, unitTotal: 2, riderName: "Adrianne" };
+    rows = [jumbo, { ...jumbo, id: 22, unitIndex: 2 }];
+    await render(KitchenViewTab);
+    const selector = 'select[aria-label$="head 2"]';
+    await waitFor(() => expect(container.querySelector(selector)).not.toBeNull());
+    expect([...container.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toContain("+ Split for order 112826-001");
+    await act(async () => choose(container.querySelector<HTMLSelectElement>(selector)!, "Randy (Assign as Backup)"));
+    await waitFor(() => expect(container.textContent).toContain("Randy (Backup)"));
+    expect(writes).toEqual([{ method: "patch", url: "/schedules/22", body: { assignedRiderName: "Randy" } }]);
+    await render(KitchenViewTab, "2026-11-28", "clean");
+    await waitFor(() => expect(container.textContent).toMatch(/Adrianne\s*Lead/));
+    expect(container.textContent).toMatch(/Randy\s*Backup/);
+    expect(container.querySelector('button[aria-label*="Split"]')).toBeNull();
+  });
+
+  it("opens split settings for 2× Jumbo and copies a single Rider View dispatch alert naming both riders", async () => {
+    const clipboard = vi.fn().mockResolvedValue(undefined);
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: clipboard } });
+    try {
+      const jumbo = { ...unassigned, size: "Jumbo", minimumWeightKg: 37, quantity: 2, unitTotal: 2, riderName: "Adrianne", totalToCollect: 35000 };
+      rows = [jumbo, { ...jumbo, id: 22, unitIndex: 2 }];
+      await render(RiderViewTab);
+      const splitButton = () => [...container.querySelectorAll("button")]
+        .find((button) => button.getAttribute("aria-label") === "+ Split for order 112826-001");
+      await waitFor(() => expect(splitButton()).toBeDefined());
+      await act(async () => splitButton()?.click());
+      await waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Backup Rider (Collects ₱0)"));
+      const dialog = document.querySelector('[role="dialog"]')!;
+      const heads = dialog.querySelector<HTMLInputElement>('input[type="number"]')!;
+      expect(heads.value).toBe("1");
+      expect(heads.max).toBe("1");
+      expect(writes).toHaveLength(0);
+      await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Cancel")?.click());
+
+      rows = rows.map((row) => ({ ...row, supportRiderName: "Randy", supportRiderHeads: 1 }));
+      await act(async () => { await queryClient.invalidateQueries(); });
+      await waitFor(() => expect(container.textContent).toContain("Randy • Backup"));
+      expect(container.querySelectorAll("tbody tr")).toHaveLength(1);
+      const alert = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Dispatch Alert"));
+      await act(async () => alert?.click());
+      expect(clipboard).toHaveBeenCalledWith(expect.stringMatching(/Lead Rider: Adrianne[\s\S]+Backup Rider: Randy \(collects ₱0\)[\s\S]+SA LEAD RIDER: ₱35,000/));
+    } finally {
+      if (clipboardDescriptor) Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 });

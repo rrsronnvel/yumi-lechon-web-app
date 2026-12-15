@@ -30,7 +30,9 @@ async function withRole(role: AppRole, content: ReactNode, check: (container: HT
     ] : config.url === "/logistics/downpayments" ? [
       { orderId: 1, orderReference: "Test-001", customerName: "First Pickup", amount: 1337, paymentMethod: "Cash", receivedAtStore: true },
       { orderId: 2, orderReference: "Test-002", customerName: "Second Pickup", amount: 2663, paymentMethod: "Cash", receivedAtStore: true },
-    ] : [],
+    ] : config.url === "/cms/delivery-pricing"
+      ? { baseFare: 100, ratePerKm: 15, noFreebiesDiscountPerPig: 1750 }
+      : [],
   });
   try {
     await act(async () => root.render(
@@ -110,4 +112,23 @@ it("gives Admin the Settings tabs and protects Owner rows and role options", asy
     ]);
     expect(dialog.querySelector("fieldset button:disabled")?.textContent).toContain("Owner");
   }, "/cms");
+});
+
+it("keeps delivery pricing and the menu matrix while preserving the legacy discount on save", async () => {
+  const save = vi.spyOn(apiClient, "put");
+  try {
+    await withRole("Admin", <CmsPage />, async (container) => {
+      expect(container.textContent).not.toContain("Discount Configuration");
+      expect(container.textContent).toContain("Menu Categories & Price Matrix");
+      const delivery = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Delivery Configuration"));
+      expect(delivery?.textContent).toContain("₱100");
+      await act(async () => delivery?.click());
+      const saveRates = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("Save Rates"));
+      await vi.waitFor(() => expect(saveRates?.disabled).toBe(false));
+      await act(async () => saveRates?.click());
+      expect(save).toHaveBeenCalledWith("/cms/delivery-pricing", { baseFare: 100, ratePerKm: 15, noFreebiesDiscountPerPig: 1750 });
+    }, "/cms");
+  } finally {
+    save.mockRestore();
+  }
 });

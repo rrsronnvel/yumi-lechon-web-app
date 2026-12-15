@@ -1,5 +1,10 @@
 # Codebase Architecture Map
 
+### December 15 POS, pricing and split motorcycle deliveries
+
+- The POS success dialog in OrderForm wraps variable text, keeps peso amounts visible and confirms a successful clipboard write. CmsPage preserves the legacy discount field in delivery-pricing writes while exposing only delivery rates in the accordion.
+- SplitRiderService shares the two-whole-head minimum across order and schedule assignment. A first backup selected on a head sets one backup head and defaults its fee to the delivery fee. The order-level editor accepts a separate fee. Owner, Admin and Manager can use both assignment routes, and Hop 1 links one Labor expense across custody reversals.
+
 ### December 14 Pass 2 role authorization
 
 - `Common/AppRoles.cs` defines the API role groups. Controller authorization separates Operations reads, Dispatch, Settings, and Expenses. Sensitive settlement and approval actions use the Owner role. Authenticated requests recheck the active staff role against the signed session.
@@ -245,7 +250,7 @@
 - lechon-system-web/src/pages/LogisticsPage.tsx: Dedicated single-view Live Operations (Today) command center for monitoring active dispatches, executing emergency rider swaps, and confirming deliveries, with direct primary launcher for the 13-column Daily Dispatch Planner (`/daily-sheets`).
 - lechon-system-web/src/pages/ManifestPage.tsx: 3-tab Daily Settlement Center hosting Freelance Riders, Store Pickups, and Lalamove Couriers; every table carries the Walk-In badge and a two-line `DATE / SCHEDULE` column after Customer.
 - lechon-system-web/src/pages/InventoryPage.tsx: Multi-tab page containing Dual-Balance Forecasting Scoreboard (Physical, Locked 14d, Available, Safety Level, Status), Ledger Audit Trail, and Low-Stock Procurement boards.  
-- lechon-system-web/src/pages/CmsPage.tsx: Menu and settings management page featuring separate foldable **Discount Configuration** (No-Freebies opt-out discount & scaling preview) and **Delivery Configuration** (Base Fare, Rate Per KM & live formula preview) policy cards with header rate summary badges, global base price adjustments, cooking profiles, and price history audit trails. Gated strictly to Owner role.  
+- lechon-system-web/src/pages/CmsPage.tsx: Menu and settings page for Owner and Admin with a foldable **Delivery Configuration** card, the Menu Categories & Price Matrix, cooking profiles, and price history. Saving delivery rates preserves the legacy no-freebies discount.
 - lechon-system-web/src/pages/KitchenPage.tsx: Kanban roasting queue interface with milestone stage advancement buttons (Dormant).  
 - lechon-system-web/src/pages/AnalyticsPage.tsx: Dashboard displaying sales metrics, wastage reports, and SLA delivery tracking charts (Dormant).  
 
@@ -913,7 +918,7 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | Area | Implementation |
 | --- | --- |
 | Web sign-in | `authSession.ts` reads and validates the stored JWT and profile before the first render. `AuthContext` exposes the result to the route guards and authenticated query hooks. `App.tsx` lazy-loads protected pages behind the route guard. `apiClient.ts` checks session freshness before sending protected requests. Vitest exercises the real route tree for an empty or stale browser session. |
-| Assignment | `PUT /api/orders/{id}/riders` saves the lead and optional backup rider, fee, and head count. `PATCH /api/schedules/{scheduleId}` saves an individual head's rider. `SplitRiderService` validates the split and records assignment changes. |
+| Assignment | `PUT /api/orders/{id}/riders` saves the lead and optional backup rider, fee, and head count. `PATCH /api/schedules/{scheduleId}` saves an individual head's rider and can create the first backup on eligible deliveries. `SplitRiderService` validates the two-whole-head minimum and records assignment changes. |
 | Schema and projections | Startup adds `SupportRiderName`, `SupportRiderFee`, `SupportRiderHeads`, and `SupportRiderExpenseId` to `Orders`, and `AssignedRiderName` to `OrderItemSchedules`. The daily sheet, order detail, and pending settlement responses expose the split for dispatch and custody. |
 | Hop 1 accounting | The freelance handover accepts `logSupportRiderExpense`, enabled by default. `LogisticsService` posts the Labor expense with the custody change, stores its ID on the order, and records an audit entry. Custody reversal preserves the expense link for retries and re-settlement. |
 | Clients | Web dispatch shows the per-head rider in Kitchen and one cash row in Rider. Both Web and Mobile provide editable split assignments, the pending backup fee, and the Hop 1 expense option. |

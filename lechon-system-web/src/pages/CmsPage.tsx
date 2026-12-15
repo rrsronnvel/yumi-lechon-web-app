@@ -67,7 +67,6 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
-  Tag,
   Calculator,
   Save,
   Trash2,
@@ -125,37 +124,27 @@ export default function CmsPage() {
   // Delivery Pricing Form State
   const [baseFareInput, setBaseFareInput] = useState<string>("100");
   const [ratePerKmInput, setRatePerKmInput] = useState<string>("15");
-  const [noFreebiesDiscountInput, setNoFreebiesDiscountInput] =
-    useState<string>("2000");
   const [previewDistanceKm, setPreviewDistanceKm] = useState<string>("10");
-  const [isDiscountOpen, setIsDiscountOpen] = useState(false);
   const [isDeliveryOpen, setIsDeliveryOpen] = useState(false);
 
   useEffect(() => {
     if (deliveryPricing) {
       setBaseFareInput(String(deliveryPricing.baseFare ?? 100));
       setRatePerKmInput(String(deliveryPricing.ratePerKm ?? 15));
-      setNoFreebiesDiscountInput(
-        String(deliveryPricing.noFreebiesDiscountPerPig ?? 2000),
-      );
     }
   }, [deliveryPricing]);
 
   const parsedBaseFare = Math.max(0, parseFloat(baseFareInput) || 0);
   const parsedRatePerKm = Math.max(0, parseFloat(ratePerKmInput) || 0);
-  const parsedNoFreebiesDiscount = Math.max(
-    0,
-    parseFloat(noFreebiesDiscountInput) || 0,
-  );
   const parsedPreviewKm = Math.max(0, parseFloat(previewDistanceKm) || 0);
   const sampleComputedFee = Math.round(parsedPreviewKm * parsedRatePerKm + parsedBaseFare);
 
   const handleSaveDeliveryPricing = () => {
-    if (!canEditSettings) return;
+    if (!canEditSettings || !deliveryPricing) return;
     updateDeliveryPricingMutation.mutate({
       baseFare: parsedBaseFare,
       ratePerKm: parsedRatePerKm,
-      noFreebiesDiscountPerPig: parsedNoFreebiesDiscount,
+      noFreebiesDiscountPerPig: deliveryPricing.noFreebiesDiscountPerPig,
     });
   };
 
@@ -409,134 +398,6 @@ export default function CmsPage() {
 
       {activeMainTab === "catalog" && (
         <>
-          {/* Foldable Policy Configurations (Discount & Delivery) */}
-          <div className="space-y-3">
-            {/* 1. Foldable Discount Configuration Card */}
-            <Card className="bg-white shadow-sm border-stone-200/90 rounded-xl overflow-hidden transition-all duration-200">
-              <button
-                type="button"
-                aria-expanded={isDiscountOpen}
-                aria-controls="discount-config-panel"
-                onClick={() => setIsDiscountOpen(!isDiscountOpen)}
-                className="w-full text-left px-5 py-3.5 flex items-center justify-between gap-3 cursor-pointer hover:bg-stone-50/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 select-none"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-800 shrink-0">
-                    <Tag className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-bold text-stone-900">
-                        Discount Configuration
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className="bg-emerald-50 text-emerald-800 border-emerald-300 text-[11px] font-mono font-medium px-2 py-0.5"
-                      >
-                        No-Freebies: -₱{parsedNoFreebiesDiscount.toLocaleString()} / head
-                      </Badge>
-                    </div>
-                    <p className="text-xs text-stone-500 truncate mt-0.5">
-                      Dynamic discount applied when customers opt out of the Whole Lechon 7-freebies package.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  {!canEditSettings && (
-                    <Badge
-                      variant="outline"
-                      className="bg-amber-50 text-amber-800 border-amber-300 text-[10px] font-medium hidden sm:flex items-center gap-1"
-                    >
-                      <Lock className="w-3 h-3" /> View Only
-                    </Badge>
-                  )}
-                  <div className="w-7 h-7 rounded-md bg-stone-100 flex items-center justify-center text-stone-500 transition-transform duration-200">
-                    {isDiscountOpen ? (
-                      <ChevronUp className="w-4 h-4 text-stone-700" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-stone-700" />
-                    )}
-                  </div>
-                </div>
-              </button>
-
-              {isDiscountOpen && (
-                <CardContent id="discount-config-panel" className="pt-3 pb-5 px-5 border-t border-stone-100 bg-stone-50/40">
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start pt-1">
-                    <div className="lg:col-span-5 space-y-2">
-                      <label className="text-xs font-semibold text-stone-800 block">
-                        No-Freebies Opt-Out Discount per Whole Lechon (₱)
-                      </label>
-                      <div className="relative">
-                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 font-mono text-sm font-semibold">
-                          ₱
-                        </span>
-                        <Input
-                          type="number"
-                          step="100"
-                          min="0"
-                          disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
-                          value={noFreebiesDiscountInput}
-                          onChange={(e) => setNoFreebiesDiscountInput(e.target.value)}
-                          className="h-10 pl-8 font-mono text-sm bg-white border-stone-300 focus-visible:ring-emerald-500"
-                          placeholder="2000"
-                        />
-                      </div>
-                      <p className="text-[11px] text-stone-500 leading-relaxed">
-                        Automatically deducted from Grand Total for every eligible Whole Lechon (≥13kg) when customer selects <strong>🚫 No Freebies</strong>. Standard preset: ₱2,000.
-                      </p>
-                    </div>
-
-                    <div className="lg:col-span-4 bg-white border border-stone-200 rounded-lg p-3.5 space-y-2">
-                      <div className="flex items-center justify-between text-xs font-semibold text-stone-700">
-                        <span className="flex items-center gap-1.5 text-stone-600">
-                          <Calculator className="w-3.5 h-3.5 text-emerald-600" />
-                          Live Multiplier Scaling Preview
-                        </span>
-                        <span className="text-[10px] font-mono text-stone-400">
-                          -₱{parsedNoFreebiesDiscount.toLocaleString()} × heads
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-3 gap-2 pt-1 text-center font-mono">
-                        <div className="bg-stone-50 rounded-md p-2 border border-stone-150">
-                          <div className="text-[10px] text-stone-500 uppercase">1 Head</div>
-                          <div className="text-xs font-bold text-rose-600 mt-0.5">
-                            -₱{(parsedNoFreebiesDiscount * 1).toLocaleString()}
-                          </div>
-                        </div>
-                        <div className="bg-stone-50 rounded-md p-2 border border-stone-150">
-                          <div className="text-[10px] text-stone-500 uppercase">2 Heads</div>
-                          <div className="text-xs font-bold text-rose-600 mt-0.5">
-                            -₱{(parsedNoFreebiesDiscount * 2).toLocaleString()}
-                          </div>
-                        </div>
-                        <div className="bg-stone-50 rounded-md p-2 border border-stone-150">
-                          <div className="text-[10px] text-stone-500 uppercase">3 Heads</div>
-                          <div className="text-xs font-bold text-rose-600 mt-0.5">
-                            -₱{(parsedNoFreebiesDiscount * 3).toLocaleString()}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="lg:col-span-3 flex flex-col justify-end self-end pt-1">
-                      <Button
-                        type="button"
-                        disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
-                        onClick={handleSaveDeliveryPricing}
-                        className="w-full h-10 bg-[#C81E1E] hover:bg-[#A81818] text-white font-semibold text-xs shadow-sm transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5"
-                      >
-                        <Save className="w-3.5 h-3.5" />
-                        {updateDeliveryPricingMutation.isPending ? "Saving..." : "Save Discount Settings"}
-                      </Button>
-                    </div>
-                  </div>
-                </CardContent>
-              )}
-            </Card>
-
-            {/* 2. Foldable Delivery Configuration Card */}
             <Card className="bg-white shadow-sm border-stone-200/90 rounded-xl overflow-hidden transition-all duration-200">
               <button
                 type="button"
@@ -670,7 +531,7 @@ export default function CmsPage() {
                     <div className="lg:col-span-2 flex flex-col justify-end self-end pt-1">
                       <Button
                         type="button"
-                        disabled={!canEditSettings || updateDeliveryPricingMutation.isPending}
+                        disabled={!canEditSettings || !deliveryPricing || updateDeliveryPricingMutation.isPending}
                         onClick={handleSaveDeliveryPricing}
                         className="w-full h-10 bg-[#C81E1E] hover:bg-[#A81818] text-white font-semibold text-xs shadow-sm transition-colors disabled:opacity-50 flex items-center justify-center gap-1.5"
                       >
@@ -682,7 +543,6 @@ export default function CmsPage() {
                 </CardContent>
               )}
             </Card>
-          </div>
 
       {/* Main Governance Card */}
       <Card className="bg-white shadow-sm border-stone-200/90 rounded-xl overflow-hidden">

@@ -1451,7 +1451,7 @@ namespace LechonSystem.Api.Services
                 var wholeHeads = request.Items.Where(item => SplitRiderService.IsWholeLechon(
                     requestedCategories.GetValueOrDefault(item.FulfilledItemCategoryId ?? item.ItemCategoryId)))
                     .Sum(item => item.Quantity);
-                if (request.Fulfillment != FulfillmentType.Delivery || requestedDraft || wholeHeads <= 2)
+                if (request.Fulfillment != FulfillmentType.Delivery || requestedDraft || wholeHeads < SplitRiderService.MinimumSplitHeads)
                     _splitRiders.SetSupport(order, null, 0, 0, CurrentUser);
                 else if (order.SupportRiderHeads >= wholeHeads)
                     _splitRiders.SetSupport(order, order.SupportRiderName, order.SupportRiderFee, wholeHeads - 1, CurrentUser);

@@ -6,6 +6,11 @@
 
 ---
 
+## December 15, 2026 POS, pricing and split motorcycle deliveries
+
+- The POS success dialog fits narrow screens and gives immediate Messenger copy feedback. Delivery Configuration saves preserve the legacy no-freebies discount after removal of its separate CMS card.
+- Owner, Admin and Manager can assign a backup on deliveries with two or more whole lechons. Use the Dossier, Drawer or Dispatch Planner's split control. On a two-head order with a lead, Kitchen View can assign the second head directly. There is one customer collection and one linked backup Labor fee when Hop 1 expense logging is selected.
+
 ## December 14, 2026 Pass 2 role matrix
 
 - Owner has every module and financial approval. Admin has Settings, Dispatch edits, and Manifest totals. Manager has Logistics, Daily Sheets viewing and export, and Inventory. Cashier has Dashboard, Orders/POS, booking lookups, and Manifest. Accountant uses Web Expenses and sees a restricted Mobile notice.
@@ -646,7 +651,7 @@ Push-Location lechon-system-mobile; npx tsc --noEmit; Pop-Location
 ### 2026-11-26 Web Sign-In and Split Moto Rider Contract
 
 * **Web session bootstrap** Check the stored JWT and expiry before rendering protected routes. Clear stale credentials, route directly to `/login`, and defer authenticated modules and queries. Login and public QR actions remain available without a staff session.
-* **Dispatch layout and assignment** Departure / Pickup wraps within its column and whole-head badges retain a single line. For delivery orders with more than two whole heads, the order identifies the lead and backup while individual schedule rows identify the carrier for each head.
+* **Dispatch layout and assignment** Departure / Pickup wraps within its column and whole-head badges retain a single line. For delivery orders with two or more whole heads, the order identifies the lead and backup while individual schedule rows identify the carrier for each head.
 * **Single collector** The lead rider collects the whole balance and remits the balance less `DeliveryFee`. Backup riders collect ₱0. Keep a single Rider Sheet and Manifest collection row per order.
 * **Backup ride expense** The backup fee is a store-shouldered Labor expense. Hop 1 posts it by default in the custody transaction and stores `SupportRiderExpenseId`. Leave that link intact for subsequent custody reversals and re-settlements.
 * **Development fixture** `112626-903` has three M heads with Adrianne as lead and Randy as backup. Verify ₱33,600 collected, ₱500 lead fee, ₱33,100 net remittance, and one ₱500 expense after Hop 1 and re-settlement of a QA clone.

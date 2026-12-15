@@ -164,6 +164,7 @@ export default function OrderForm({
     useState<TemplateOrderData | null>(null);
   const [savedOrderRef, setSavedOrderRef] = useState<string>("");
   const [isSuccessModalOpen, setIsSuccessModalOpen] = useState(false);
+  const [confirmationCopied, setConfirmationCopied] = useState(false);
   const [freebiesConfig, setFreebiesConfig] = useState<FreebiesConfig>(() =>
     createDefaultFreebiesConfig(0),
   );
@@ -919,10 +920,10 @@ export default function OrderForm({
         downpayment: variables.downpayment || 0,
         balanceDue:
           (variables.grandTotal || grandTotal) - (variables.downpayment || 0),
-        remarks: variables.remarks,
       };
 
       setSavedOrderForModal(templateOrder);
+      setConfirmationCopied(false);
       setIsSuccessModalOpen(true);
       handleReset();
       toast.success(`Order #${String(orderRef).replace(/^#/, "")} saved`, {
@@ -2999,11 +3000,11 @@ export default function OrderForm({
           if (!open) closeSuccessModal();
         }}
       >
-        <DialogContent className="overflow-x-hidden max-w-md w-full p-6 rounded-xl border-stone-200 bg-white">
-          <DialogHeader>
+        <DialogContent className="w-[calc(100%-2rem)] max-w-lg min-w-0 max-h-[calc(100dvh-2rem)] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6 border-stone-200 bg-white">
+          <DialogHeader className="min-w-0 pr-7">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-              <DialogTitle className="text-stone-900">
+              <CheckCircle2 className="size-5 shrink-0 text-emerald-600" />
+              <DialogTitle className="min-w-0 leading-snug text-stone-900">
                 Order Ingested Successfully!
               </DialogTitle>
             </div>
@@ -3014,9 +3015,9 @@ export default function OrderForm({
           </DialogHeader>
 
           {savedOrderForModal && (
-            <div className="bg-stone-50 border border-stone-200 rounded-xl p-3.5 space-y-2 text-xs">
-              <div className="flex justify-between items-center pb-2 border-b border-stone-200">
-                <div>
+            <div className="min-w-0 bg-stone-50 border border-stone-200 rounded-xl p-3.5 space-y-2 text-xs">
+              <div className="flex justify-between items-start gap-2 pb-2 border-b border-stone-200">
+                <div className="min-w-0 wrap-anywhere">
                   <span className="font-bold text-stone-900 text-sm">
                     {savedOrderForModal.customerName}
                   </span>
@@ -3028,12 +3029,13 @@ export default function OrderForm({
                         : "🛵 Freelance Delivery"}
                   </div>
                 </div>
-                <div className="text-right">
-                  <span className="font-mono font-bold text-emerald-700 text-sm">
+                <div className="max-w-[65%] shrink-0 wrap-anywhere text-right tabular-nums">
+                  <div className="text-[11px] font-medium text-stone-600">Grand Total</div>
+                  <div className="font-mono font-bold text-emerald-700 text-sm">
                     ₱{savedOrderForModal.grandTotal.toLocaleString()}
-                  </span>
-                  <div className="text-[11px] font-medium text-stone-600">
-                    Balance: ₱{savedOrderForModal.balanceDue.toLocaleString()}
+                  </div>
+                  <div className="font-medium text-stone-600">
+                    Balance Due <strong>₱{savedOrderForModal.balanceDue.toLocaleString()}</strong>
                   </div>
                 </div>
               </div>
@@ -3042,7 +3044,7 @@ export default function OrderForm({
                 <div className="font-semibold text-stone-700">Items:</div>
                 <ul className="list-disc list-inside text-stone-600 space-y-0.5">
                   {savedOrderForModal.items.map((it, idx) => (
-                    <li key={idx}>
+                    <li key={idx} className="wrap-anywhere">
                       {it.quantity}x {it.categoryName}
                     </li>
                   ))}
@@ -3051,40 +3053,42 @@ export default function OrderForm({
             </div>
           )}
 
-          <DialogFooter className="mx-0 mb-0 bg-transparent border-t border-stone-200 pt-3 px-0 pb-0 flex sm:justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                className="border-stone-300 text-stone-700 h-10 cursor-pointer"
-                onClick={closeSuccessModal}
-              >
-                Done / Close
-              </Button>
+          <DialogFooter className="mx-0 mb-0 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 bg-transparent border-stone-200 pt-3 px-0 pb-0">
+            <Button
+              type="button"
+              className="h-auto min-h-10 w-full min-w-0 whitespace-normal bg-[#C81E1E] py-2 text-center font-semibold text-white hover:bg-[#A81818]"
+              disabled={!savedOrderForModal}
+              onClick={async () => {
+                if (!savedOrderForModal) return;
+                try {
+                  await navigator.clipboard.writeText(generateBookingConfirmation(savedOrderForModal));
+                  setConfirmationCopied(true);
+                } catch {
+                  toast.error("Could not copy the confirmation. Try again.");
+                }
+              }}
+            >
+              <Copy className="size-4 shrink-0" />
+              <span aria-live="polite">{confirmationCopied ? "Copied!" : "Copy Messenger Confirmation"}</span>
+            </Button>
+            <div className="grid min-w-0 grid-cols-2 gap-2">
               <Button
                 type="button"
                 variant="secondary"
-                className="border border-stone-300 text-stone-800 bg-stone-100 hover:bg-stone-200 h-10 font-semibold cursor-pointer"
+                className="h-auto min-h-10 min-w-0 whitespace-normal border border-stone-300 bg-stone-100 px-2 py-2 font-semibold text-stone-800 hover:bg-stone-200"
                 onClick={handleCreateAnotherOrder}
               >
                 + Book Another Order
               </Button>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-auto min-h-10 min-w-0 whitespace-normal border-stone-300 px-2 py-2 text-stone-700"
+                onClick={closeSuccessModal}
+              >
+                Done / Close
+              </Button>
             </div>
-            <Button
-              type="button"
-              className="bg-[#C81E1E] hover:bg-[#A81818] text-white font-semibold h-10 flex items-center gap-1.5"
-              onClick={() => {
-                if (savedOrderForModal) {
-                  navigator.clipboard.writeText(
-                    generateBookingConfirmation(savedOrderForModal),
-                  );
-                  toast.success("Copied confirmation for Messenger!");
-                }
-              }}
-            >
-              <Copy className="w-4 h-4" />
-              Copy Messenger Confirmation
-            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

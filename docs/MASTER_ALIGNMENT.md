@@ -8,6 +8,12 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 15 POS, pricing and split motorcycle deliveries
+
+- Delivery orders with at least two whole lechons can use two motorcycle riders. Assign the backup in the Dossier, Drawer or Dispatch Planner. Kitchen View also lets Dispatch staff select a backup directly on the second of two heads once a lead is assigned. The order starts with one rider until staff make an explicit split.
+- Owner, Admin and Manager can assign riders at order and head level. Timing, pole, oven and remarks edits remain available to Owner and Admin.
+- The POS success dialog shows both balances and puts Messenger copy above the booking and close buttons. CMS retains Delivery Configuration and the Menu Categories & Price Matrix. Delivery rate saves preserve the stored legacy no-freebies discount.
+
 ### December 14 Pass 2 access and Manifest privacy
 
 | Module | Roles |
@@ -1370,7 +1376,7 @@ Section 2 provides a chronological kitchen checklist merging customer orders and
 
 * Web validates the stored shift token and expiry synchronously. Missing, expired, or malformed sessions go directly to `/login` on a protected URL. Authenticated pages load on demand and protected dashboard, inventory, capacity, and Manifest queries wait for sign-in. Public rider QR links retain their token-based flow.
 * Kitchen and Rider Sheets wrap Departure / Pickup onto two lines. Kitchen head labels through `Head 12/12` and the assigned rider fit within their table cells in the live view and 4K export.
-* A delivery with more than two whole lechons can have a Lead Rider and one Backup Moto Rider. The order retains one customer bill and one collection. The lead collects the full balance and remits the balance less the usual delivery fee. The backup collects ₱0. Individual kitchen heads show the rider carrying them.
+* A delivery with two or more whole lechons can have a Lead Rider and one Backup Moto Rider. The order retains one customer bill and one collection. The lead collects the full balance and remits the balance less the usual delivery fee. The backup collects ₱0. Individual kitchen heads show the rider carrying them.
 * Hop 1 offers a checked option to post the store-shouldered backup fee to the Expenses Ledger under Labor. The expense follows the order's expense link across custody reversals and re-settlement. The posting creates its own audit entry and leaves the lead's collection, fee, and net remittance intact.
 * Development fixture `#112626-903` assigns the first two M heads to Adrianne and the third to Randy. The customer balance is ₱33,600, the lead delivery fee is ₱500, and net remittance is ₱33,100. The backup fee is a separate ₱500 store expense when posted.
 

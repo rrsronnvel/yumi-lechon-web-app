@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useOrderDetails, type OrderDetailsDto } from '../../hooks/useOrders';
 import { useAssignOrderRidersMutation, useRiders, type Rider } from '../../hooks/useRiders';
-import { buildRiderAssignment, defaultBackupHeads, wholeLechonHeadCount } from '../../utils/riderAssignment';
+import { buildRiderAssignment, canSplitMoto, defaultBackupHeads, splitMotoEligibilityMessage, wholeLechonHeadCount } from '../../utils/riderAssignment';
 
 interface RiderAssignmentPanelProps {
   orderId: number;
@@ -53,7 +53,7 @@ function RiderAssignmentForm({ order, riders, onSaved }: {
   onSaved: () => void;
 }) {
   const qty = wholeLechonHeadCount(order.orderItems);
-  const canSplit = qty > 2 || Boolean(order.supportRiderName);
+  const canSplit = canSplitMoto(qty) || Boolean(order.supportRiderName);
   const assignment = useAssignOrderRidersMutation();
   const [leadName, setLeadName] = useState(order.assignedRiderName?.toLowerCase() === 'unassigned' ? '' : order.assignedRiderName || '');
   const [showSplit, setShowSplit] = useState(canSplit);
@@ -100,7 +100,7 @@ function RiderAssignmentForm({ order, riders, onSaved }: {
       >
         <Text style={styles.chipText}>{showSplit ? '− Split Moto Rider (Backup / Store-Shouldered)' : '+ Split Moto Rider'}</Text>
       </Pressable>
-      {showSplit && !canSplit && <Text style={styles.hint}>Split delivery is available for orders with more than two whole lechon heads.</Text>}
+      {showSplit && !canSplit && <Text style={styles.hint}>{splitMotoEligibilityMessage}</Text>}
       {showSplit && canSplit && (
         <View style={styles.backupFields}>
           <Text style={styles.label}>Backup Moto Rider (Collects ₱0)</Text>

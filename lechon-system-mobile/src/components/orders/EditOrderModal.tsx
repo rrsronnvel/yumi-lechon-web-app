@@ -22,8 +22,9 @@ import {
   ItemCategory,
 } from '../../hooks/usePos';
 import { OrderDetailsDto } from '../../hooks/useOrders';
-import { useAssignRiderMutation, useRiders } from '../../hooks/useRiders';
+import { useRiders } from '../../hooks/useRiders';
 import { useAuth } from '../../context/AuthContext';
+import { hasRole, roleAccess } from '../../utils/roles';
 import { useKitchenCapacity, type KitchenBatch } from '../../hooks/useKitchenCapacity';
 import { getKitchenBatchSlot, getKitchenTiming, type CapacitySlot } from '../../utils/kitchenCapacity';
 import {
@@ -141,12 +142,12 @@ export default function EditOrderModal({
   onClose,
   onSaved,
 }: EditOrderModalProps) {
-  const { isOwner } = useAuth();
+  const { isOwner, user } = useAuth();
   const { categories, isLoading: isCatalogLoading } = useCatalogCategories();
   const { data: balances = [] } = useInventoryBalances();
   const { data: deliveryPricing } = useDeliveryPricingQuery();
   const updateOrderMutation = useUpdateOrderMutation();
-  const assignRiderMutation = useAssignRiderMutation();
+  const canAssignRiders = hasRole(user?.role, roleAccess.dispatch);
   const { data: registeredRiders = [] } = useRiders();
 
 
@@ -1377,19 +1378,9 @@ export default function EditOrderModal({
           : undefined,
         discount: effectiveDiscount,
         grandTotal,
-        assignedRiderName: assignedRiderName.trim(),
+        assignedRiderName: canAssignRiders ? assignedRiderName.trim() : undefined,
         ...orderItems,
       });
-
-      const nextRiderName = assignedRiderName.trim();
-      const previousRiderName = (order.assignedRiderName || '').trim();
-      if (fulfillment === 1 && nextRiderName && nextRiderName !== previousRiderName) {
-        await assignRiderMutation.mutateAsync({
-          orderIds: [order.id],
-          riderName: nextRiderName,
-          vehicleType: 'Motorcycle',
-        });
-      }
 
       if (onSaved) onSaved();
 
@@ -1764,7 +1755,7 @@ export default function EditOrderModal({
               </View>
             </View>
 
-            {fulfillment === 1 && (
+            {fulfillment === 1 && canAssignRiders && (
               <View style={styles.riderAssignmentField}>
                 <Text style={styles.fieldLabel}>Assigned Rider</Text>
                 <View style={styles.riderChoiceWrap}>

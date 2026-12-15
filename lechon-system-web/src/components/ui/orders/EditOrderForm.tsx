@@ -29,8 +29,8 @@ import { useQuery } from "@tanstack/react-query";
 import apiClient from "@/services/apiClient";
 import { toast } from "sonner";
 import { useCustomerLookup } from "@/hooks/useCustomers";
-import { useAssignRider } from "@/hooks/useLogistics";
 import { useRidersQuery } from "@/hooks/useRiders";
+import { hasRole, roleAccess } from "@/utils/roles";
 import {
   isStorePickupAddressPlaceholder,
   sanitizeAddressForFulfillment,
@@ -113,8 +113,8 @@ export default function EditOrderForm({
 }) {
   const { user, isOwner } = useAuth();
   const editMutation = useEditOrder();
-  const assignRiderMutation = useAssignRider();
-  const { data: registeredRiders = [] } = useRidersQuery();
+  const canAssignRiders = hasRole(user?.role, roleAccess.dispatch);
+  const { data: registeredRiders = [] } = useRidersQuery(canAssignRiders);
   const { data: deliveryPricing } = useDeliveryPricing();
 
   const baseFare = deliveryPricing?.baseFare ?? 100;
@@ -1300,7 +1300,7 @@ export default function EditOrderForm({
       promoPackageCode: promoEdited ? data.promoPackageCode ?? "" : undefined,
       promoPackageLabel: promoEdited ? data.promoPackageLabel || null : undefined,
       grandTotal: dynamicGrandTotal,
-      assignedRiderName: assignedRiderName.trim(),
+      assignedRiderName: canAssignRiders ? assignedRiderName.trim() : undefined,
       updatedBy: user ? (user.fullName ? `${user.fullName} (@${user.username})` : user.username) : undefined,
       items: validOrderItems,
     };
@@ -1312,25 +1312,7 @@ export default function EditOrderForm({
 
     editMutation.mutate(payload, {
       onError: capacity.reportConflict,
-      onSuccess: () => {
-        const nextRiderName = assignedRiderName.trim();
-        const previousRiderName = (order?.assignedRiderName || order?.riderName || "").trim();
-        if (fulfillmentNum === 1 && nextRiderName && nextRiderName !== previousRiderName) {
-          assignRiderMutation.mutate(
-            {
-              orderIds: [Number(order.id)],
-              riderName: nextRiderName,
-              vehicleType: "Motorcycle",
-            },
-            {
-              onSuccess: onClose,
-              onError: () => toast.error("Order saved, but rider assignment failed."),
-            },
-          );
-          return;
-        }
-        onClose();
-      },
+      onSuccess: onClose,
     });
   }
 
@@ -1475,7 +1457,7 @@ export default function EditOrderForm({
               )}
             />
 
-            {Number(fulfillment) === 1 && (
+            {Number(fulfillment) === 1 && canAssignRiders && (
               <div className="col-span-1 sm:col-span-2 space-y-1.5 rounded-lg border border-blue-200 bg-blue-50/50 p-3">
                 <label htmlFor="assigned-rider-edit" className="text-xs font-semibold text-blue-950">
                   Assigned Rider

@@ -12,7 +12,7 @@ import { Pencil } from "lucide-react";
 import { WalkInBadge } from "@/components/WalkInBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { countKitchenRoster, getKitchenRosterRows, groupRiderRoster, kitchenPoleKey, kitchenRowKey, rosterNeedsDownpayment, type RenderedKitchenRow } from "@/utils/dispatchRoster";
-import { getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
+import { canSplitMoto, getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
 import { formatCapacityTime } from "@/utils/kitchenCapacity";
 import { readAuthState } from "@/services/authSession";
 import { BellyPoleBadgeControl, BellyPolePickerControl, LockedPoleBadgeControl } from "./PolePairingControls";
@@ -65,18 +65,36 @@ export function KitchenViewTab({
   const updateHeadRider = useAssignHeadRider();
 
   const renderedRows = useMemo(() => getKitchenRosterRows(dailySheets?.items ?? [], branch), [dailySheets?.items, branch]);
-  const { totals, wholeHeadsByOrder, firstTahi, firstSalang } = useMemo(() => {
+  const { totals, firstTahi, firstSalang } = useMemo(() => {
     const roster = renderedRows.map(({ item }) => item);
     const earliest = (key: "tahiStartTime" | "salangStartTime") => roster
       .map((item) => item[key]).filter(Boolean)
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
     return {
       totals: countKitchenRoster(roster),
-      wholeHeadsByOrder: new Map(groupRiderRoster(roster).map(({ orderId, wholeLechonQty }) => [orderId, wholeLechonQty])),
       firstTahi: earliest("tahiStartTime"),
       firstSalang: earliest("salangStartTime"),
     };
   }, [renderedRows]);
+  const { wholeHeadsByOrder, secondHeads } = useMemo(() => {
+    const items = dailySheets?.items ?? [];
+    const wholeHeadsByOrder = new Map(groupRiderRoster(items).map(({ orderId, wholeLechonQty }) => [orderId, wholeLechonQty]));
+    const firstByOrder = new Map<number, RoastingScheduleItem>();
+    const secondHeads = new Set<number>();
+    for (const item of items) {
+      if (!item.orderId || wholeHeadsByOrder.get(item.orderId) !== 2 || item.isBelly || item.isNonLechon ||
+          Number(item.minimumWeightKg ?? item.minWeight ?? 0) <= 0 || /belly/i.test(item.categoryName || item.size || "")) continue;
+      const first = firstByOrder.get(item.orderId);
+      if (!first) {
+        firstByOrder.set(item.orderId, item);
+        continue;
+      }
+      const orderByLine = (item.orderItemId ?? item.id) - (first.orderItemId ?? first.id);
+      const orderByHead = (item.unitIndex ?? 1) - (first.unitIndex ?? 1);
+      secondHeads.add((orderByLine || orderByHead) > 0 ? item.id : first.id);
+    }
+    return { wholeHeadsByOrder, secondHeads };
+  }, [dailySheets?.items]);
   const registeredOptions = useMemo(() => [
     { name: "", label: "Unassigned" },
     ...(registeredRiders ?? []).filter((rider) => rider.isActive).map((rider) => ({ name: rider.fullName })),
@@ -129,6 +147,7 @@ export function KitchenViewTab({
               jumpTarget={mode === "edit" && jumpTargets}
               spotlight={Boolean(mode === "edit" && jumpTargets && spotlightSet.has(kitchenRowKey(row.item)))}
               wholeHeads={wholeHeadsByOrder.get(row.item.orderId) ?? 0}
+              isSecondOfTwo={secondHeads.has(row.item.id)}
               ovenWave={ovenByCode.get(row.item.peakOvenWaveCode ?? "")}
               registeredOptions={registeredOptions}
               savingHeadRider={updateHeadRider.isPending}
@@ -188,6 +207,7 @@ interface KitchenRosterRowProps extends RenderedKitchenRow {
   jumpTarget: boolean;
   spotlight: boolean;
   wholeHeads: number;
+  isSecondOfTwo: boolean;
   ovenWave?: CapacityBlock;
   registeredOptions: { name: string; label?: string }[];
   savingHeadRider: boolean;
@@ -201,7 +221,7 @@ interface KitchenRosterRowProps extends RenderedKitchenRow {
 const KitchenRosterRow = memo(function KitchenRosterRow({
   item, pairedHostPriority, pairedBellyPriority, isLockedHost, isLockedBelly, bellyPolePosition,
   priority, isEarlyHostMod, mode, isEdit, isClean, globalRowIndex, resolvedIsOwner, effectiveScheduleDate,
-  canAssignRiders, jumpTarget, spotlight, wholeHeads, ovenWave, registeredOptions, savingHeadRider,
+  canAssignRiders, jumpTarget, spotlight, wholeHeads, isSecondOfTwo, ovenWave, registeredOptions, savingHeadRider,
   savingOrderRider, assignHeadRider, assignOrderRider, onEditRiders, handleCellClick,
 }: KitchenRosterRowProps) {
   const hasPriorityTahi = !!item.tahiStartTime;
@@ -292,8 +312,15 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
     !item.isStandaloneBelly &&
     !showEditPicker &&
     piggybackHosts.length > 0;
-  const editHead = Boolean(lead && support && isWholeHead);
-  const showSplit = editRiders && Boolean(support || wholeHeads > 2);
+  const editHead = Boolean(editRiders && lead && isWholeHead && (support || isSecondOfTwo));
+  const showSplit = editRiders && Boolean(support || canSplitMoto(wholeHeads));
+  const riderOptions = editHead ? [
+    { name: lead, label: `${lead} (Lead)` },
+    ...(support
+      ? [{ name: support, label: `${support} (Backup)` }]
+      : registeredOptions.filter(({ name }) => name && !sameRider(name, lead))
+        .map(({ name }) => ({ name, label: `${name} (Assign as Backup)` }))),
+  ] : registeredOptions;
   const openOrderRiders = () => onEditRiders(orderId ?? null);
   const riderDisplay = (
     <>
@@ -623,7 +650,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
             <InlineRiderSelect
               label={`Assign rider for order ${reference}, head ${item.unitIndex ?? 1}`}
               current={editHead ? headRider.name : lead}
-              options={editHead ? [{ name: lead, label: `${lead} (Lead)` }, { name: support, label: `${support} (Backup)` }] : registeredOptions}
+              options={riderOptions}
               disabled={editHead ? savingHeadRider : savingOrderRider}
               editLabel={editHead ? "⚙️ Edit Order Riders / Split..." : "⚙️ Split / Custom Rider..."}
               onEditOrder={openOrderRiders}

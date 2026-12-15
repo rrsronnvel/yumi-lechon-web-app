@@ -150,7 +150,7 @@ export default function DailySheetsPage() {
   const { user } = useAuth();
   const isOwner = hasRole(user?.role, roleAccess.owner);
   const canEditSchedule = hasRole(user?.role, roleAccess.settings);
-  const canAssignRiders = canEditSchedule;
+  const canAssignRiders = hasRole(user?.role, roleAccess.dispatch);
   const [mode, setMode] = useState<"edit" | "clean">("edit");
   const [activeTab, setActiveTab] = useState<string>("kitchen");
   const [isStorePalutoOpen, setIsStorePalutoOpen] = useState(false);

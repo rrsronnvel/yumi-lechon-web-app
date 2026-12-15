@@ -30,12 +30,14 @@ export const wholeLechonHeadCount = (items: readonly {
 }, 0);
 
 export const defaultBackupHeads = (wholeLechonQty: number) => Math.max(1, wholeLechonQty - 2);
+export const canSplitMoto = (wholeLechonQty: number) => wholeLechonQty >= 2;
+export const splitMotoEligibilityMessage = 'Split moto is available for delivery orders with 2+ whole lechons (e.g., 2× Jumbo or 2× S. Jumbo).';
 
 export function buildRiderAssignment(input: RiderAssignmentInput) {
   const riderName = input.leadName.trim();
   if (!riderName) return { error: 'Select a lead rider or enter a rider name.' } as const;
   if (!input.splitEnabled) return { payload: { riderName, supportRiderName: null } } as const;
-  if (input.wholeLechonQty <= 2) return { error: 'Split-moto delivery requires more than two whole lechon heads.' } as const;
+  if (!canSplitMoto(input.wholeLechonQty)) return { error: splitMotoEligibilityMessage } as const;
 
   const supportRiderName = input.backupName.trim();
   if (!supportRiderName) return { error: 'Select a backup moto rider.' } as const;

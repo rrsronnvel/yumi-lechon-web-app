@@ -239,7 +239,6 @@ public class SchedulesController : ControllerBase
     }
 
     [HttpPatch("{scheduleId:int}")]
-    [Authorize(Roles = AppRoles.Settings)]
     public async Task<IActionResult> AssignHeadRider(int scheduleId, AssignScheduleRiderRequest request)
     {
         try

@@ -8,7 +8,7 @@ import { useOrderDetails } from "@/hooks/useOrderDetails";
 import { useRidersQuery } from "@/hooks/useRiders";
 import { useUpdateOrderRiders } from "@/hooks/useLogistics";
 import { cn } from "@/lib/utils";
-import { countWholeHeads, defaultBackupHeads, namedRider, sameRider, type RiderAssignmentOrder } from "@/utils/splitMoto";
+import { canSplitMoto, countWholeHeads, defaultBackupHeads, namedRider, sameRider, type RiderAssignmentOrder } from "@/utils/splitMoto";
 
 const selectClass = "h-9 w-full rounded-md border border-stone-300 bg-white px-2 text-sm";
 
@@ -18,7 +18,7 @@ function RiderAssignmentForm({ order, onClose }: { order: RiderAssignmentOrder; 
   const wholeHeads = countWholeHeads(order.orderItems);
   const currentLead = namedRider(order.assignedRiderName);
   const currentSupport = namedRider(order.supportRiderName);
-  const canSplit = wholeHeads > 2 || Boolean(currentSupport);
+  const canSplit = canSplitMoto(wholeHeads) || Boolean(currentSupport);
   const [leadChoice, setLeadChoice] = useState(currentLead);
   const [customLead, setCustomLead] = useState("");
   const [support, setSupport] = useState(currentSupport);
@@ -82,8 +82,7 @@ function RiderAssignmentForm({ order, onClose }: { order: RiderAssignmentOrder; 
         <button type="button" aria-expanded={showSplit} className="text-left text-sm font-bold text-amber-950" onClick={() => setShowSplit((open) => !open)}>
           {showSplit ? "− Split Moto Rider (Backup / Store-Shouldered)" : "+ Split Moto Rider"}
         </button>
-        {showSplit && wholeHeads > 2 && !currentSupport && <p className="text-xs font-medium text-amber-900">Consider a backup rider for {wholeHeads} whole lechon heads.</p>}
-        {showSplit && !canSplit && <p className="text-xs text-stone-600">Split delivery is available for orders with more than two whole lechon heads.</p>}
+        {showSplit && !canSplit && <p className="text-xs text-stone-600">Split moto is available for delivery orders with 2+ whole lechons (e.g., 2× Jumbo or 2× S. Jumbo).</p>}
         {showSplit && canSplit && (
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="space-y-1 text-xs font-semibold sm:col-span-2">

@@ -1001,6 +1001,142 @@ public class PeakOrderOperationsTests
     }
 
     [Theory]
+    [InlineData(8, 8)]
+    [InlineData(9, 9)]
+    [InlineData(8, 9)]
+    [InlineData(7, 7)]
+    public async Task TwoWholeHeadsSupportOneBackupAcrossOrderAssignmentAndKitchenRows(int firstCategory, int secondCategory)
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var order = new Order
+        {
+            OrderReference = "TWO-HEADS", Fulfillment = FulfillmentType.Delivery, DeliveryFee = 500m,
+            OrderItems = firstCategory == secondCategory
+                ? [new() { ItemCategoryId = firstCategory, Quantity = 2, OrderItemSchedules = [new() { UnitIndex = 1, UnitTotal = 2 }, new() { UnitIndex = 2, UnitTotal = 2 }] }]
+                : [new() { ItemCategoryId = firstCategory, Quantity = 1, OrderItemSchedules = [new() { UnitIndex = 1, UnitTotal = 1 }] },
+                   new() { ItemCategoryId = secondCategory, Quantity = 1, OrderItemSchedules = [new() { UnitIndex = 1, UnitTotal = 1 }] }]
+        };
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+        var riders = new SplitRiderService(fixture.Db);
+        var heads = order.OrderItems.SelectMany(item => item.OrderItemSchedules).OrderBy(row => row.Id).ToArray();
+
+        await riders.AssignOrderRidersAsync(order.Id, new() { RiderName = "Lead Rider" }, "Manager");
+        Assert.Null(order.SupportRiderName);
+        Assert.All(heads, head => Assert.Null(head.AssignedRiderName));
+        await Assert.ThrowsAsync<ArgumentException>(() => riders.AssignOrderRidersAsync(order.Id,
+            new() { SupportRiderName = "Backup Rider", SupportRiderHeads = 2 }, "Manager"));
+
+        await riders.AssignHeadAsync(heads[1].Id, "Backup Rider", "Manager");
+        Assert.Equal("Lead Rider", order.DeliveryTrip?.RiderName);
+        Assert.Equal("Backup Rider", order.SupportRiderName);
+        Assert.Equal(1, order.SupportRiderHeads);
+        Assert.Equal(500m, order.SupportRiderFee);
+        Assert.Null(heads[0].AssignedRiderName);
+        Assert.Equal("Backup Rider", heads[1].AssignedRiderName);
+
+        await riders.AssignHeadAsync(heads[1].Id, "Lead Rider", "Manager");
+        Assert.Equal("Backup Rider", heads[0].AssignedRiderName);
+        Assert.Null(heads[1].AssignedRiderName);
+        await riders.AssignOrderRidersAsync(order.Id,
+            new() { SupportRiderName = "Reserve Rider", SupportRiderHeads = 1, SupportRiderFee = 300m }, "Manager");
+        Assert.Equal("Reserve Rider", order.SupportRiderName);
+        Assert.Equal(1, order.SupportRiderHeads);
+        Assert.Equal(300m, order.SupportRiderFee);
+        Assert.Null(heads[0].AssignedRiderName);
+        Assert.Equal("Reserve Rider", heads[1].AssignedRiderName);
+    }
+
+    [Fact]
+    public async Task OrderEditsKeepSplitOnTwoWholeHeadsAndClearItOnOne()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var target = new DateTime(2099, 11, 26, 14, 0, 0);
+        var order = await fixture.Orders.CreateOrderAsync(new CreateOrderRequest
+        {
+            CustomerName = "Two roast delivery", TargetDeliveryTime = target, Fulfillment = FulfillmentType.Delivery,
+            DeliveryAddress = "Carmona", Price = 40000m, GrandTotal = 40500m, DeliveryFee = 500m,
+            Items = [new() { ItemCategoryId = 8, Quantity = 2, Price = 20000m }]
+        });
+        var riders = new SplitRiderService(fixture.Db);
+        await riders.AssignOrderRidersAsync(order.Id,
+            new() { RiderName = "Lead Rider", SupportRiderName = "Backup Rider", SupportRiderHeads = 1 }, "Manager");
+        var item = Assert.Single(order.OrderItems);
+        var edit = new UpdateOrderDto
+        {
+            TargetDeliveryTime = target, RiderDepartureTime = order.RiderDepartureTime,
+            Fulfillment = order.Fulfillment, CustomerName = order.CustomerName, DeliveryAddress = order.DeliveryAddress,
+            Price = order.Price, GrandTotal = order.GrandTotal, DeliveryFee = order.DeliveryFee,
+            Items = [new() { Id = item.Id, ItemCategoryId = 8, Quantity = 2 }]
+        };
+        fixture.Db.ChangeTracker.Clear();
+        await fixture.Orders.UpdateOrderAsync(order.Id, edit);
+        var latest = await fixture.Orders.GetOrderDetailsAsync(order.Id);
+        Assert.Equal("Backup Rider", latest!.SupportRiderName);
+        Assert.Equal(1, latest.SupportRiderHeads);
+
+        edit.Items[0].Quantity = 1;
+        await fixture.Orders.UpdateOrderAsync(order.Id, edit);
+        Assert.Null((await fixture.Orders.GetOrderDetailsAsync(order.Id))!.SupportRiderName);
+        await Assert.ThrowsAsync<ArgumentException>(() => riders.AssignOrderRidersAsync(order.Id,
+            new() { SupportRiderName = "Backup Rider" }, "Manager"));
+        var remainingHead = await fixture.Db.OrderItemSchedules.SingleAsync(row => row.OrderItem!.OrderId == order.Id);
+        await Assert.ThrowsAsync<ArgumentException>(() => riders.AssignHeadAsync(remainingHead.Id, "Backup Rider", "Manager"));
+    }
+
+    [Fact]
+    public async Task TwoHeadHopOneUsesOneCollectionAndKeepsOneLaborExpenseAcrossCustodyReversal()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var order = new Order
+        {
+            OrderReference = "TWO-HEAD-SPLIT", CustomerName = "Two roast delivery", Fulfillment = FulfillmentType.Delivery,
+            TargetDeliveryTime = PhilippineTime.Today.AddHours(10), Price = 40000m, GrandTotal = 40500m,
+            DeliveryFee = 500m, Downpayment = 1000m, OrderItems = [new() { ItemCategoryId = 9, Quantity = 2 }]
+        };
+        fixture.Db.Orders.Add(order);
+        await fixture.Db.SaveChangesAsync();
+        var riders = new SplitRiderService(fixture.Db);
+        var logistics = new LogisticsService(fixture.Db, new SmsNotificationService(), new HttpContextAccessor(),
+            new InventoryService(fixture.Db), riders);
+        await riders.AssignOrderRidersAsync(order.Id, new()
+        {
+            RiderName = "Lead Rider", SupportRiderName = "Backup Rider", SupportRiderHeads = 1, SupportRiderFee = 450m
+        }, "Manager");
+        var drop = Assert.Single(await logistics.GetPendingSettlementDropsAsync());
+        Assert.Equal(39500m, drop.TotalCollected);
+        Assert.Equal(39000m, drop.ExpectedNetRemittance);
+        Assert.Equal("Lead Rider", drop.RiderName);
+        Assert.Equal("Backup Rider", drop.SupportRiderName);
+
+        await CollectAsync(logExpense: false);
+        Assert.Null(order.SupportRiderExpenseId);
+        Assert.True(await logistics.RevertCustodyAsync(order.Id, "Counter Staff", false));
+        await CollectAsync(logExpense: true);
+        var expense = Assert.Single(await fixture.Db.Expenses.ToListAsync());
+        Assert.Equal(order.SupportRiderExpenseId, expense.Id);
+        Assert.Equal("Labor", expense.Category);
+        Assert.Equal(450m, expense.TotalCost);
+
+        Assert.True(await logistics.RevertCustodyAsync(order.Id, "Counter Staff", false));
+        Assert.Null(order.HeldByStaffAmount);
+        await CollectAsync(logExpense: true);
+        Assert.Equal(expense.Id, Assert.Single(await fixture.Db.Expenses.ToListAsync()).Id);
+
+        async Task CollectAsync(bool logExpense)
+        {
+            var session = await logistics.CreateQrSessionAsync(new() { OrderId = order.Id });
+            Assert.Equal(39000m, session.ExpectedAmount);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => logistics.RiderSignQrSessionAsync(session.Token,
+                new() { RiderName = "Backup Rider", RemittedAmount = 0m }));
+            await logistics.RiderSignQrSessionAsync(session.Token, new() { RiderName = "Lead Rider", RemittedAmount = 39000m });
+            await logistics.StaffValidateQrSessionAsync(session.Token, new() { LogSupportRiderExpense = logExpense }, "Counter Staff");
+            Assert.Equal(39000m, order.HeldByStaffAmount);
+            Assert.Equal("Lead Rider", order.RiderSignedBy);
+        }
+    }
+
+    [Theory]
     [InlineData(AppRoles.Owner, true, true, true, true)]
     [InlineData(AppRoles.Admin, true, true, true, false)]
     [InlineData(AppRoles.Manager, true, true, false, false)]
@@ -1067,6 +1203,9 @@ public class PeakOrderOperationsTests
         foreach (var path in new[] { "/api/logistics/unassigned", "/api/logistics/today",
             "/api/schedules/daily-sheets?date=2026-12-14", "/api/inventory/transactions", "/api/inventory/butcher-plan" })
             await CheckGet(path, dispatch);
+        var expectedMissing = dispatch ? HttpStatusCode.NotFound : HttpStatusCode.Forbidden;
+        Assert.Equal(expectedMissing, (await client.PutAsJsonAsync("/api/orders/999999/riders", new { riderName = "Lead Rider" })).StatusCode);
+        Assert.Equal(expectedMissing, (await client.PatchAsJsonAsync("/api/schedules/999999", new { assignedRiderName = "Backup Rider" })).StatusCode);
 
         if (!dispatch)
         {
