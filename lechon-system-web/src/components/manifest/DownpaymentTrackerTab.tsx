@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { compareDownpaymentsByEventDate, getDownpaymentEventDate, getDownpaymentPaidAt, isTentativeDownpayment } from "@/utils/downpaymentEvents";
 import { Search } from "lucide-react";
+import { BulkRemitDpModal } from "./BulkRemitDpModal";
 
 type DownpaymentFilter =
   | "all"
@@ -123,6 +124,7 @@ export function DownpaymentTrackerTab({
   // Default filter pill is [ ⏳ Unremitted ]
   const [filter, setFilter] = useState<DownpaymentFilter>("unremitted");
   const [visibleCount, setVisibleCount] = useState<number>(30);
+  const [bulkRemitOpen, setBulkRemitOpen] = useState(false);
   const toggleRemittance = useToggleDownpaymentRemittanceMutation();
 
   useEffect(() => {
@@ -307,6 +309,15 @@ export function DownpaymentTrackerTab({
               advance booking
             </p>
           </div>
+          {user?.role === "Owner" && (
+            <Button
+              type="button"
+              onClick={() => setBulkRemitOpen(true)}
+              disabled={!payableItems.some((item) => !item.isDraft && !getIsRemitted(item))}
+            >
+              ✓ Bulk Mark Remitted
+            </Button>
+          )}
           {/* Quick Filter Pills */}
           <div className="flex flex-wrap items-center gap-1.5">
             {filters.map((f) => {
@@ -594,6 +605,7 @@ export function DownpaymentTrackerTab({
           </div>
         )}
       </Card>
+      {user?.role === "Owner" && bulkRemitOpen && <BulkRemitDpModal onClose={() => setBulkRemitOpen(false)} />}
     </div>
   );
 }

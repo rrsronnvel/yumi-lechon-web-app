@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -14,6 +15,7 @@ namespace LechonSystem.Api.Services
 {
     public class LogisticsService : ILogisticsService
     {
+        private const string BulkRemitAuditAction = "DP Bulk Remitted";
         private readonly LechonDbContext _context;
         private readonly INotificationSender _notificationSender;
         private readonly IHttpContextAccessor _httpContextAccessor;
@@ -404,11 +406,15 @@ namespace LechonSystem.Api.Services
         }
 
         private IQueryable<PaymentLog> ActiveAdvancePayments() => _context.PaymentLogs
-            .Where(payment => !payment.IsVoided && payment.Amount > 0m && payment.Status == PaymentStatus.Success
-                && !payment.GatewayReferenceId.StartsWith("OWNER_")
-                && !payment.GatewayReferenceId.StartsWith("QR_SETTLE_")
-                && !payment.GatewayReferenceId.StartsWith("SETTLE_")
-                && !payment.GatewayReferenceId.Contains("_ORDER_"));
+            .Where(payment => !payment.IsVoided && payment.Amount > 0m && payment.Status == PaymentStatus.Success)
+            .Where(AdvanceBookingLedger.HasAdvanceReference);
+
+        private IQueryable<Order> LegacyDownpaymentOrders()
+        {
+            var activeAdvancePayments = ActiveAdvancePayments();
+            return _context.Orders.Where(order => !order.IsDraft && !order.IsCancelled && order.Downpayment > 0m
+                && !activeAdvancePayments.Any(payment => payment.OrderId == order.Id));
+        }
 
         public async Task<UnverifiedDigitalDpStatusDto> GetUnverifiedDigitalDpStatusAsync(CancellationToken cancellationToken)
         {
@@ -426,6 +432,9 @@ namespace LechonSystem.Api.Services
         public async Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync()
         {
             var activeAdvancePayments = ActiveAdvancePayments();
+            // Historical manual remittance stamps are PH wall time. Match the bulk
+            // audit timestamp to identify the UTC stamps written by the bulk action.
+            var bulkAudits = _context.OrderAuditLogs.Where(audit => audit.ActionType == BulkRemitAuditAction);
             var advanceLogs = await activeAdvancePayments
                 .AsNoTracking()
                 .Where(p => p.Order != null && !p.Order.IsCancelled)
@@ -441,6 +450,8 @@ namespace LechonSystem.Api.Services
                     p.IsRemittedToOwner,
                     p.RemittedAt,
                     p.RemittedBy,
+                    BulkRemitted = bulkAudits.Any(audit => audit.OrderId == p.OrderId
+                        && audit.Timestamp == p.RemittedAt && audit.ChangedBy == p.RemittedBy),
                     OrderReference = p.Order!.OrderReference,
                     CustomerName = p.Order.CustomerName,
                     ContactNumber = p.Order.ContactNumber,
@@ -484,26 +495,22 @@ namespace LechonSystem.Api.Services
                         TargetDeliveryTime = log.TargetDeliveryTime,
                         IsDateTbd = log.IsTimeTbd || !log.TargetDeliveryTime.HasValue,
                         IsDraft = log.IsDraft,
-                        CreatedAt = log.OrderCreatedAt,
-                        PaidAt = log.CreatedAt,
+                        CreatedAt = DateTime.SpecifyKind(log.OrderCreatedAt, DateTimeKind.Utc),
+                        PaidAt = DateTime.SpecifyKind(log.CreatedAt, DateTimeKind.Utc),
                         ReferenceNumber = log.GatewayReferenceId,
                         EncodedBy = log.RecordedBy ?? log.OrderCreatedBy,
                         InstallmentIndex = i + 1,
                         InstallmentCount = totalInstallments,
                         IsDpRemittedToOwner = log.IsRemittedToOwner,
-                        DpRemittedAt = log.RemittedAt,
+                        DpRemittedAt = TrackerRemittedAt(log.RemittedAt, log.BulkRemitted),
                         DpRemittedBy = log.RemittedBy
                     });
                 }
             }
 
             // Legacy fallback: for active orders with Downpayment > 0 but no matching advance PaymentLog
-            var legacyOrders = await _context.Orders
+            var legacyOrders = await LegacyDownpaymentOrders()
                 .AsNoTracking()
-                .Where(o => !o.IsDraft
-                         && !o.IsCancelled
-                         && o.Downpayment > 0m
-                         && !activeAdvancePayments.Any(p => p.OrderId == o.Id))
                 .Select(o => new
                 {
                     o.Id,
@@ -519,7 +526,9 @@ namespace LechonSystem.Api.Services
                     o.CreatedBy,
                     o.IsDpRemittedToOwner,
                     o.DpRemittedAt,
-                    o.DpRemittedBy
+                    o.DpRemittedBy,
+                    BulkRemitted = bulkAudits.Any(audit => audit.OrderId == o.Id
+                        && audit.Timestamp == o.DpRemittedAt && audit.ChangedBy == o.DpRemittedBy)
                 })
                 .ToListAsync();
 
@@ -537,14 +546,14 @@ namespace LechonSystem.Api.Services
                     DownpaymentMethod = PaymentChannels.Normalize(order.DownpaymentMethod, "Cash"),
                     TargetDeliveryTime = order.TargetDeliveryTime,
                     IsDateTbd = order.IsTimeTbd || !order.TargetDeliveryTime.HasValue,
-                    CreatedAt = order.CreatedAt,
-                    PaidAt = order.CreatedAt,
+                    CreatedAt = DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc),
+                    PaidAt = DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc),
                     ReferenceNumber = null,
                     EncodedBy = order.CreatedBy,
                     InstallmentIndex = 1,
                     InstallmentCount = 1,
                     IsDpRemittedToOwner = order.IsDpRemittedToOwner,
-                    DpRemittedAt = order.DpRemittedAt,
+                    DpRemittedAt = TrackerRemittedAt(order.DpRemittedAt, order.BulkRemitted),
                     DpRemittedBy = order.DpRemittedBy
                 });
             }
@@ -558,8 +567,101 @@ namespace LechonSystem.Api.Services
                 .ToList();
         }
 
+        private static DateTime? TrackerRemittedAt(DateTime? timestamp, bool isBulk) =>
+            timestamp is { } value && isBulk ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : timestamp;
+
+        public async Task<BulkDownpaymentRemitResult> PreviewBulkDownpaymentRemitAsync(
+            BulkDownpaymentRemitRequest request, CancellationToken cancellationToken)
+        {
+            var matches = await FindBulkRemittanceMatchesAsync(request, track: false, cancellationToken);
+            return SummarizeBulkRemittance(request, matches);
+        }
+
+        public async Task<BulkDownpaymentRemitResult> BulkRemitDownpaymentsAsync(
+            BulkDownpaymentRemitRequest request, string ownerUsername, CancellationToken cancellationToken)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            var matches = await FindBulkRemittanceMatchesAsync(request, track: true, cancellationToken);
+            var now = DateTime.UtcNow;
+            var groups = matches.ToLookup(match => match.Order.Id);
+            var orderIds = groups.Select(group => group.Key).ToList();
+            var advanceLogs = await ActiveAdvancePayments()
+                .Where(payment => orderIds.Contains(payment.OrderId))
+                .ToListAsync(cancellationToken);
+            var advanceLogsByOrder = advanceLogs.ToLookup(payment => payment.OrderId);
+
+            foreach (var group in groups)
+            {
+                var order = group.First().Order;
+                foreach (var match in group)
+                {
+                    if (match.Payment is not { } payment) continue;
+                    payment.IsRemittedToOwner = true;
+                    payment.RemittedAt = now;
+                    payment.RemittedBy = ownerUsername;
+                }
+
+                var allRemitted = advanceLogsByOrder[order.Id].All(payment => payment.IsRemittedToOwner);
+                order.IsDpRemittedToOwner = allRemitted;
+                order.DpRemittedAt = allRemitted ? now : null;
+                order.DpRemittedBy = allRemitted ? ownerUsername : null;
+                _context.OrderAuditLogs.Add(new OrderAuditLog
+                {
+                    OrderId = order.Id,
+                    ActionType = BulkRemitAuditAction,
+                    Changes = $"{ownerUsername} marked {group.Count()} payment(s) totaling ₱{group.Sum(match => match.Amount):N2} remitted. Philippine cutoff {request.CutoffDate:yyyy-MM-dd}, channel {request.ChannelScope}.",
+                    ChangedBy = ownerUsername,
+                    Timestamp = now
+                });
+            }
+
+            await _context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return SummarizeBulkRemittance(request, matches);
+        }
+
+        private async Task<List<BulkRemitMatch>> FindBulkRemittanceMatchesAsync(
+            BulkDownpaymentRemitRequest request, bool track, CancellationToken cancellationToken)
+        {
+            if (request.CutoffDate == default || request.CutoffDate == DateOnly.MaxValue)
+                throw new ArgumentException("A valid cutoff date is required.");
+            if (request.ChannelScope is not ("All" or "Digital" or "Cash"))
+                throw new ArgumentException("Channel scope must be All, Digital, or Cash.");
+
+            // PaidAt in the tracker is the payment log's UTC CreatedAt. The exclusive
+            // bound is midnight Manila time on the day after the inclusive cutoff.
+            var cutoffUtc = PhilippineTime.DayStartUtc(request.CutoffDate.AddDays(1));
+            var payments = ActiveAdvancePayments()
+                .Where(payment => !payment.IsRemittedToOwner && payment.CreatedAt < cutoffUtc
+                    && payment.Order != null && !payment.Order.IsCancelled && !payment.Order.IsDraft)
+                .Include(payment => payment.Order);
+            var legacy = LegacyDownpaymentOrders()
+                .Where(order => !order.IsDpRemittedToOwner && order.CreatedAt < cutoffUtc);
+
+            var paymentRows = await (track ? payments : payments.AsNoTracking()).ToListAsync(cancellationToken);
+            var legacyRows = await (track ? legacy : legacy.AsNoTracking()).ToListAsync(cancellationToken);
+            return paymentRows.Select(payment => new BulkRemitMatch(payment.Order!, payment, payment.Amount,
+                    PaymentChannels.Normalize(payment.PaymentMethod, PaymentChannels.FromProvider(payment.Provider)) == "Cash"))
+                .Concat(legacyRows.Select(order => new BulkRemitMatch(order, null, order.Downpayment,
+                    PaymentChannels.Normalize(order.DownpaymentMethod) == "Cash")))
+                .Where(match => request.ChannelScope == "All" || match.IsCash == (request.ChannelScope == "Cash"))
+                .ToList();
+        }
+
+        private static BulkDownpaymentRemitResult SummarizeBulkRemittance(
+            BulkDownpaymentRemitRequest request, List<BulkRemitMatch> matches)
+        {
+            var total = matches.Sum(match => match.Amount);
+            var cash = matches.Where(match => match.IsCash).Sum(match => match.Amount);
+            return new(matches.Count, matches.Select(match => match.Order.Id).Distinct().Count(),
+                total, cash, total - cash, request.CutoffDate, request.ChannelScope);
+        }
+
+        private sealed record BulkRemitMatch(Order Order, PaymentLog? Payment, decimal Amount, bool IsCash);
+
         public async Task<DownpaymentTrackerItemDto> TogglePaymentLogRemittanceAsync(int paymentLogId, string currentUser)
         {
+            await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             var payment = await _context.PaymentLogs
                 .Include(p => p.Order)
                 .FirstOrDefaultAsync(p => p.Id == paymentLogId);
@@ -609,6 +711,7 @@ namespace LechonSystem.Api.Services
             });
 
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             var index = allAdvanceLogs.FindIndex(p => p.Id == payment.Id) + 1;
             return new DownpaymentTrackerItemDto
@@ -624,8 +727,8 @@ namespace LechonSystem.Api.Services
                 TargetDeliveryTime = order.TargetDeliveryTime,
                 IsDateTbd = order.IsTimeTbd || !order.TargetDeliveryTime.HasValue,
                 IsDraft = order.IsDraft,
-                CreatedAt = order.CreatedAt,
-                PaidAt = payment.CreatedAt,
+                CreatedAt = DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc),
+                PaidAt = DateTime.SpecifyKind(payment.CreatedAt, DateTimeKind.Utc),
                 ReferenceNumber = payment.GatewayReferenceId,
                 EncodedBy = payment.RecordedBy ?? order.CreatedBy,
                 InstallmentIndex = index > 0 ? index : 1,
@@ -638,6 +741,7 @@ namespace LechonSystem.Api.Services
 
         public async Task<DownpaymentTrackerItemDto> ToggleDownpaymentRemittanceAsync(int orderId, string currentUser)
         {
+            await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
             var order = await _context.Orders.FirstOrDefaultAsync(o => o.Id == orderId);
             if (order == null || order.IsDraft || order.IsCancelled)
             {
@@ -685,6 +789,7 @@ namespace LechonSystem.Api.Services
             });
 
             await _context.SaveChangesAsync();
+            await transaction.CommitAsync();
 
             return new DownpaymentTrackerItemDto
             {
@@ -698,8 +803,8 @@ namespace LechonSystem.Api.Services
                 DownpaymentMethod = method,
                 TargetDeliveryTime = order.TargetDeliveryTime,
                 IsDateTbd = order.IsTimeTbd || !order.TargetDeliveryTime.HasValue,
-                CreatedAt = order.CreatedAt,
-                PaidAt = order.CreatedAt,
+                CreatedAt = DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc),
+                PaidAt = DateTime.SpecifyKind(order.CreatedAt, DateTimeKind.Utc),
                 ReferenceNumber = null,
                 EncodedBy = order.CreatedBy,
                 InstallmentIndex = 1,

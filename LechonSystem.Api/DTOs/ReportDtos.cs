@@ -44,6 +44,15 @@ public class PaymentCollectionReportDto
     public decimal TotalCollectedAtHandover { get; set; }
     public decimal TotalCollected { get; set; }
     public decimal TotalOutstandingBalance { get; set; }
+    public decimal StoreCollected { get; set; }
+    public decimal AdvancePaymentsCollected => TotalDownpaymentCollected;
+    public decimal HandoverCollected => TotalCollectedAtHandover;
+    public decimal SettledHandoverCollected => TotalCollectedAtHandover - CashInStaffDrawer;
+    public decimal CashInStaffDrawer { get; set; }
+    public decimal RiderRetainedFees { get; set; }
+    public decimal OverpaymentsTotal { get; set; }
+    public decimal PaymentChannelsTotal => PaymentChannels.Cash + PaymentChannels.GCash
+        + PaymentChannels.Maya + PaymentChannels.BankTransfer + PaymentChannels.LegacyUnspecified;
     public PaymentChannelBreakdownDto PaymentChannels { get; set; } = new();
 }
 
@@ -53,4 +62,5 @@ public class PaymentChannelBreakdownDto
     public decimal GCash { get; set; }
     public decimal Maya { get; set; }
     public decimal BankTransfer { get; set; }
+    public decimal LegacyUnspecified { get; set; }
 }

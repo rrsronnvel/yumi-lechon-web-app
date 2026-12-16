@@ -427,6 +427,44 @@ export interface ToggleDownpaymentPayload {
   orderId: number;
 }
 
+export type BulkDpChannelScope = "All" | "Digital" | "Cash";
+export type BulkDpRemitRequest = { cutoffDate: string; channelScope: BulkDpChannelScope };
+export type BulkDpRemitResult = BulkDpRemitRequest & {
+  matchedInstallmentCount: number;
+  matchedOrderCount: number;
+  totalAmount: number;
+  cashAmount: number;
+  digitalAmount: number;
+};
+
+export function useBulkDpRemitPreview(payload: BulkDpRemitRequest) {
+  return useQuery({
+    queryKey: ["downpayments", "bulk-remit-preview", payload],
+    queryFn: async ({ signal }) =>
+      (await apiClient.post<BulkDpRemitResult>("/logistics/downpayments/bulk-remit/preview", payload, { signal })).data,
+    enabled: Boolean(payload.cutoffDate),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useBulkDpRemit() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: BulkDpRemitRequest) =>
+      (await apiClient.post<BulkDpRemitResult>("/logistics/downpayments/bulk-remit", payload)).data,
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["downpayments"] }),
+        queryClient.invalidateQueries({ queryKey: ["manifest"] }),
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+        queryClient.invalidateQueries({ queryKey: ["orders"] }),
+      ]);
+    },
+  });
+}
+
 export const useToggleDownpaymentRemittanceMutation = () => {
   const queryClient = useQueryClient();
 
@@ -575,6 +613,7 @@ export const useStaffValidateQrMutation = () => {
         queryClient.invalidateQueries({ queryKey: ["manifest", "pickups"] }),
         queryClient.invalidateQueries({ queryKey: riderShortagesQueryKey }),
         queryClient.invalidateQueries({ queryKey: ["expenses"] }),
+        queryClient.invalidateQueries({ queryKey: ["expenses-summary"] }),
         queryClient.invalidateQueries({ queryKey: ["order", data.orderId] }),
         queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
         queryClient.invalidateQueries({ queryKey: ["orders"] }),

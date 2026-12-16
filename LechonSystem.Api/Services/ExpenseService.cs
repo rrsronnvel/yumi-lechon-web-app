@@ -16,6 +16,7 @@ public interface IExpenseService
         string? search);
     Task<ExpenseRecordDto?> GetExpenseAsync(int id);
     Task<ExpenseRecordDto> CreateExpenseAsync(UpsertExpenseRequest request, string encodedBy);
+    Task<CreateExpenseBatchResult> CreateExpenseBatchAsync(CreateExpenseBatchRequest request, string encodedBy, CancellationToken cancellationToken);
     Task<ExpenseRecordDto> UpdateExpenseAsync(int id, UpsertExpenseRequest request, string encodedBy);
     Task DeleteExpenseAsync(int id);
     Task<ExpenseSummaryDto> GetSummaryAsync(int year, int month, bool includeRevenueAndProfit);
@@ -89,8 +90,60 @@ public sealed class ExpenseService : IExpenseService
 
     public async Task<ExpenseRecordDto> CreateExpenseAsync(UpsertExpenseRequest request, string encodedBy)
     {
-        var normalized = NormalizeRequest(request);
-        var record = new ExpenseRecord
+        var record = CreateRecord(NormalizeRequest(request), NormalizeEncodedBy(encodedBy), DateTime.UtcNow);
+        _context.Expenses.Add(record);
+        await _context.SaveChangesAsync();
+        return ToDto(record);
+    }
+
+    public async Task<CreateExpenseBatchResult> CreateExpenseBatchAsync(
+        CreateExpenseBatchRequest request, string encodedBy, CancellationToken cancellationToken)
+    {
+        if (request.Items is not { Count: >= 1 and <= 200 } items)
+            throw new ArgumentException("A batch must contain 1 to 200 expenses.");
+
+        var records = new List<ExpenseRecord>(items.Count);
+        var now = DateTime.UtcNow;
+        encodedBy = NormalizeEncodedBy(encodedBy);
+        if (encodedBy.Length > 128) throw new ArgumentException("The encoder name is too long.");
+        for (var index = 0; index < items.Count; index++)
+        {
+            try
+            {
+                var item = items[index] ?? throw new ArgumentException("An expense is required.");
+                var normalized = NormalizeRequest(item);
+                if (normalized.ExpenseDate.Year is < 2000 or > 2200)
+                    throw new ArgumentException("Expense date must be between 2000 and 2200.");
+                if (normalized.Quantity is not > 0m)
+                    throw new ArgumentException("Quantity must be greater than zero.");
+                if (normalized.ItemDescription.Length > 250 || normalized.Unit?.Length > 50 || normalized.Remarks?.Length > 500)
+                    throw new ArgumentException("Maximum lengths are 250 for description, 50 for unit and 500 for remarks.");
+                ValidateBatchDecimal(normalized.TotalCost, "Total cost");
+                ValidateBatchDecimal(normalized.Quantity.Value, "Quantity");
+                if (normalized.UnitCost.HasValue) ValidateBatchDecimal(normalized.UnitCost.Value, "Unit cost");
+                records.Add(CreateRecord(normalized, encodedBy, now));
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ArgumentException($"Row {index + 1}: {exception.Message}", exception);
+            }
+        }
+
+        await using var transaction = await _context.Database.BeginTransactionAsync(cancellationToken);
+        _context.Expenses.AddRange(records);
+        await _context.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new CreateExpenseBatchResult(records.Count, records.Sum(record => record.TotalCost), records.Select(ToDto).ToList());
+    }
+
+    private static void ValidateBatchDecimal(decimal value, string field)
+    {
+        if (value != decimal.Round(value, 2) || value >= 10_000_000_000_000_000m)
+            throw new ArgumentException($"{field} must fit in 16 digits and up to two decimal places.");
+    }
+
+    private static ExpenseRecord CreateRecord(NormalizedExpense normalized, string encodedBy, DateTime createdAt) =>
+        new()
         {
             ExpenseDate = normalized.ExpenseDate,
             Category = normalized.Category,
@@ -102,14 +155,9 @@ public sealed class ExpenseService : IExpenseService
             TotalCost = normalized.TotalCost,
             PaymentMethod = normalized.PaymentMethod,
             Remarks = normalized.Remarks,
-            EncodedBy = NormalizeEncodedBy(encodedBy),
-            CreatedAt = DateTime.UtcNow
+            EncodedBy = encodedBy,
+            CreatedAt = createdAt
         };
-
-        _context.Expenses.Add(record);
-        await _context.SaveChangesAsync();
-        return ToDto(record);
-    }
 
     public async Task<ExpenseRecordDto> UpdateExpenseAsync(int id, UpsertExpenseRequest request, string encodedBy)
     {

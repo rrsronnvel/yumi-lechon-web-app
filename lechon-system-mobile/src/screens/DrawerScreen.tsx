@@ -44,6 +44,7 @@ import {
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch';
 import WalkInBadge from '../components/orders/WalkInBadge';
 import OrderDossierModal from '../components/orders/OrderDossierModal';
+import { BulkRemitDpModal } from '../components/orders/BulkRemitDpModal';
 import RiderAssignmentPanel from '../components/orders/RiderAssignmentPanel';
 import RiderRemittanceFields, { RemittanceVarianceFields, RiderVariancePill } from '../components/orders/RiderRemittanceFields';
 import RiderShortageCollectionForm from '../components/orders/RiderShortageCollectionForm';
@@ -1066,6 +1067,8 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
   downpaymentOpenRequest?: number;
 }) {
   const { user, isOwner } = useAuth();
+  const [bulkRemitOpen, setBulkRemitOpen] = useState(false);
+  const canBulkRemit = hasRole(user?.role, roleAccess.owner);
   const showTotals = canViewFinancialTotals(user?.role);
   const canDispatch = hasRole(user?.role, roleAccess.dispatch);
 
@@ -1434,6 +1437,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
     let verifiedTotal = 0;
     let unremittedCashCount = 0;
     let unremittedCount = 0;
+    let bulkEligibleCount = 0;
     let totalCount = 0;
 
     for (const item of downpaymentItems) {
@@ -1447,6 +1451,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       }
 
       unremittedCount += 1;
+      if (!item.isDraft) bulkEligibleCount += 1;
       if (isStoreCounterCash(item)) {
         if (showTotals) unremittedCashTotal += amount;
         unremittedCashCount += 1;
@@ -1461,6 +1466,7 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
       verifiedTotal,
       unremittedCashCount,
       unremittedCount,
+      bulkEligibleCount,
       totalCount,
     };
   }, [downpaymentItems, showTotals]);
@@ -2628,6 +2634,16 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
                     Verify that cash downpayments held by counter staff and digital deposits
                     reached the Owner.
                   </Text>
+                  {canBulkRemit && (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setBulkRemitOpen(true)}
+                      disabled={dpSummary.bulkEligibleCount === 0}
+                      style={[styles.bulkRemitButton, dpSummary.bulkEligibleCount === 0 && styles.bulkRemitDisabled]}
+                    >
+                      <Text style={styles.bulkRemitButtonLabel}>✓ Bulk Mark Remitted</Text>
+                    </Pressable>
+                  )}
                 </View>
 
                 <ScrollView
@@ -2757,6 +2773,10 @@ export default function DrawerScreen({ isActive = true, downpaymentOpenRequest =
         ) : undefined}
       />
 
+      {isActive && activeTab === 'downpayments' && canBulkRemit && bulkRemitOpen && (
+        <BulkRemitDpModal onClose={() => setBulkRemitOpen(false)}
+          onRemitted={(result) => showSuccessFeedback(`✓ Marked ${result.matchedInstallmentCount} payments remitted (${formatPeso(result.totalAmount)}).`)} />
+      )}
       <OrderDossierModal
         orderId={isActive ? selectedDossierOrderId : null}
         onClose={() => setSelectedDossierOrderId(null)}
@@ -4871,6 +4891,17 @@ const styles = StyleSheet.create({
   dpFilterPillTextActive: {
     color: '#FEF3C7',
   },
+  bulkRemitButton: {
+    alignSelf: 'flex-start',
+    marginTop: 10,
+    borderRadius: 8,
+    minHeight: 44,
+    paddingHorizontal: 12,
+    justifyContent: 'center',
+    backgroundColor: '#914014',
+  },
+  bulkRemitButtonLabel: { color: '#fff', fontWeight: '800' },
+  bulkRemitDisabled: { opacity: 0.48 },
   dpSummaryBar: {
     gap: 8,
   },

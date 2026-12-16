@@ -59,6 +59,22 @@ public sealed class ExpensesController : ControllerBase
         }
     }
 
+    [HttpPost("batch")]
+    [Authorize(Roles = "Owner,Accountant")]
+    public async Task<IActionResult> CreateExpenseBatch(CreateExpenseBatchRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var encodedBy = UserIdentityHelper.ResolveDisplayName(User, User.Identity?.Name);
+            return StatusCode(StatusCodes.Status201Created,
+                await _expenseService.CreateExpenseBatchAsync(request, encodedBy, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new { message = exception.Message });
+        }
+    }
+
     [HttpPut("{id:int}")]
     public async Task<IActionResult> UpdateExpense(int id, [FromBody] UpsertExpenseRequest request)
     {

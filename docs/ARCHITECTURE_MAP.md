@@ -1,5 +1,11 @@
 # Codebase Architecture Map
 
+### December 16 finance operations
+
+- `POST /api/logistics/downpayments/bulk-remit/preview` and `POST /api/logistics/downpayments/bulk-remit` share the Tracker advance-payment filter and convert the inclusive Manila date into an exclusive UTC bound. The Owner-only write updates installment and parent remittance flags and writes per-order audits in a serializable transaction. Web and Mobile invalidate the Manifest and Dashboard caches, including the digital DP alert.
+- `POST /api/expenses/batch` validates up to 200 rows through `ExpenseService` and `ExpenseCategorizer` before one transaction. `BulkExpensePasteModal` uses `bulkExpenseParser` for both paste formats and compares the edited sum with the receipt total. Expense summary revenue and profit fields are null for Accountant.
+- `ReportService` classifies successful ledger entries using settlement references and includes eligible cached legacy DPs and physical cash in staff custody. The additive Report 4 fields expose store collections, rider-retained fees, overpayments and the channel sum. `ReportsPage` shows the same reconciliation in the report and CSV.
+
 ### December 15 POS, pricing and split motorcycle deliveries
 
 - The POS success dialog in OrderForm wraps variable text, keeps peso amounts visible and confirms a successful clipboard write. CmsPage preserves the legacy discount field in delivery-pricing writes while exposing only delivery rates in the accordion.

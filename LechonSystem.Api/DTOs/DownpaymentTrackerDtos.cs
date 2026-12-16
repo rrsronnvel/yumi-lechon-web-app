@@ -40,3 +40,14 @@ public class DownpaymentTrackerItemDto
 }
 
 public sealed record UnverifiedDigitalDpStatusDto(int UnverifiedDigitalDpCount, int? LatestPaymentLogId);
+
+public sealed record BulkDownpaymentRemitRequest(DateOnly CutoffDate, string ChannelScope);
+
+public sealed record BulkDownpaymentRemitResult(
+    int MatchedInstallmentCount,
+    int MatchedOrderCount,
+    decimal TotalAmount,
+    decimal CashAmount,
+    decimal DigitalAmount,
+    DateOnly CutoffDate,
+    string ChannelScope);

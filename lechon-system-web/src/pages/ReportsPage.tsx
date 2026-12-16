@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import ExpensesPage from "@/pages/ExpensesPage";
+import { getPhilippineDateString } from "@/utils/dateNormalizer";
 
 type ReportTab = "summary" | "expenses" | "admins" | "payments";
 type Preset = "Today" | "This Week" | "This Month" | "Last Month" | "Custom Range";
@@ -37,11 +38,17 @@ interface ReportsAnalytics {
     totalCollectedAtHandover: number;
     totalCollected: number;
     totalOutstandingBalance: number;
+    storeCollected: number;
+    cashInStaffDrawer: number;
+    riderRetainedFees: number;
+    overpaymentsTotal: number;
+    paymentChannelsTotal: number;
     paymentChannels: {
       cash: number;
       gCash: number;
       maya: number;
       bankTransfer: number;
+      legacyUnspecified: number;
     };
   };
 }
@@ -50,34 +57,47 @@ const money = (value: number) =>
   new Intl.NumberFormat("en-PH", {
     style: "currency",
     currency: "PHP",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
   }).format(Number(value || 0));
 
-const dateInputValue = (date: Date) => {
-  const pad = (value: number) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
-
 const presetRange = (preset: Preset) => {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
+  const today = new Date(`${getPhilippineDateString()}T00:00:00Z`);
   let start = new Date(today);
   let end = new Date(today);
 
   if (preset === "This Week") {
-    const daysSinceMonday = (today.getDay() + 6) % 7;
-    start.setDate(today.getDate() - daysSinceMonday);
-    end.setDate(start.getDate() + 6);
+    const daysSinceMonday = (today.getUTCDay() + 6) % 7;
+    start.setUTCDate(today.getUTCDate() - daysSinceMonday);
+    end.setUTCDate(start.getUTCDate() + 6);
   } else if (preset === "This Month") {
-    start = new Date(today.getFullYear(), today.getMonth(), 1);
-    end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+    start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));
+    end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0));
   } else if (preset === "Last Month") {
-    start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-    end = new Date(today.getFullYear(), today.getMonth(), 0);
+    start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - 1, 1));
+    end = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 0));
   }
 
-  return { startDate: dateInputValue(start), endDate: dateInputValue(end) };
+  return { startDate: start.toISOString().slice(0, 10), endDate: end.toISOString().slice(0, 10) };
 };
+
+type PaymentReport = ReportsAnalytics["paymentCollection"];
+
+function paymentChannelRows(payment: PaymentReport): [string, number][] {
+  const channels = payment.paymentChannels;
+  const rows: [string, number][] = [
+    ["Cash", channels.cash],
+    ["GCash", channels.gCash],
+    ["Maya", channels.maya],
+    ["Bank Transfer", channels.bankTransfer],
+  ];
+  if (channels.legacyUnspecified) rows.push(["Legacy / Unspecified", channels.legacyUnspecified]);
+  rows.push(["Total Store Collected", payment.paymentChannelsTotal]);
+  return rows;
+}
+
+const reconciliationLabel = (overpayments: number) =>
+  `Store Collected + Rider-Retained Fees + Remaining Balance${overpayments > 0 ? " − Overpayments" : ""} = Total Sales`;
 
 const csvCell = (value: string | number) =>
   `"${String(value).replace(/"/g, '""')}"`;
@@ -147,17 +167,22 @@ export default function ReportsPage() {
       const payment = data.paymentCollection;
       rows = [
         ["Payment & Collection Report", `${startDate} to ${endDate}`],
-        ["Total Gross Sales", payment.totalGrossSales],
-        ["Total Downpayment Collected", payment.totalDownpaymentCollected],
-        ["Total Collected at Handover", payment.totalCollectedAtHandover],
-        ["Total Collected", payment.totalCollected],
-        ["Total Outstanding Balance", payment.totalOutstandingBalance],
+        ["Total Sales", payment.totalGrossSales],
+        ["Advance / Downpayments Collected", payment.totalDownpaymentCollected],
+        ["Collected at Handover", payment.totalCollectedAtHandover],
+        ["Of Handover: Cash in Staff Drawer", payment.cashInStaffDrawer],
+        ["Store Collected", payment.storeCollected],
+        ["Rider-Retained Delivery Fees", payment.riderRetainedFees],
+        ["Total Collected (Gross Customer Paid)", payment.totalCollected],
+        ["Remaining Balance", payment.totalOutstandingBalance],
+        ["Overpayments", payment.overpaymentsTotal],
         [],
-        ["Payment Channel", "Amount Received"],
-        ["Cash", payment.paymentChannels.cash],
-        ["GCash", payment.paymentChannels.gCash],
-        ["Maya", payment.paymentChannels.maya],
-        ["Bank Transfer", payment.paymentChannels.bankTransfer],
+        ["Payment Channel", "Store Collected"],
+        ...paymentChannelRows(payment),
+        [],
+        [reconciliationLabel(payment.overpaymentsTotal)],
+        ["Store Collected", "Rider-Retained Fees", "Remaining Balance", "Subtract Overpayments", "Total Sales"],
+        [payment.storeCollected, payment.riderRetainedFees, payment.totalOutstandingBalance, payment.overpaymentsTotal, payment.totalGrossSales],
       ];
     }
 
@@ -279,25 +304,37 @@ export default function ReportsPage() {
           </TabsContent>
 
           <TabsContent value="payments" className="mt-5 space-y-5">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <KpiCard label="Total Sales" value={money(data.paymentCollection.totalGrossSales)} />
-              <KpiCard label="Total Collected" value={money(data.paymentCollection.totalCollected)} detail={`${money(data.paymentCollection.totalDownpaymentCollected)} downpayments`} />
-              <KpiCard label="Collected at Handover" value={money(data.paymentCollection.totalCollectedAtHandover)} />
-              <KpiCard label="Remaining Balance" value={money(data.paymentCollection.totalOutstandingBalance)} emphasis="rose" />
-            </div>
-            <ReportTable
-              headers={["Payment Channel", "Amount Received"]}
-              rows={[
-                ["Cash", money(data.paymentCollection.paymentChannels.cash)],
-                ["GCash", money(data.paymentCollection.paymentChannels.gCash)],
-                ["Maya", money(data.paymentCollection.paymentChannels.maya)],
-                ["Bank Transfer", money(data.paymentCollection.paymentChannels.bankTransfer)],
-              ]}
-            />
+            <PaymentCollectionReport payment={data.paymentCollection} />
           </TabsContent>
         </Tabs>
       )}
     </div>
+  );
+}
+
+function PaymentCollectionReport({ payment }: { payment: PaymentReport }) {
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <KpiCard label="Total Sales" value={money(payment.totalGrossSales)} detail="Active orders by Philippine fulfillment date" />
+        <KpiCard label="Total Collected (Gross Customer Paid)" value={money(payment.totalCollected)} detail="Store collections plus rider-retained fees" />
+        <KpiCard label="Store Collected" value={money(payment.storeCollected)} detail="Advance payments plus handover collections" />
+        <KpiCard label="Remaining Balance" value={money(payment.totalOutstandingBalance)} detail="Unpaid balances across individual orders" emphasis="rose" />
+        <KpiCard label="Advance / Downpayments Collected" value={money(payment.totalDownpaymentCollected)} />
+        <KpiCard label="Collected at Handover" value={money(payment.totalCollectedAtHandover)}
+          detail={payment.cashInStaffDrawer > 0 ? `Includes ${money(payment.cashInStaffDrawer)} in the staff drawer` : "Settled store collections"} />
+        <KpiCard label="Rider-Retained Delivery Fees" value={money(payment.riderRetainedFees)} detail="Fees kept from freelance cash deliveries" />
+        {payment.overpaymentsTotal > 0 && <KpiCard label="Overpayments" value={money(payment.overpaymentsTotal)} detail="Customer payments above their order totals" />}
+      </div>
+      <ReportTable headers={["Payment Channel", "Store Collected"]} rows={paymentChannelRows(payment).map(([label, amount]) => [label, money(amount)])} />
+      <p className="rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
+        <span className="block font-semibold">{reconciliationLabel(payment.overpaymentsTotal)}</span>
+        <span className="font-mono">
+          {money(payment.storeCollected)} + {money(payment.riderRetainedFees)} + {money(payment.totalOutstandingBalance)}
+          {payment.overpaymentsTotal > 0 && ` − ${money(payment.overpaymentsTotal)}`} = {money(payment.totalGrossSales)}
+        </span>
+      </p>
+    </>
   );
 }
 

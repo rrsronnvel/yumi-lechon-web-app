@@ -78,16 +78,24 @@ public class ReportService : IReportService
             : await _context.PaymentLogs
                 .AsNoTracking()
                 .Where(payment => activeOrderIds.Contains(payment.OrderId)
-                    && payment.Status == PaymentStatus.Success
-                    && !payment.IsVoided)
+                    && payment.Status == PaymentStatus.Success)
                 .ToListAsync();
+        var approvedQrReferences = await _context.SettlementQrSessions
+            .AsNoTracking()
+            .Where(session => activeOrderIds.Contains(session.OrderId)
+                && session.HopStage == "StaffToOwner"
+                && session.OwnerApprovedAt != null && session.ReferenceNumber != null)
+            .Select(session => new { session.OrderId, session.ReferenceNumber, session.OwnerApprovedAt })
+            .ToListAsync();
 
         var grossSales = activeOrders.Sum(GetOrderTotal);
         var completedOrders = activeOrders.Count(IsCompleted);
         var sizeRows = BuildSizeBreakdown(activeOrders);
         var adminRows = BuildAdminPerformance(activeOrders, await _salesAdmins.LoadNameMapAsync());
 
-        var paymentReport = BuildPaymentReport(activeOrders, payments, grossSales);
+        var paymentReport = BuildPaymentReport(activeOrders, payments, grossSales,
+            approvedQrReferences.ToLookup(session => session.OrderId,
+                session => (Reference: session.ReferenceNumber!, ApprovedAt: session.OwnerApprovedAt!.Value)));
 
         return new ReportsAnalyticsDto
         {
@@ -172,97 +180,93 @@ public class ReportService : IReportService
     private static PaymentCollectionReportDto BuildPaymentReport(
         List<Order> activeOrders,
         List<PaymentLog> payments,
-        decimal grossSales)
+        decimal grossSales,
+        ILookup<int, (string Reference, DateTime ApprovedAt)> qrReferencesByOrder)
     {
-        var ordersById = activeOrders.ToDictionary(order => order.Id);
-        decimal downpayments = 0;
-        decimal handover = 0;
-        decimal cash = 0;
-        decimal gcash = 0;
-        decimal maya = 0;
-        decimal bankTransfer = 0;
+        const string unspecified = "Legacy / Unspecified";
+        var byOrder = payments.ToLookup(payment => payment.OrderId);
+        var report = new PaymentCollectionReportDto { TotalGrossSales = grossSales };
 
-        foreach (var payment in payments)
+        foreach (var order in activeOrders)
         {
-            if (!ordersById.TryGetValue(payment.OrderId, out var order)) continue;
-            var isInitialDownpayment = payment.CreatedAt <= order.CreatedAt.AddMinutes(30);
-            if (isInitialDownpayment) downpayments += payment.Amount;
-            else handover += payment.Amount;
-
-            AddChannel(
-                PaymentChannels.Normalize(payment.PaymentMethod, PaymentChannels.FromProvider(payment.Provider)),
-                payment.Amount,
-                ref cash,
-                ref gcash,
-                ref maya,
-                ref bankTransfer);
-        }
-
-        foreach (var order in activeOrders.Where(order =>
-                     order.SettlementCustodyStatus == "InStaffDrawer" &&
-                     (order.HeldByStaffAmount ?? 0) > 0))
-        {
-            var heldAmount = order.HeldByStaffAmount ?? 0;
-            handover += heldAmount;
-            AddChannel(
-                PaymentChannels.Normalize(order.HeldByStaffMethod),
-                heldAmount,
-                ref cash,
-                ref gcash,
-                ref maya,
-                ref bankTransfer);
-        }
-
-        var totalCollected = activeOrders.Sum(order =>
-        {
-            var total = GetOrderTotal(order);
-            var held = order.SettlementCustodyStatus == "InStaffDrawer"
-                ? Math.Max(0, order.HeldByStaffAmount ?? 0)
-                : 0;
-            return Math.Min(total, Math.Max(0, order.Downpayment) + held);
-        });
-
-        return new PaymentCollectionReportDto
-        {
-            TotalGrossSales = grossSales,
-            TotalDownpaymentCollected = downpayments,
-            TotalCollectedAtHandover = handover,
-            TotalCollected = totalCollected,
-            TotalOutstandingBalance = activeOrders.Sum(order =>
+            decimal advance = 0, handover = 0, cashHandover = 0;
+            var hasAdvanceHistory = false;
+            foreach (var payment in byOrder[order.Id])
             {
-                if (OrderService.CalculateOperationalBalanceDue(order, order.Downpayment) == 0m)
-                    return 0m;
+                var isAdvance = AdvanceBookingLedger.IsAdvanceReference(payment)
+                    && !payment.GatewayReferenceId.StartsWith("LALAMOVE_", StringComparison.OrdinalIgnoreCase)
+                    && !qrReferencesByOrder[order.Id].Any(session => payment.CreatedAt >= session.ApprovedAt
+                        && !string.IsNullOrWhiteSpace(session.Reference)
+                        && (payment.GatewayReferenceId.Equals(session.Reference, StringComparison.OrdinalIgnoreCase)
+                            || payment.GatewayReferenceId.StartsWith(session.Reference + "_VERIFY_", StringComparison.OrdinalIgnoreCase)));
+                hasAdvanceHistory |= isAdvance;
+                if (payment.IsVoided || payment.Amount <= 0) continue;
 
-                var total = GetOrderTotal(order);
-                var held = order.SettlementCustodyStatus == "InStaffDrawer"
-                    ? Math.Max(0, order.HeldByStaffAmount ?? 0)
-                    : 0;
-                return Math.Max(0, total - order.Downpayment - held);
-            }),
-            PaymentChannels = new PaymentChannelBreakdownDto
-            {
-                Cash = cash,
-                GCash = gcash,
-                Maya = maya,
-                BankTransfer = bankTransfer
+                var channel = PaymentChannels.Normalize(payment.PaymentMethod, PaymentChannels.FromProvider(payment.Provider));
+                AddChannel(report.PaymentChannels, channel, payment.Amount);
+                if (isAdvance)
+                {
+                    advance += payment.Amount;
+                }
+                else
+                {
+                    handover += payment.Amount;
+                    if (channel == "Cash") cashHandover += payment.Amount;
+                }
             }
-        };
+
+            if (!hasAdvanceHistory && order.Downpayment > 0)
+            {
+                // Pre-release courier collections also update the cached downpayment.
+                advance = order.Fulfillment == FulfillmentType.Lalamove
+                    ? Math.Max(0, order.Downpayment - handover)
+                    : order.Downpayment;
+                AddChannel(report.PaymentChannels, PaymentChannels.Normalize(order.DownpaymentMethod, unspecified), advance);
+            }
+
+            var drawer = 0m;
+            if ((order.SettlementCustodyStatus is "InStaffDrawer" or "AwaitingOwnerDigitalVerification" or "PendingOwnerVerification")
+                && (order.Fulfillment != FulfillmentType.Lalamove || order.DigitalTransferAmount > 0))
+            {
+                // Ordinary courier counter cash is already booked before release.
+                drawer = Math.Max(0, order.HeldByStaffAmount ?? 0);
+                var drawerChannel = order.DigitalTransferAmount > 0
+                    ? "Cash"
+                    : PaymentChannels.Normalize(order.HeldByStaffMethod, unspecified);
+                AddChannel(report.PaymentChannels, drawerChannel, drawer);
+                if (drawerChannel == "Cash") cashHandover += drawer;
+            }
+
+            // Freelance deliveries with a recorded cash handover book the store-net
+            // amount. Full-digital deliveries, pickups and courier releases do not.
+            var riderRetained = order.Fulfillment == FulfillmentType.Delivery && cashHandover > 0
+                ? Math.Max(0, order.DeliveryFee)
+                : 0;
+            var customerPaid = advance + handover + drawer + riderRetained;
+            var balance = GetOrderTotal(order) - customerPaid;
+
+            report.TotalDownpaymentCollected += advance;
+            report.TotalCollectedAtHandover += handover + drawer;
+            report.CashInStaffDrawer += drawer;
+            report.RiderRetainedFees += riderRetained;
+            report.TotalOutstandingBalance += Math.Max(0, balance);
+            report.OverpaymentsTotal += Math.Max(0, -balance);
+        }
+
+        report.StoreCollected = report.TotalDownpaymentCollected + report.TotalCollectedAtHandover;
+        report.TotalCollected = report.StoreCollected + report.RiderRetainedFees;
+        return report;
     }
 
-    private static void AddChannel(
-        string channel,
-        decimal amount,
-        ref decimal cash,
-        ref decimal gcash,
-        ref decimal maya,
-        ref decimal bankTransfer)
+    private static void AddChannel(PaymentChannelBreakdownDto channels, string channel, decimal amount)
     {
         switch (channel)
         {
-            case "GCash": gcash += amount; break;
-            case "Maya": maya += amount; break;
-            case "Bank Transfer": bankTransfer += amount; break;
-            default: cash += amount; break;
+            case "Cash": channels.Cash += amount; break;
+            case "GCash": channels.GCash += amount; break;
+            case "Maya": channels.Maya += amount; break;
+            case "Bank Transfer": channels.BankTransfer += amount; break;
+            default: channels.LegacyUnspecified += amount; break;
         }
     }
 

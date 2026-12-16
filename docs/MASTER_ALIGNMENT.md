@@ -8,6 +8,12 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 16 finance operations
+
+- In the Web Manifest and Mobile Drawer DP & Walk-In Tracker, the Owner can preview and mark unremitted advance installments and legacy deposits through an inclusive Philippine payment date. The preview splits cash and digital deposits. Each affected order keeps an audit entry.
+- Owner and Accountant can paste receipt lines or separate description and amount columns in the Web Expense Ledger. The batch preview checks the receipt total and allows row edits before saving. The ledger starts in the current Philippine month, with a shortcut to the October 2026 import when the selected month is empty.
+- Report 4 uses the Report 1 order cohort. Payment channels sum to store collections. Store collections plus rider-retained delivery fees give gross customer payments. Store collections plus rider-retained fees and outstanding balances, less overpayments, reconcile to sales.
+
 ### December 15 POS, pricing and split motorcycle deliveries
 
 - Delivery orders with at least two whole lechons can use two motorcycle riders. Assign the backup in the Dossier, Drawer or Dispatch Planner. Kitchen View also lets Dispatch staff select a backup directly on the second of two heads once a lead is assigned. The order starts with one rider until staff make an explicit split.
