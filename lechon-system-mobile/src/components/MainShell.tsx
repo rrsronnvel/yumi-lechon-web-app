@@ -29,7 +29,7 @@ function TabPanel({ active, children }: { active: boolean; children: React.React
 }
 
 export default function MainShell() {
-  const { user, isOwner, isAuthenticated, apiEnv, logout } = useAuth();
+  const { user, isOwner, apiEnv, logout } = useAuth();
   const badge = roleBadge(user?.role);
   const [{ activeTab, visited }, setTabs] = useState<{
     activeTab: ActiveTab;
@@ -59,12 +59,9 @@ export default function MainShell() {
   }, [showTab]);
 
   const { alertsActive, usesInAppFallback, sendTestNotification } = useNotifications({
-    isAuthenticated,
-    isOwner,
     pendingOwnerConfirmations: ownerConfirmations?.length ?? 0,
     rushDefrostIds,
-    latestUnverifiedDigitalDpId: digitalDpStatus?.latestPaymentLogId,
-    openDownpaymentTracker,
+    digitalDpStatus,
   });
 
 

@@ -405,9 +405,12 @@ namespace LechonSystem.Api.Services
             return true;
         }
 
-        private IQueryable<PaymentLog> ActiveAdvancePayments() => _context.PaymentLogs
-            .Where(payment => !payment.IsVoided && payment.Amount > 0m && payment.Status == PaymentStatus.Success)
+        private IQueryable<PaymentLog> SuccessfulAdvancePayments() => _context.PaymentLogs
+            .Where(payment => payment.Amount > 0m && payment.Status == PaymentStatus.Success)
             .Where(AdvanceBookingLedger.HasAdvanceReference);
+
+        private IQueryable<PaymentLog> ActiveAdvancePayments() =>
+            SuccessfulAdvancePayments().Where(payment => !payment.IsVoided);
 
         private IQueryable<Order> LegacyDownpaymentOrders()
         {
@@ -418,15 +421,49 @@ namespace LechonSystem.Api.Services
 
         public async Task<UnverifiedDigitalDpStatusDto> GetUnverifiedDigitalDpStatusAsync(CancellationToken cancellationToken)
         {
-            var status = await ActiveAdvancePayments()
-                .Where(payment => !payment.IsRemittedToOwner && payment.Order != null && !payment.Order.IsCancelled)
+            var digitalPayments = SuccessfulAdvancePayments().AsNoTracking()
+                .Where(payment => payment.Order != null)
                 .Where(payment => payment.PaymentMethod.ToUpper().Contains("GCASH")
                     || payment.PaymentMethod.ToUpper().Contains("MAYA")
-                    || payment.PaymentMethod.ToUpper().Contains("BANK"))
+                    || payment.PaymentMethod.ToUpper().Contains("BANK"));
+            var status = await digitalPayments
+                .Where(payment => !payment.IsVoided && !payment.IsRemittedToOwner && !payment.Order!.IsCancelled)
                 .GroupBy(_ => 1)
                 .Select(payments => new UnverifiedDigitalDpStatusDto(payments.Count(), payments.Max(payment => payment.Id)))
                 .SingleOrDefaultAsync(cancellationToken);
-            return status ?? new(0, null);
+
+            string[] staffRoles = [AppRoles.Admin, AppRoles.Manager, AppRoles.Cashier];
+            var staffUsers = _context.Users.Where(user => staffRoles.Contains(user.Role));
+            var staffWatermarks = await digitalPayments
+                .Select(payment => new
+                {
+                    Payment = payment,
+                    // Old initial POS logs inherit the booking's actor. Other logs
+                    // only qualify if they identify the actual payment recorder.
+                    Actor = payment.RecordedBy ?? (payment.GatewayReferenceId.ToUpper().StartsWith("ORDER_DP_")
+                        ? payment.Order!.CreatedBy
+                        : null)
+                })
+                .Where(row => (row.Payment.RecordedByRole != null && staffRoles.Contains(row.Payment.RecordedByRole))
+                    || (row.Payment.RecordedByRole == null && row.Actor != null
+                        && staffUsers.Any(user => row.Actor.ToUpper() == user.Username.ToUpper()
+                            || row.Actor.ToUpper().EndsWith("(@" + user.Username.ToUpper() + ")"))))
+                .GroupBy(_ => 1)
+                .Select(rows => new
+                {
+                    Latest = rows.Max(row => (int?)row.Payment.Id),
+                    LatestUnverified = rows.Max(row =>
+                        !row.Payment.IsVoided && !row.Payment.IsRemittedToOwner && !row.Payment.Order!.IsCancelled
+                            ? (int?)row.Payment.Id
+                            : null)
+                })
+                .SingleOrDefaultAsync(cancellationToken);
+
+            return (status ?? new(0, null)) with
+            {
+                LatestUnverifiedStaffPaymentLogId = staffWatermarks?.LatestUnverified,
+                LatestStaffPaymentLogId = staffWatermarks?.Latest
+            };
         }
 
         public async Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync()

@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using System.Data;
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.Models;
@@ -19,6 +20,7 @@ namespace LechonSystem.Api.Services
         private readonly IHttpContextAccessor _httpContextAccessor;
 
         private string CurrentUser => UserIdentityHelper.ResolveDisplayName(_httpContextAccessor.HttpContext?.User);
+        private string? CurrentRole => _httpContextAccessor.HttpContext?.User.FindFirst(ClaimTypes.Role)?.Value;
 
         public PaymentService(LechonDbContext context, IOrderService orderService, IHttpContextAccessor httpContextAccessor)
         {
@@ -74,7 +76,8 @@ namespace LechonSystem.Api.Services
                 PaymentMethod = normalizedPaymentMethod,
                 Amount = amount,
                 Status = PaymentStatus.Success,
-                RecordedBy = CurrentUser
+                RecordedBy = CurrentUser,
+                RecordedByRole = CurrentRole
             };
 
             _context.PaymentLogs.Add(paymentLog);
@@ -156,7 +159,8 @@ namespace LechonSystem.Api.Services
                     PaymentMethod = split.Method,
                     Amount = split.Amount,
                     Status = PaymentStatus.Success,
-                    RecordedBy = CurrentUser
+                    RecordedBy = CurrentUser,
+                    RecordedByRole = CurrentRole
                 });
             }
 

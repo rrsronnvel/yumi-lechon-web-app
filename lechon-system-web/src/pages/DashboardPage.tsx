@@ -1,5 +1,6 @@
 import { hasRole, roleAccess, canViewFinancialTotals } from "@/utils/roles";
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { claimNewStaffDigitalDp } from "@/utils/digitalDpAlert";
 import { Link, useNavigate } from "react-router-dom";
 import apiClient from "@/services/apiClient";
 import { useAuth } from "@/context/AuthContext";
@@ -76,7 +77,7 @@ const NON_CARCASS_ADDON_PATTERN =
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
-  const { user, isOwner } = useAuth();
+  const { user, isOwner, token, apiEnv } = useAuth();
   const canDispatch = hasRole(user?.role, roleAccess.dispatch);
   const showTotals = canViewFinancialTotals(user?.role);
   const navigate = useNavigate();
@@ -174,21 +175,12 @@ export default function DashboardPage() {
   const { data: pendingOwnerConfirmations = [] } =
     usePendingOwnerConfirmations();
   const { data: digitalDpStatus } = useUnverifiedDigitalDpStatus();
-  const latestDigitalDp = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!isOwner) {
-      latestDigitalDp.current = undefined;
-      return;
-    }
-    if (!digitalDpStatus) return;
-    const paymentId = digitalDpStatus.latestPaymentLogId ?? 0;
-    if (latestDigitalDp.current !== undefined && paymentId > latestDigitalDp.current) {
-      toast.info("New digital downpayment to verify", {
-        action: { label: "DP & Walk-In Tracker", onClick: () => navigate("/manifest?tab=downpayments") },
-      });
-    }
-    latestDigitalDp.current = Math.max(latestDigitalDp.current ?? 0, paymentId);
-  }, [digitalDpStatus, isOwner, navigate]);
+    if (!claimNewStaffDigitalDp(queryClient, isOwner ? token : null, apiEnv, digitalDpStatus)) return;
+    toast.info("New digital downpayment to verify", {
+      action: { label: "DP & Walk-In Tracker", onClick: () => navigate("/manifest?tab=downpayments") },
+    });
+  }, [apiEnv, digitalDpStatus, isOwner, navigate, queryClient, token]);
   const confirmOwnerMutation = useConfirmOwnerOrderMutation();
   const { data: inventoryBalances = [] } = useInventoryBalances();
   const { data: menuCategories = [] } = useMenuCategories();

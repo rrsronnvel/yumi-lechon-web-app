@@ -5,10 +5,14 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using LechonSystem.Api.Common;
 using LechonSystem.Api.Controllers;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.DTOs;
+using LechonSystem.Api.Interfaces;
 using LechonSystem.Api.Models;
+using LechonSystem.Api.Models.DTOs;
 using LechonSystem.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
@@ -29,6 +33,106 @@ public class FinanceOperationsTests
     private static readonly DateTime BeforeCutoff = new(2026, 12, 12, 15, 59, 59, DateTimeKind.Utc);
     private static readonly DateTime AfterCutoff = BeforeCutoff.AddSeconds(1);
     private const string BulkRoute = "/api/logistics/downpayments/bulk-remit";
+    private const string DigitalStatusRoute = "/api/logistics/downpayments/unverified-digital-status";
+
+    [Fact]
+    public async Task OwnerPosAndManualDigitalPaymentsIncreaseTheBannerWithoutAdvancingTheStaffAlert()
+    {
+        await using var api = await TestApi.StartAsync();
+        await using var db = api.OpenDb();
+        db.KitchenBranches.Add(new() { Code = "CARMONA", Name = "Main", TotalPits = 14, IsActive = true, IsDefault = true });
+        await db.SaveChangesAsync();
+        var orderRequest = new CreateOrderRequest
+        {
+            CustomerName = "Payment alert customer",
+            TargetDeliveryTime = PhilippineTime.Tomorrow.AddHours(14),
+            Fulfillment = FulfillmentType.Pickup,
+            Price = 2000m,
+            GrandTotal = 2000m,
+            Items = [new() { ItemCategoryId = 14, Quantity = 1, Price = 2000m }],
+            Downpayment = 500m,
+            DownpaymentMethod = "GCash"
+        };
+
+        api.Authenticate("Owner");
+        using var booked = await api.Client.PostAsJsonAsync("/api/orders", orderRequest);
+        Assert.True(booked.IsSuccessStatusCode, await booked.Content.ReadAsStringAsync());
+        var ownerStatus = (await api.Client.GetFromJsonAsync<UnverifiedDigitalDpStatusDto>(DigitalStatusRoute))!;
+        Assert.Equal(1, ownerStatus.UnverifiedDigitalDpCount);
+        Assert.NotNull(ownerStatus.LatestPaymentLogId);
+        Assert.Null(ownerStatus.LatestUnverifiedStaffPaymentLogId);
+        Assert.Equal("Owner", (await db.PaymentLogs.AsNoTracking().SingleAsync(p => p.Id == ownerStatus.LatestPaymentLogId)).RecordedByRole);
+
+        api.Authenticate("Cashier");
+        orderRequest.CustomerName = "Staff booking";
+        using var staffBooked = await api.Client.PostAsJsonAsync("/api/orders", orderRequest);
+        Assert.True(staffBooked.IsSuccessStatusCode, await staffBooked.Content.ReadAsStringAsync());
+        var staffOrder = (await staffBooked.Content.ReadFromJsonAsync<Order>())!;
+        api.Authenticate("Owner");
+        var staffStatus = (await api.Client.GetFromJsonAsync<UnverifiedDigitalDpStatusDto>(DigitalStatusRoute))!;
+        Assert.Equal(2, staffStatus.UnverifiedDigitalDpCount);
+        Assert.Equal(staffStatus.LatestPaymentLogId, staffStatus.LatestUnverifiedStaffPaymentLogId);
+        Assert.NotNull(staffStatus.LatestStaffPaymentLogId);
+
+        using var manual = await api.Client.PostAsJsonAsync($"/api/orders/{staffOrder.Id}/payments", new
+        {
+            amount = 100,
+            paymentMethod = "Maya",
+            referenceNumber = "PAYMENT_ALERT_OWNER"
+        });
+        Assert.True(manual.IsSuccessStatusCode, await manual.Content.ReadAsStringAsync());
+        var afterManual = (await api.Client.GetFromJsonAsync<UnverifiedDigitalDpStatusDto>(DigitalStatusRoute))!;
+        Assert.Equal(3, afterManual.UnverifiedDigitalDpCount);
+        Assert.Equal(staffStatus.LatestStaffPaymentLogId, afterManual.LatestStaffPaymentLogId);
+        Assert.Equal(staffStatus.LatestUnverifiedStaffPaymentLogId, afterManual.LatestUnverifiedStaffPaymentLogId);
+        Assert.Equal("Owner", (await db.PaymentLogs.AsNoTracking().SingleAsync(p => p.Id == afterManual.LatestPaymentLogId)).RecordedByRole);
+    }
+
+    [Fact]
+    public async Task DigitalAlertUsesStaffAttributionAndKeepsItsWatermarkAfterBulkRemittance()
+    {
+        await using var api = await TestApi.StartAsync();
+        await using var db = api.OpenDb();
+        var order = Order(1, 1000, 500);
+        order.CreatedBy = "Staff Cashier (@cashier-user)";
+        db.Add(order);
+        db.Users.Add(new User { Username = "cashier-user", Role = "Cashier" });
+        var legacyBooking = Payment(1, "ORDER_DP_1_OLD", "GCash", 100);
+        var unknownEdit = Payment(1, "ORDER_EDIT_DP_1_OLD", "GCash", 100);
+        var manager = Payment(1, "MGR_PAYMENT", "Maya", 100);
+        manager.RecordedByRole = "Manager";
+        var admin = Payment(1, "ADMIN_PAYMENT", "Bank Transfer", 100);
+        admin.RecordedByRole = "Admin";
+        var owner = Payment(1, "MANUAL_OWNER_PAYMENT", "GCash", 100);
+        owner.RecordedByRole = "Owner";
+        owner.RecordedBy = "Staff Cashier (@cashier-user)"; // A saved role takes precedence over legacy identity matching.
+        var voided = Payment(1, "VOIDED_STAFF", "GCash", 500, voided: true);
+        voided.RecordedByRole = "Cashier";
+        PaymentLog[] logs = [legacyBooking, unknownEdit, manager, admin, owner, voided];
+        for (var index = 0; index < logs.Length; index++) logs[index].Id = index + 1;
+        db.AddRange(logs);
+        await db.SaveChangesAsync();
+        api.Authenticate("Owner");
+
+        var status = (await api.Client.GetFromJsonAsync<UnverifiedDigitalDpStatusDto>(DigitalStatusRoute))!;
+        Assert.Equal(new UnverifiedDigitalDpStatusDto(5, owner.Id)
+        {
+            LatestUnverifiedStaffPaymentLogId = admin.Id,
+            LatestStaffPaymentLogId = voided.Id
+        }, status);
+        Assert.Equal(5, (await PostBulk(api.Client, "", "Digital")).MatchedInstallmentCount);
+        var cleared = (await api.Client.GetFromJsonAsync<UnverifiedDigitalDpStatusDto>(DigitalStatusRoute))!;
+        Assert.Equal(0, cleared.UnverifiedDigitalDpCount);
+        Assert.Null(cleared.LatestUnverifiedStaffPaymentLogId);
+        Assert.Equal(voided.Id, cleared.LatestStaffPaymentLogId);
+
+        using var undo = await api.Client.PostAsync($"/api/logistics/downpayments/logs/{legacyBooking.Id}/toggle-remittance", content: null);
+        Assert.True(undo.IsSuccessStatusCode);
+        var restored = (await api.Client.GetFromJsonAsync<UnverifiedDigitalDpStatusDto>(DigitalStatusRoute))!;
+        Assert.Equal(1, restored.UnverifiedDigitalDpCount);
+        Assert.Equal(legacyBooking.Id, restored.LatestUnverifiedStaffPaymentLogId);
+        Assert.Equal(voided.Id, restored.LatestStaffPaymentLogId);
+    }
 
     [Fact]
     public async Task OwnerBulkRemitsEligibleInstallmentsAndLegacyRowsAtTheManilaCutoff()
@@ -293,7 +397,8 @@ public class FinanceOperationsTests
             var builder = WebApplication.CreateBuilder();
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Services.AddControllers().AddApplicationPart(typeof(ExpensesController).Assembly);
+            builder.Services.AddControllers().AddApplicationPart(typeof(ExpensesController).Assembly)
+                .AddJsonOptions(options => options.JsonSerializerOptions.ReferenceHandler = ReferenceHandler.IgnoreCycles);
             builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
             {
                 options.TokenValidationParameters = new TokenValidationParameters
@@ -307,6 +412,15 @@ public class FinanceOperationsTests
                 new DbContextOptionsBuilder<LechonDbContext>().UseSqlite(connection).Options));
             builder.Services.AddScoped<IExpenseService, ExpenseService>();
             builder.Services.AddScoped<SalesAdminService>();
+            builder.Services.AddScoped<SplitRiderService>();
+            builder.Services.AddScoped<KitchenCapacityService>();
+            builder.Services.AddScoped<IInventoryService, InventoryService>();
+            builder.Services.AddScoped<ISchedulingService, SchedulingService>();
+            builder.Services.AddScoped<INotificationSender, SmsNotificationService>();
+            builder.Services.AddScoped<IOrderService, OrderService>();
+            builder.Services.AddScoped<PaymentService>();
+            builder.Services.AddHttpClient();
+            builder.Services.AddScoped<IAiIntakeParserService, AiIntakeParserService>();
             builder.Services.AddScoped<IReportService, ReportService>();
             builder.Services.AddScoped<ILogisticsService>(services =>
             {

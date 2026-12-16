@@ -1,4 +1,6 @@
 using System;
+using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace LechonSystem.Api.Models
 {
@@ -38,6 +40,9 @@ namespace LechonSystem.Api.Models
         public PaymentStatus Status { get; set; }
 
         public string? RecordedBy { get; set; }
+        [MaxLength(32)]
+        [JsonIgnore]
+        public string? RecordedByRole { get; set; }
 
         public bool IsVoided { get; set; } = false;
         public DateTime? VoidedAt { get; set; }

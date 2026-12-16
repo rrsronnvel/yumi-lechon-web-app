@@ -469,6 +469,9 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
         IF COL_LENGTH('PaymentLogs', 'RecordedBy') IS NULL
             ALTER TABLE PaymentLogs ADD RecordedBy nvarchar(128) NULL;
 
+        IF COL_LENGTH('PaymentLogs', 'RecordedByRole') IS NULL
+            ALTER TABLE PaymentLogs ADD RecordedByRole nvarchar(32) NULL;
+
         IF COL_LENGTH('PaymentLogs', 'IsRemittedToOwner') IS NULL
             ALTER TABLE PaymentLogs ADD IsRemittedToOwner bit NOT NULL
                 CONSTRAINT DF_PaymentLogs_IsRemittedToOwner DEFAULT (0);

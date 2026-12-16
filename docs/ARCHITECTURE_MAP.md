@@ -3,6 +3,7 @@
 ### December 16 finance operations
 
 - `POST /api/logistics/downpayments/bulk-remit/preview` and `POST /api/logistics/downpayments/bulk-remit` share the Tracker advance-payment filter and convert the inclusive Manila date into an exclusive UTC bound. The Owner-only write updates installment and parent remittance flags and writes per-order audits in a serializable transaction. Web and Mobile invalidate the Manifest and Dashboard caches, including the digital DP alert.
+- The 15-second digital DP status poll keeps the full unverified tally and adds staff-only payment IDs for notification and session baselining. Booking, edit, and manual payment writers snapshot the authenticated recorder's role. Web and Mobile advance a shared per-session watermark before sending a staff notification, including across bulk remittance and repeated query responses.
 - `POST /api/expenses/batch` validates up to 200 rows through `ExpenseService` and `ExpenseCategorizer` before one transaction. `BulkExpensePasteModal` uses `bulkExpenseParser` for both paste formats and compares the edited sum with the receipt total. Expense summary revenue and profit fields are null for Accountant.
 - `ReportService` classifies successful ledger entries using settlement references and includes eligible cached legacy DPs and physical cash in staff custody. The additive Report 4 fields expose store collections, rider-retained fees, overpayments and the channel sum. `ReportsPage` shows the same reconciliation in the report and CSV.
 
