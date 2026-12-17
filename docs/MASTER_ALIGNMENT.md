@@ -8,6 +8,13 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 17 Kitchen Live View & Read-Only TV Board
+
+- **Live Floor Station Tracking (`OrderItemSchedules` + `DailyFloorTagLocks`):** Tracks every roast unit across 6 active kitchen stations (`Queued`, `Tahi`, `WaitingForSalang`, `Salang`, `Packing`, `Finished`) plus `Out` with fixed charcoal pit occupancy (`1..14`, returning `409 Conflict` on cross-pole pit collision), Peak Oven roasting, 1-tap whole-pole loading (`applyToWholePole`), independent early Belly pull-offs, and step-back undo.
+- **Locked `P#` + Rush `R#` Tagging:** Dispatch staff can lock today's chronological `P1..PN` physical pig tags so schedule edits never shift tag numbers; newly added rush orders lazily receive `R1, R2...`. Owner/Admin can unlock before peak operations.
+- **Zero Financial Leakage & Custody Isolation:** Live Floor endpoints (`[Authorize(Roles = AppRoles.Dispatch)]`) omit all peso/money fields. Marking `'Out'` from Live Floor never alters `Order.RoutingStatus` or cash custody, while Logistics delivery/release completion automatically advances remaining floor schedules to `'Out'`.
+- **Web Tablet Controller (`Live View`) & Full-Screen `📺 TV Board` (`/daily-sheets/tv`):** `/daily-sheets` adds a 3rd **`Live View`** mode (touch cards, Pit Picker modal, mini 14-pit bar, search/stage filters, 10s polling) alongside untouched `Edit Mode`/`Clean View`/`Print`/`4K PNG`, plus a sidebar-free read-only dark TV Board showing all 14 pits, Peak Oven, live pull countdowns, and multi-unit order sibling readiness.
+
 ### December 17 Mobile Slots tab (read-only capacity & calendar)
 
 - `MainShell` adds a 4th bottom tab (`📋 Orders` | `📅 Slots` | `➕ New POS` | `👑 Drawer`) for `Owner`, `Admin`, `Manager`, and `Cashier` with visited-tab retention. `Accountant` remains isolated to the Web-only Expenses notice with Logout.

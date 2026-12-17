@@ -389,6 +389,7 @@ namespace LechonSystem.Api.Services
 
             order.RoutingStatus = DeliveryStatus.Delivered;
             order.UpdatedAt = DateTime.UtcNow;
+            await MarkOrderSchedulesFloorOutAsync(order.Id, "Lalamove Dispatcher");
 
             var auditLog = new OrderAuditLog
             {
@@ -1386,6 +1387,7 @@ namespace LechonSystem.Api.Services
             if (order.Fulfillment == FulfillmentType.Pickup)
             {
                 order.RoutingStatus = DeliveryStatus.Delivered;
+                await MarkOrderSchedulesFloorOutAsync(order.Id, staffUsername);
             }
 
             if (digitalTransfer > 0m)
@@ -1492,6 +1494,7 @@ namespace LechonSystem.Api.Services
             if (order.Fulfillment == FulfillmentType.Pickup)
             {
                 order.RoutingStatus = DeliveryStatus.Delivered;
+                await MarkOrderSchedulesFloorOutAsync(order.Id, staffUsername);
             }
 
             if (order.Fulfillment == FulfillmentType.Lalamove)
@@ -1799,6 +1802,7 @@ namespace LechonSystem.Api.Services
                     order.DeliveryTrip.Status = DeliveryStatus.Delivered;
                     order.DeliveryTrip.ActualReturnTime = DateTime.UtcNow;
                 }
+                await MarkOrderSchedulesFloorOutAsync(order.Id, verifiedOwnerUsername);
             }
 
             await _context.SaveChangesAsync();
@@ -1972,6 +1976,7 @@ namespace LechonSystem.Api.Services
                     order.DeliveryTrip.Status = DeliveryStatus.Delivered;
                     order.DeliveryTrip.ActualReturnTime = DateTime.UtcNow;
                 }
+                await MarkOrderSchedulesFloorOutAsync(order.Id, ownerUsername);
             }
 
             var activeHopTwoSessions = await _context.SettlementQrSessions
@@ -2135,6 +2140,26 @@ namespace LechonSystem.Api.Services
                 IsUsed = session.IsUsed,
                 WasRejected = false
             };
+        }
+
+        private async Task MarkOrderSchedulesFloorOutAsync(int orderId, string actor)
+        {
+            var schedules = await _context.OrderItemSchedules
+                .Where(s => s.OrderItem != null && s.OrderItem.OrderId == orderId && s.FloorStage != LiveFloorStages.Out)
+                .ToListAsync();
+            if (schedules.Count == 0) return;
+
+            var now = DateTime.UtcNow;
+            foreach (var schedule in schedules)
+            {
+                schedule.FloorStage = LiveFloorStages.Out;
+                schedule.AssignedPitNumber = null;
+                schedule.IsPeakOvenFloor = false;
+                schedule.DispatchedOutAt = now;
+                schedule.FloorUpdatedAt = now;
+                schedule.FloorUpdatedBy = actor;
+                schedule.UpdatedAt = now;
+            }
         }
     }
 }

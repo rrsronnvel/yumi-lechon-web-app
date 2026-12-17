@@ -16,6 +16,7 @@ const ManifestPage = lazy(() => import("./pages/ManifestPage"));
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
 const ReportsPage = lazy(() => import("./pages/ReportsPage"));
 const DailySheetsPage = lazy(() => import("./pages/DailySheetsPage"));
+const LiveTvBoardPage = lazy(() => import("./pages/LiveTvBoardPage"));
 const CmsPage = lazy(() => import("./pages/CmsPage"));
 const QrSignPage = lazy(() => import("./pages/QrSignPage"));
 const ExpensesPage = lazy(() => import("./pages/ExpensesPage"));
@@ -90,6 +91,14 @@ export default function App() {
               element={
                 <ProtectedRoute allowedRoles={roleAccess.dispatch}>
                   <DailySheetsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/daily-sheets/tv"
+              element={
+                <ProtectedRoute allowedRoles={roleAccess.dispatch}>
+                  <LiveTvBoardPage />
                 </ProtectedRoute>
               }
             />

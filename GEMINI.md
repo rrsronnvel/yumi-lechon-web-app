@@ -6,6 +6,11 @@
 
 ---
 
+## December 17, 2026 Kitchen Live View & TV Board
+
+- `LiveFloorSchema.cs`, `LiveFloorService.cs`, and `LiveFloorController.cs` (`AppRoles.Dispatch`, zero peso fields) track roast units across `Queued → Tahi → WaitingForSalang → Salang → Packing → Finished → Out` with locked `P#` / rush `R1..` tags (`DailyFloorTagLocks`), fixed `1..14` pit conflict guard (`409`), Peak Oven support, 1-tap whole-pole loading, independent Belly pull-off, and automatic `'Out'` sync from `LogisticsService` when orders become `Delivered` (while kitchen `'Out'` never touches order status or cash custody).
+- `DailySheetsPage.tsx` adds **`Live View`** (`LiveFloorControllerTab.tsx`) and **`📺 TV Board`** (`/daily-sheets/tv` via `LiveTvBoardPage.tsx` + `LiveTvBoardView.tsx`, sidebar-free dark 3-column station map with 14-pit grid, 1s pull countdowns, sibling readiness badges, and Wake Lock) while keeping `Edit Mode`, `Clean View`, `Print / PDF`, and `4K PNG` exports untouched.
+
 ## December 17, 2026 Mobile Slots tab
 
 - `MainShell` adds a 4th bottom tab (`📋 Orders` | `📅 Slots` | `➕ New POS` | `👑 Drawer`) for `Owner`, `Admin`, `Manager`, and `Cashier`; `Accountant` stays on the Web-only notice.

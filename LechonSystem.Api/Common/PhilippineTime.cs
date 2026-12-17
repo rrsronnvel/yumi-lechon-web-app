@@ -14,6 +14,9 @@ namespace LechonSystem.Api.Common
         public static DateTime DayStartUtc(DateOnly date) =>
             TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(TimeOnly.MinValue), PhtZone);
 
+        public static DateTime WallClockToUtc(DateTime phWallClock) =>
+            TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(phWallClock, DateTimeKind.Unspecified), PhtZone);
+
         public static DateTime NormalizeYear(DateTime dt, int targetYear = 0)
         {
             if (dt.Year >= 2025) return dt;

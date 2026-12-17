@@ -34,5 +34,23 @@ namespace LechonSystem.Api.Models
         public DateTime? ActualSalangTime { get; set; }
         public DateTime? ActualPackagingTime { get; set; }
         public DateTime? ActualReadyForDeliveryTime { get; set; }
+
+        // --- Live Floor Tracking & Fixed Pit / Peak Oven Station Map ---
+        [System.ComponentModel.DataAnnotations.MaxLength(32)]
+        public string FloorStage { get; set; } = "Queued";
+        public int? AssignedPitNumber { get; set; }
+        public bool IsPeakOvenFloor { get; set; } = false;
+        [System.ComponentModel.DataAnnotations.MaxLength(16)]
+        public string? FloorTagCode { get; set; }
+        public bool IsRushTag { get; set; } = false;
+        public DateTime? TahiActualStartedAt { get; set; }
+        public DateTime? WaitingForSalangAt { get; set; }
+        public DateTime? SalangActualStartedAt { get; set; }
+        public DateTime? PackingActualStartedAt { get; set; }
+        public DateTime? FinishedActualAt { get; set; }
+        public DateTime? DispatchedOutAt { get; set; }
+        public DateTime? FloorUpdatedAt { get; set; }
+        [System.ComponentModel.DataAnnotations.MaxLength(100)]
+        public string? FloorUpdatedBy { get; set; }
     }
 }

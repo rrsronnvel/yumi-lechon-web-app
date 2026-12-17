@@ -42,6 +42,7 @@ public class LechonDbContext : DbContext
     public DbSet<BellyPoleGroup> BellyPoleGroups => Set<BellyPoleGroup>();
     public DbSet<BellyPoleGroupMember> BellyPoleGroupMembers => Set<BellyPoleGroupMember>();
     public DbSet<BellyAutoGroupOptOut> BellyAutoGroupOptOuts => Set<BellyAutoGroupOptOut>();
+    public DbSet<DailyFloorTagLock> DailyFloorTagLocks => Set<DailyFloorTagLock>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -261,6 +262,12 @@ public class LechonDbContext : DbContext
         bellyOptOut.Property(entity => entity.ScheduleDate).HasColumnType("date");
         bellyOptOut.HasIndex(entity => new { entity.ScheduleDate, entity.BellyOrderId, entity.BellyUnitIndex })
             .HasDatabaseName("UQ_BellyAutoGroupOptOuts_Date_Belly")
+            .IsUnique();
+
+        var floorTagLock = modelBuilder.Entity<DailyFloorTagLock>();
+        floorTagLock.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        floorTagLock.HasIndex(entity => new { entity.ScheduleDate, entity.BranchId })
+            .HasDatabaseName("UQ_DailyFloorTagLocks_Date_Branch")
             .IsUnique();
     }
 }

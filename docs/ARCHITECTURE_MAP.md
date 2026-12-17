@@ -1,5 +1,10 @@
 # Codebase Architecture Map
 
+### December 17 Kitchen Live View & Read-Only TV Board
+
+- **Backend:** `LiveFloorSchema.cs` (idempotent `COL_LENGTH`/`OBJECT_ID` startup migration in `Program.cs`) adds 13 floor-tracking columns to `OrderItemSchedules` and creates `DailyFloorTagLocks`. `LiveFloorController.cs` (`GET /api/live-floor/day`, `POST /api/live-floor/lock-tags`, `POST /api/live-floor/unlock-tags`, `PATCH /api/live-floor/items/{scheduleId}/stage`) and `LiveFloorService.cs` enforce `AppRoles.Dispatch` (`Owner,Admin,Manager`), zero financial DTO properties, Kitchen View `P1..PN` priority parity, locked `P#` + lazy `R1..` rush tagging, fixed pit conflict checks (`409`), whole-pole loading, and multi-unit sibling summaries. `LogisticsService.cs` auto-advances floor schedules to `'Out'` whenever `RoutingStatus` transitions to `Delivered`.
+- **Web:** `useLiveFloor.ts` polls `/api/live-floor/day` every 10s with `keepPreviousData`. `DailySheetsPage.tsx` adds the `Live View` mode (`LiveFloorControllerTab.tsx` with native `<dialog>` Pit Picker & Lock confirmation) and `📺 TV Board` launcher without modifying `Edit Mode`/`Clean View`/exports. `App.tsx` mounts `/daily-sheets/tv` (`LiveTvBoardPage.tsx` → `LiveTvBoardView.tsx`) outside `RootLayout` with Screen Wake Lock and 1s countdown ticks.
+
 ### December 17 Mobile Slots tab
 
 - `lechon-system-mobile/src/components/MainShell.tsx` renders 4 bottom tabs (`Orders`, `Slots`, `New POS`, `Drawer`) for `AppRoles.Operations` (`Owner`, `Admin`, `Manager`, `Cashier`) and manages optional `prefillSlot` (`{ date, time?, key }`) handoffs from `SlotsScreen` to `PosScreen` without resetting unrelated POS drafts.
