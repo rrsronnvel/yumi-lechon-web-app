@@ -1,6 +1,8 @@
 import { canViewFinancialTotals } from "@/utils/roles";
 import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
+import { WalkInBadge } from "@/components/WalkInBadge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { useAuth } from "@/context/AuthContext";
@@ -10,8 +12,10 @@ import {
 } from "@/hooks/useManifest";
 import { toast } from "sonner";
 import { isWalkInOrder } from "@/utils/walkIn";
+import { isPersonalFbOrder } from "@/utils/personalFb";
 import { compareDownpaymentsByEventDate, getDownpaymentEventDate, getDownpaymentPaidAt, isTentativeDownpayment } from "@/utils/downpaymentEvents";
 import { Search } from "lucide-react";
+import { BulkRemitDpModal } from "./BulkRemitDpModal";
 
 type DownpaymentFilter =
   | "all"
@@ -123,6 +127,7 @@ export function DownpaymentTrackerTab({
   // Default filter pill is [ ⏳ Unremitted ]
   const [filter, setFilter] = useState<DownpaymentFilter>("unremitted");
   const [visibleCount, setVisibleCount] = useState<number>(30);
+  const [bulkRemitOpen, setBulkRemitOpen] = useState(false);
   const toggleRemittance = useToggleDownpaymentRemittanceMutation();
 
   useEffect(() => {
@@ -307,6 +312,15 @@ export function DownpaymentTrackerTab({
               advance booking
             </p>
           </div>
+          {user?.role === "Owner" && (
+            <Button
+              type="button"
+              onClick={() => setBulkRemitOpen(true)}
+              disabled={!payableItems.some((item) => !item.isDraft && !getIsRemitted(item))}
+            >
+              ✓ Bulk Mark Remitted
+            </Button>
+          )}
           {/* Quick Filter Pills */}
           <div className="flex flex-wrap items-center gap-1.5">
             {filters.map((f) => {
@@ -387,7 +401,9 @@ export function DownpaymentTrackerTab({
                 visibleItems.map((item) => {
                   const method = getDpMethod(item);
                   const cash = isStoreCounterCash(item);
-                  const source = item.bookingSource?.trim() || (isWalkIn(item) ? "Walk-in" : "Source not recorded");
+                  const source = item.bookingSource?.trim();
+                  const hasSourceBadge = isWalkInOrder({ source, customerName: source ? undefined : item.customerName }) ||
+                    isPersonalFbOrder({ source });
                   const rowKey = item.paymentLogId
                     ? `log-${item.paymentLogId}`
                     : `order-${item.orderId}`;
@@ -416,6 +432,8 @@ export function DownpaymentTrackerTab({
                             <span className="font-bold text-stone-900 group-hover:text-amber-800 transition-colors">
                               {item.customerName}
                             </span>
+                            <WalkInBadge source={item.bookingSource} customerName={item.customerName} />
+                            <PersonalFbBadge source={item.bookingSource} />
                             {!cash && (
                               <Badge variant="outline" className="rounded-full border-sky-300 bg-sky-50 px-2 py-0.2 text-[11px] font-semibold text-sky-900">
                                 📱 {method}
@@ -439,9 +457,11 @@ export function DownpaymentTrackerTab({
                             <span className="font-mono font-bold text-amber-900/80 group-hover:underline">
                               #{reference}
                             </span>
-                            <Badge variant="outline" className="border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] text-indigo-800">
-                              {source}
-                            </Badge>
+                            {!hasSourceBadge && (
+                              <Badge variant="outline" className="border-indigo-200 bg-indigo-50 px-1.5 py-0 text-[10px] text-indigo-800">
+                                {source || "Source not recorded"}
+                              </Badge>
+                            )}
                             {cash && (
                               <Badge variant="outline" className="border-amber-300 bg-amber-50 px-1.5 py-0 text-[10px] text-amber-900">
                                 🏪 Cash @ Store
@@ -594,6 +614,7 @@ export function DownpaymentTrackerTab({
           </div>
         )}
       </Card>
+      {user?.role === "Owner" && bulkRemitOpen && <BulkRemitDpModal onClose={() => setBulkRemitOpen(false)} />}
     </div>
   );
 }

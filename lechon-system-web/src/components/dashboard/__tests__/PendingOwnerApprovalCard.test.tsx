@@ -11,6 +11,7 @@ it("shows the order schedule, DP channel, balance, freebies and Owner actions", 
   const view = vi.fn();
   const order = {
     id: 7, orderId: 7, orderReference: "121426-007", customerName: "Luz Reyes",
+    source: "Personal FB Account",
     targetDeliveryTime: "2026-12-14T10:00:00", riderDepartureTime: "2026-12-14T09:00:00",
     fulfillment: 1, deliveryAddress: "Carmona", downpayment: 1000, downpaymentMethod: "GCash",
     balanceDue: 13465, grandTotal: 14465, deliveryFee: 465, itemsSummary: "1x M, 2x Belly 3kg",
@@ -21,7 +22,7 @@ it("shows the order schedule, DP channel, balance, freebies and Owner actions", 
     await act(async () => root.render(
       <PendingOwnerApprovalCard order={order} canConfirm isConfirming={false} onConfirm={confirm} onView={view} />,
     ));
-    for (const text of ["#121426-007 · Luz Reyes", "₱14,465", "Dec 14 · 10:00 AM", "🛵 Dep: 9:00 AM",
+    for (const text of ["#121426-007 · Luz Reyes", "👤 PERSONAL FB", "₱14,465", "Dec 14 · 10:00 AM", "🛵 Dep: 9:00 AM",
       "💵 DP: ₱1,000 · GCash", "₱13,465 Due", "Delivery · Carmona", "2x Belly 3kg", "Belly Bundle · 🎁 1x Sarsa + 1x Dinuguan"]) {
       expect(container.textContent).toContain(text);
     }

@@ -31,6 +31,10 @@ public class ExpenseRecordDto
     public DateTime CreatedAt { get; set; }
 }
 
+public sealed record CreateExpenseBatchRequest(List<UpsertExpenseRequest?>? Items);
+
+public sealed record CreateExpenseBatchResult(int CreatedCount, decimal TotalAmount, List<ExpenseRecordDto> Items);
+
 public class ExpenseCategoryBreakdownDto
 {
     public string Category { get; set; } = string.Empty;

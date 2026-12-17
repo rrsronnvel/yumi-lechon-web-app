@@ -39,4 +39,19 @@ public class DownpaymentTrackerItemDto
     public string? RemittedBy { get => DpRemittedBy; set => DpRemittedBy = value; }
 }
 
-public sealed record UnverifiedDigitalDpStatusDto(int UnverifiedDigitalDpCount, int? LatestPaymentLogId);
+public sealed record UnverifiedDigitalDpStatusDto(int UnverifiedDigitalDpCount, int? LatestPaymentLogId)
+{
+    public int? LatestUnverifiedStaffPaymentLogId { get; init; }
+    public int? LatestStaffPaymentLogId { get; init; }
+}
+
+public sealed record BulkDownpaymentRemitRequest(DateOnly CutoffDate, string ChannelScope);
+
+public sealed record BulkDownpaymentRemitResult(
+    int MatchedInstallmentCount,
+    int MatchedOrderCount,
+    decimal TotalAmount,
+    decimal CashAmount,
+    decimal DigitalAmount,
+    DateOnly CutoffDate,
+    string ChannelScope);

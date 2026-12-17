@@ -1,6 +1,11 @@
 import { isRunningInExpoGo } from 'expo';
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform } from 'react-native';
+import { useAuth } from '../context/AuthContext';
+import { getActiveToken, getApiEnvironment } from '../services/apiClient';
+import { claimNewStaffDigitalDp } from '../utils/digitalDpAlert';
+import type { UnverifiedDigitalDpStatus } from './useFloorAction';
 
 type NotificationsModule = typeof import('expo-notifications');
 
@@ -44,26 +49,21 @@ const showTestNotificationFallback = () => {
 };
 
 interface UseNotificationsOptions {
-  isAuthenticated: boolean;
-  isOwner: boolean;
   pendingOwnerConfirmations: number;
   rushDefrostIds: string[];
-  latestUnverifiedDigitalDpId: number | null | undefined;
-  openDownpaymentTracker: () => void;
+  digitalDpStatus: UnverifiedDigitalDpStatus | undefined;
 }
 
 export const useNotifications = ({
-  isAuthenticated,
-  isOwner,
   pendingOwnerConfirmations,
   rushDefrostIds,
-  latestUnverifiedDigitalDpId,
-  openDownpaymentTracker,
+  digitalDpStatus,
 }: UseNotificationsOptions) => {
+  const { isAuthenticated, isOwner, token, apiEnv } = useAuth();
+  const queryClient = useQueryClient();
   const [hasPermission, setHasPermission] = useState(false);
   const [usesInAppFallback, setUsesInAppFallback] =
     useState(IS_ANDROID_EXPO_GO);
-  const latestDigitalDp = useRef<number | undefined>(undefined);
   const previousOwnerCount = useRef<number | null>(null);
   const previousRushIds = useRef<Set<string> | null>(null);
 
@@ -197,20 +197,22 @@ export const useNotifications = ({
   }, [hasPermission, isOwner, pendingOwnerConfirmations]);
 
   useEffect(() => {
-    if (!isAuthenticated || !isOwner) {
-      latestDigitalDp.current = undefined;
-      return;
-    }
-    if (latestUnverifiedDigitalDpId === undefined) return;
-    const paymentId = latestUnverifiedDigitalDpId ?? 0;
-    if (latestDigitalDp.current !== undefined && paymentId > latestDigitalDp.current) {
-      Alert.alert('New digital downpayment', 'A digital downpayment is ready for Owner verification.', [
-        { text: 'Later', style: 'cancel' },
-        { text: 'DP & Walk-In Tracker', onPress: openDownpaymentTracker },
-      ]);
-    }
-    latestDigitalDp.current = Math.max(latestDigitalDp.current ?? 0, paymentId);
-  }, [isAuthenticated, isOwner, latestUnverifiedDigitalDpId, openDownpaymentTracker]);
+    const isNew = claimNewStaffDigitalDp(queryClient, isAuthenticated && isOwner ? token : null, apiEnv, digitalDpStatus);
+    if (!isNew || !hasPermission) return;
+
+    // The shell banner stays visible in POS. This optional OS notification
+    // can arrive without taking focus from an order or its receipt.
+    void loadNotificationsModule().then((notifications) => {
+      if (getActiveToken() !== token || getApiEnvironment() !== apiEnv) return;
+      return notifications?.scheduleNotificationAsync({
+        content: {
+          title: 'New digital downpayment',
+          body: 'A staff payment is ready for verification in DP & Walk-In Tracker.',
+        },
+        trigger: null,
+      }).catch(() => undefined);
+    });
+  }, [apiEnv, digitalDpStatus, hasPermission, isAuthenticated, isOwner, queryClient, token]);
 
   useEffect(() => {
     const currentRushIds = new Set(rushDefrostIds);

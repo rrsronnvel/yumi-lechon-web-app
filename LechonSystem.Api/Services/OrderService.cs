@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using Microsoft.EntityFrameworkCore;
 using LechonSystem.Api.Data;
@@ -25,6 +26,7 @@ namespace LechonSystem.Api.Services
         private readonly SalesAdminService _salesAdmins;
 
         private string CurrentUser => UserIdentityHelper.ResolveDisplayName(_httpContextAccessor.HttpContext?.User);
+        private string? CurrentRole => _httpContextAccessor.HttpContext?.User.FindFirst(ClaimTypes.Role)?.Value;
 
         private static string NormalizeAuditText(string? value) =>
             string.IsNullOrWhiteSpace(value) ? string.Empty : value.Trim();
@@ -552,7 +554,8 @@ namespace LechonSystem.Api.Services
                     Provider = PaymentChannels.ToProvider(order.DownpaymentMethod),
                     PaymentMethod = order.DownpaymentMethod,
                     Amount = order.Downpayment,
-                    Status = PaymentStatus.Success
+                    Status = PaymentStatus.Success,
+                    RecordedByRole = CurrentRole
                 });
             }
 
@@ -1713,7 +1716,8 @@ namespace LechonSystem.Api.Services
                     Provider = PaymentChannels.ToProvider(order.DownpaymentMethod),
                     PaymentMethod = order.DownpaymentMethod,
                     Amount = additionalAmount,
-                    Status = PaymentStatus.Success
+                    Status = PaymentStatus.Success,
+                    RecordedByRole = CurrentRole
                 });
             }
 

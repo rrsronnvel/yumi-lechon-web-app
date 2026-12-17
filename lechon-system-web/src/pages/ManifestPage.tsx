@@ -36,6 +36,7 @@ import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDia
 import { backupRiderLabel, peso, type SplitMotoAssignment } from "@/utils/splitMoto";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import {
   Bike,
@@ -680,7 +681,12 @@ export default function ManifestPage() {
                 {openRiderShortages.map((shortage) => (
                   <li key={shortage.orderId} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs first:pt-0 last:pb-0">
                     <div className="min-w-0 break-words">
-                      {shortage.riderName} • #{shortage.orderReference || shortage.orderId} {shortage.customerName} • <strong>Owes {peso(shortage.shortageAmount)}</strong>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{shortage.riderName} • #{shortage.orderReference || shortage.orderId} {shortage.customerName}</span>
+                        <WalkInBadge source={shortage.source} customerName={shortage.customerName} />
+                        <PersonalFbBadge source={shortage.source} />
+                        <strong>{" • "}Owes {peso(shortage.shortageAmount)}</strong>
+                      </div>
                       {shortage.remittanceVarianceNote && <p className="mt-0.5 text-amber-900">{shortage.remittanceVarianceNote}</p>}
                     </div>
                     {canCollectRiderShortages && (
@@ -870,6 +876,7 @@ export default function ManifestPage() {
                                   customerName={drop.customerName}
                                   facebookName={drop.facebookName}
                                 />
+                                <PersonalFbBadge source={drop.source} />
                               </div>
                             </td>
                             <td className="px-3 py-2.5 whitespace-nowrap text-xs text-stone-700">

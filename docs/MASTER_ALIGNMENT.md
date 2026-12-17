@@ -8,6 +8,13 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 16 finance operations
+
+- In the Web Manifest and Mobile Drawer DP & Walk-In Tracker, the Owner can preview and mark unremitted advance installments and legacy deposits through an inclusive Philippine payment date. The preview splits cash and digital deposits. Each affected order keeps an audit entry.
+- The digital DP banner counts all unverified digital installments. Only new deposits recorded by Admin, Manager, or Cashier produce the Owner notification. Mobile uses an optional OS notification and keeps POS entry and receipts free of blocking digital DP prompts.
+- Owner and Accountant can paste receipt lines or separate description and amount columns in the Web Expense Ledger. The batch preview checks the receipt total and allows row edits before saving. The ledger starts in the current Philippine month, with a shortcut to the October 2026 import when the selected month is empty.
+- Report 4 uses the Report 1 order cohort. Payment channels sum to store collections. Store collections plus rider-retained delivery fees give gross customer payments. Store collections plus rider-retained fees and outstanding balances, less overpayments, reconcile to sales.
+
 ### December 15 POS, pricing and split motorcycle deliveries
 
 - Delivery orders with at least two whole lechons can use two motorcycle riders. Assign the backup in the Dossier, Drawer or Dispatch Planner. Kitchen View also lets Dispatch staff select a backup directly on the second of two heads once a lead is assigned. The order starts with one rider until staff make an explicit split.
@@ -181,6 +188,7 @@ Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 - Messenger parser specificity: whole-lechon sizes are evaluated in descending specificity: `S. Jumbo`, `Jumbo`, `XXL`, `XL`, `XXS`, `XS`, `Large`, `Medium`, `Small`. In particular, `X-Large`, `X Large`, and `Extra Large` resolve to `XL` before standalone `Large`/`L`. Real Messenger labels such as Deliver/Delivery/Address/Location, compact Cp#/Contact#/Phone/Mobile, combined date ranges, paid DP annotations, and `with 7 freebies` are supported.
 - Rider Sheet cash truth: the financial columns are `PRICE` (net lechon after discount), `ADD-ONS`, `DEL FEE`, `DOWN PAYMENT`, and `TO COLLECT`. `TO COLLECT` and the footer use `BalanceDue = max(0, LechonPrice + AddOnsTotal + DeliveryFee - Downpayment)`.
 - Walk-in paper-folder signal: an order is Walk-In when `Source == "Walk-in"` (case-insensitive) or Customer/FB Name contains `(WI)`. The prominent `🚶 WALK-IN (WI)` / print `[WI • WALK-IN]` marker appears across Daily Sheets, Manifest, Orders/dossiers, Logistics, Dashboard, and Mobile order/owner/remittance views.
+- Personal Facebook bookings use the violet `👤 PERSONAL FB` marker beside the customer in operational views and `[PERSONAL FB]` on Clean View and print sheets.
 - Manifest scheduling: Freelance Rider, Store Pickup, and Lalamove tables show `DATE / SCHEDULE` immediately after the customer, with delivery date and time on separate lines. Settlement DTOs carry both target delivery and rider departure timestamps.
 - Mobile-friendly image export: Daily Dispatch Planner provides `📸 Save as Image`, backed by the hidden clean-sheet renderer and `html-to-image` at UHD density on a white background. It exports the complete active Kitchen/Rider table without mobile clipping and always downloads `Yumi-Lechon-{activeTab}-{date}-4K.png`; native sharing is intentionally bypassed so Messenger cannot skip its HD upload toggle.
 - Saved custom discount preservation: Hydration and form reset in `EditOrderForm.tsx` (Web) and `EditOrderModal.tsx` (Mobile) strictly preserve `order.discount`. The freebies mode watcher does not passively overwrite saved manual discounts upon opening. Freebie discount auto-calculation is strictly isolated to explicit user clicks of `[ 🚫 No Freebies ]` or `[ 🎁 Standard 7 Freebies ]`.

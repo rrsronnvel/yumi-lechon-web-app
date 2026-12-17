@@ -1,5 +1,6 @@
 import { hasRole, roleAccess, canViewFinancialTotals } from "@/utils/roles";
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo, useEffect } from "react";
+import { claimNewStaffDigitalDp } from "@/utils/digitalDpAlert";
 import { Link, useNavigate } from "react-router-dom";
 import apiClient from "@/services/apiClient";
 import { useAuth } from "@/context/AuthContext";
@@ -22,6 +23,7 @@ import { useMenuCategories } from "@/hooks/useCms";
 import { PendingOwnerApprovalCard } from "@/components/dashboard/PendingOwnerApprovalCard";
 import { attentionLabels, getAttentionUrgency } from "@/utils/orderAttention";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { OrderCalendarModal } from "@/components/dashboard/OrderCalendarModal";
 
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -76,7 +78,7 @@ const NON_CARCASS_ADDON_PATTERN =
 
 export default function DashboardPage() {
   const queryClient = useQueryClient();
-  const { user, isOwner } = useAuth();
+  const { user, isOwner, token, apiEnv } = useAuth();
   const canDispatch = hasRole(user?.role, roleAccess.dispatch);
   const showTotals = canViewFinancialTotals(user?.role);
   const navigate = useNavigate();
@@ -174,21 +176,12 @@ export default function DashboardPage() {
   const { data: pendingOwnerConfirmations = [] } =
     usePendingOwnerConfirmations();
   const { data: digitalDpStatus } = useUnverifiedDigitalDpStatus();
-  const latestDigitalDp = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!isOwner) {
-      latestDigitalDp.current = undefined;
-      return;
-    }
-    if (!digitalDpStatus) return;
-    const paymentId = digitalDpStatus.latestPaymentLogId ?? 0;
-    if (latestDigitalDp.current !== undefined && paymentId > latestDigitalDp.current) {
-      toast.info("New digital downpayment to verify", {
-        action: { label: "DP & Walk-In Tracker", onClick: () => navigate("/manifest?tab=downpayments") },
-      });
-    }
-    latestDigitalDp.current = Math.max(latestDigitalDp.current ?? 0, paymentId);
-  }, [digitalDpStatus, isOwner, navigate]);
+    if (!claimNewStaffDigitalDp(queryClient, isOwner ? token : null, apiEnv, digitalDpStatus)) return;
+    toast.info("New digital downpayment to verify", {
+      action: { label: "DP & Walk-In Tracker", onClick: () => navigate("/manifest?tab=downpayments") },
+    });
+  }, [apiEnv, digitalDpStatus, isOwner, navigate, queryClient, token]);
   const confirmOwnerMutation = useConfirmOwnerOrderMutation();
   const { data: inventoryBalances = [] } = useInventoryBalances();
   const { data: menuCategories = [] } = useMenuCategories();
@@ -509,12 +502,13 @@ export default function DashboardPage() {
                   <div>
                     <p className="font-semibold text-stone-900">
                       Order #{task.orderReference || task.orderId} - {task.customerName}
-                      <span className="ml-1.5 inline-flex align-middle">
+                      <span className="ml-1.5 inline-flex flex-wrap items-center gap-1 align-middle">
                         <WalkInBadge
                           source={task.source}
                           customerName={task.customerName}
                           facebookName={task.facebookName}
                         />
+                        <PersonalFbBadge source={task.source} />
                       </span>
                     </p>
                     <p className="text-xs text-stone-500">
@@ -738,12 +732,13 @@ export default function DashboardPage() {
                           </TableCell>
                           <TableCell className="font-semibold text-stone-900">
                             {item.customerName}
-                            <span className="ml-1.5 inline-flex align-middle">
+                            <span className="ml-1.5 inline-flex flex-wrap items-center gap-1 align-middle">
                               <WalkInBadge
                                 source={item.source}
                                 customerName={item.customerName}
                                 facebookName={item.facebookName}
                               />
+                              <PersonalFbBadge source={item.source} />
                             </span>
                           </TableCell>
                           <TableCell className="font-mono text-xs text-stone-700">
@@ -883,13 +878,14 @@ export default function DashboardPage() {
                             #{item.orderReference || item.orderId || item.id}
                           </TableCell>
                           <TableCell>
-                            <div className="font-semibold text-stone-900 flex items-center gap-2">
+                            <div className="font-semibold text-stone-900 flex flex-wrap items-center gap-2">
                               {item.customerName}
                               <WalkInBadge
                                 source={item.source}
                                 customerName={item.customerName}
                                 facebookName={item.facebookName}
                               />
+                              <PersonalFbBadge source={item.source} />
                               {item.isTrustedCustomer && (
                                 <Badge
                                   variant="outline"

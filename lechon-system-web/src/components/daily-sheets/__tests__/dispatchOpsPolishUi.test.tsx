@@ -26,6 +26,7 @@ const sampleOrderA: RoastingScheduleItem = {
   orderItemId: 701,
   orderReference: "120526-012",
   customerName: "Dennis Dumagdag",
+  source: "Personal FB Account",
   kitchenBranch: "CARMONA",
   fulfillment: 1,
   location: "Store Pickup",
@@ -57,6 +58,7 @@ const sampleOrderB: RoastingScheduleItem = {
   orderItemId: 702,
   orderReference: "120526-013",
   customerName: "Maria Clara",
+  source: "Business FB Page",
   location: "Carmona Estates, Cavite",
   isBelly: true,
   size: "Belly 3kg",
@@ -114,6 +116,7 @@ const sampleFreebiesData: FreebiesPrepResponseDto = {
       orderId: 1205,
       orderRef: "#123126-001",
       recipient: "Dennis Dumagdag",
+      source: "Personal FB Account",
       typeItem: "M (Whole)",
       fulfillmentType: "Delivery",
       routeDisplay: "🛵 Adrianne",
@@ -194,6 +197,57 @@ describe("Dispatch Ops Polish (Dec 06) — UI Verification", () => {
       check();
     });
   }
+
+  it.each(["Kitchen", "Rider View (Cash Splits)"])("shows the Personal FB source on %s screen, Clean View and Print/PDF", async (label) => {
+    const adapter = apiClient.defaults.adapter as AxiosAdapter;
+    const branch: KitchenCapacityDay["branch"] = {
+      id: 1, code: "CARMONA", name: "Carmona", totalPits: 14, safeBelliesPerPit: 3,
+      maxSqueezeBelliesPerPit: 4, postDepartureBufferMinutes: 0, earliestSalangTime: "03:00",
+      allowBellyPiggybackOnSmallMedium: true, isActive: true, isDefault: true,
+    };
+    const capacity: KitchenCapacityDay = {
+      date: "2026-12-05", mode: "Standard", isHalfDayHoliday: false, branch, activeBranches: [branch],
+      batches: [], timeBlocks: [], peakConcurrentPits: 0, jumboCount: 0, superJumboCount: 0,
+    };
+    apiClient.defaults.adapter = async (config) => config.url === "/kitchen-capacity/day"
+      ? { data: capacity, status: 200, statusText: "OK", headers: {}, config }
+      : adapter(config);
+    const print = vi.spyOn(window, "print").mockImplementation(() => {});
+    try {
+      await act(async () => root.render(
+        <QueryClientProvider client={queryClient}>
+          <AuthProvider>
+            <MemoryRouter initialEntries={["/daily-sheets?date=2026-12-05"]}><DailySheetsPage /></MemoryRouter>
+          </AuthProvider>
+        </QueryClientProvider>,
+      ));
+      if (label !== "Kitchen") {
+        const tab = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((button) => button.textContent?.trim() === label);
+        expect(tab).toBeDefined();
+        await act(async () => tab!.click());
+      }
+      const customerRow = () => [...container.querySelectorAll("tbody tr")].find((row) => row.textContent?.includes("Dennis Dumagdag"));
+      await waitFor(() => expect(customerRow()?.textContent).toContain("👤 PERSONAL FB"));
+      const business = [...container.querySelectorAll("tbody tr")].find((row) => row.textContent?.includes("Maria Clara"));
+      expect(business?.textContent).toBeDefined();
+      expect(business?.textContent).not.toContain("PERSONAL FB");
+
+      const printButton = container.querySelector<HTMLButtonElement>('[title="Print or Save as PDF"]');
+      expect(printButton).not.toBeNull();
+      await act(async () => printButton!.click());
+      expect(print).toHaveBeenCalledOnce();
+      const printSheet = container.querySelector("[data-export-header]")?.parentElement;
+      expect(printSheet?.textContent).toContain("[PERSONAL FB]");
+      expect(printSheet?.textContent).not.toContain("👤 PERSONAL FB");
+      await act(async () => { window.dispatchEvent(new Event("afterprint")); });
+      const clean = [...container.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Clean View");
+      expect(clean).toBeDefined();
+      await act(async () => clean!.click());
+      expect(customerRow()?.textContent).toContain("[PERSONAL FB]");
+    } finally {
+      print.mockRestore();
+    }
+  });
 
   it.each(["Rider View (Cash Splits)", "Freebies & Prep Sheet"])(
     "jumps from %s to the first pole row and spotlights the whole group",
@@ -492,6 +546,7 @@ describe("Dispatch Ops Polish (Dec 06) — UI Verification", () => {
       expect(container.querySelectorAll("[data-prep-card]")).toHaveLength(0);
       expect(container.querySelector("table")).not.toBeNull();
       expect(container.textContent).toContain("Dennis Dumagdag");
+      expect(container.textContent).toContain("[PERSONAL FB]");
       expect(container.textContent).toContain("Total Deliveries & Preps: 1");
     });
   });

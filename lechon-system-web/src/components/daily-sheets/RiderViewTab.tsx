@@ -19,6 +19,7 @@ import {
 } from "@/utils/freebiesHelper";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { getKitchenRosterRows, groupRiderRoster, rosterNeedsDownpayment } from "@/utils/dispatchRoster";
 import { formatDispatchLocation } from "@/utils/fulfillmentAddress";
@@ -322,6 +323,7 @@ export function RiderViewTab({
                         facebookName={item.facebookName}
                         clean={isCleanView}
                       />
+                      <PersonalFbBadge source={item.source} clean={isCleanView} />
                       {needsDpConfirmation && (
                         <span className="rounded border border-amber-500 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-950">
                           [⚠️ NO DP - CONFIRM FIRST]

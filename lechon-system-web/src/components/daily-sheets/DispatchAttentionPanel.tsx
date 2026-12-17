@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, Pencil } from "lucide-react";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
+import { WalkInBadge } from "@/components/WalkInBadge";
 import { Button } from "@/components/ui/button";
 import OrderDetailsModal from "@/components/ui/orders/OrderDetailsModal";
 import type { DailySheetAttentionDraft } from "@/hooks/useSchedules";
@@ -53,7 +55,11 @@ export function DispatchAttentionPanel({ drafts, dateLabel }: {
               <tr key={draft.orderId}>
                 <th scope="row" className="whitespace-nowrap px-3 py-2 font-mono font-bold">#{draft.orderReference}</th>
                 <td className="px-3 py-2">
-                  <div className="font-semibold">{draft.customerName}</div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                    <span>{draft.customerName}</span>
+                    <WalkInBadge source={draft.source} customerName={draft.customerName} facebookName={draft.facebookName} />
+                    <PersonalFbBadge source={draft.source} />
+                  </div>
                   {draft.facebookName && draft.facebookName.toLowerCase() !== draft.customerName.toLowerCase() && (
                     <div className="text-stone-600">{draft.facebookName}</div>
                   )}

@@ -10,6 +10,7 @@ import { DispatchExtrasBadge, DispatchHeadPill, DispatchSizeBadge } from "./Disp
 import { getPoleColorPalette } from "@/utils/poleColorPalette";
 import { Pencil } from "lucide-react";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { countKitchenRoster, getKitchenRosterRows, groupRiderRoster, kitchenPoleKey, kitchenRowKey, rosterNeedsDownpayment, type RenderedKitchenRow } from "@/utils/dispatchRoster";
 import { canSplitMoto, getHeadRider, namedRider, sameRider } from "@/utils/splitMoto";
@@ -601,6 +602,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
             facebookName={item.facebookName}
             clean={!isEdit}
           />
+          <PersonalFbBadge source={item.source} clean={isClean} />
           {needsDpConfirmation && (
             <span className="rounded border border-amber-500 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-950">
               [⚠️ NO DP - CONFIRM FIRST]

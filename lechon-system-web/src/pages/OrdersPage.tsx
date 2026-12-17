@@ -47,6 +47,7 @@ import { needsDownpayment } from "@/utils/orderAttention";
 import { useUpdateCustomerNotesMutation } from "@/hooks/useCustomers";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import apiClient from "@/services/apiClient";
 import { useAuth } from "@/context/AuthContext";
@@ -1108,6 +1109,7 @@ export default function OrdersPage() {
                           customerName={order.customerName}
                           facebookName={order.facebookName}
                         />
+                        <PersonalFbBadge source={order.source} />
                         {order.isTrustedCustomer && (
                           <Badge
                             variant="outline"
@@ -1518,6 +1520,7 @@ export default function OrdersPage() {
                     customerName={orderDetails?.customerName ?? selectedOrder?.customerName}
                     facebookName={orderDetails?.facebookName ?? selectedOrder?.facebookName}
                   />
+                  <PersonalFbBadge source={orderDetails?.source ?? selectedOrder?.source} />
                   {/* Semantic Status Pill */}
                   {orderDetails?.isDraft || selectedOrder?.isDraft ? (
                     <Badge
@@ -1691,6 +1694,7 @@ export default function OrdersPage() {
                             customerName={orderDetails.customerName}
                             facebookName={orderDetails.facebookName}
                           />
+                          <PersonalFbBadge source={orderDetails.source} />
                           {orderDetails.isTrustedCustomer && (
                             <Badge
                               variant="outline"

@@ -123,12 +123,14 @@ export const usePendingOwnerConfirmationsQuery = () => {
 export interface UnverifiedDigitalDpStatus {
   unverifiedDigitalDpCount: number;
   latestPaymentLogId: number | null;
+  latestUnverifiedStaffPaymentLogId?: number | null;
+  latestStaffPaymentLogId?: number | null;
 }
 
 export function useUnverifiedDigitalDpStatusQuery() {
-  const { isAuthenticated, isOwner } = useAuth();
+  const { isAuthenticated, isOwner, apiEnv } = useAuth();
   return useQuery({
-    queryKey: ["dashboard", "unverified-digital-dp"],
+    queryKey: ["dashboard", "unverified-digital-dp", apiEnv],
     enabled: isAuthenticated && isOwner,
     queryFn: async ({ signal }) => (await apiClient.get<UnverifiedDigitalDpStatus>(
       "/logistics/downpayments/unverified-digital-status", { signal },

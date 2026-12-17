@@ -6,6 +6,13 @@
 
 ---
 
+## December 16, 2026 finance operations
+
+- **Owner bulk DP remittance** is in Web Manifest and Mobile Drawer. Preview by Philippine payment cutoff and cash or digital scope. Submit stamps the matching installments, syncs fully remitted orders, and records a per-order audit.
+- **Web batch expenses** support smart receipt lines and two-column paste, with a copyable AI transcription prompt, editable rows, and a receipt-total check. The ledger opens in the current Philippine month. The October import remains 341 rows, with ₱245,677.00 COGS and ₱395,543.00 OPEX for ₱641,220.00 total. Accountant summary revenue and profit stay null.
+- **Report 4** now uses successful payment records and settlement references. Previously, a 30-minute booking heuristic misclassified installments and the Total Collected KPI used cached deposits plus drawer balances. In local `LechonSystemDb` for Dec 1–31, sales were ₱5,934,190 before and after. Advance payments went from ₱644,810 to ₱885,010, handover from ₱1,887,155 to ₱1,646,955, gross collected from ₱876,760 to ₱2,563,150, and remaining from ₱3,375,935 to ₱3,379,290. Channel totals were ₱2,531,965 both times and now equal store collections.
+- The local reconciliation is ₱2,531,965 store collections + ₱31,185 rider fees + ₱3,379,290 remaining − ₱8,250 overpayments = ₱5,934,190 sales.
+
 ## December 15, 2026 POS, pricing and split motorcycle deliveries
 
 - The POS success dialog fits narrow screens and gives immediate Messenger copy feedback. Delivery Configuration saves preserve the legacy no-freebies discount after removal of its separate CMS card.

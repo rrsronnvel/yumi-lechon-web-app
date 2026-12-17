@@ -26,7 +26,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { BulkExpensePasteModal } from "@/components/expenses/BulkExpensePasteModal";
+import { getPhilippineDateString } from "@/utils/dateNormalizer";
 import {
+  EXPENSE_PAYMENT_METHODS as PAYMENT_METHODS,
   ExpensePaymentMethod,
   ExpenseRecordDto,
   ExpenseUpsertRequest,
@@ -44,8 +47,6 @@ import {
   ExpenseCostType,
   categorizeExpense,
 } from "@/utils/expenseCategorizer";
-
-const PAYMENT_METHODS: ExpensePaymentMethod[] = ["Cash", "GCash", "Maya", "Bank Transfer"];
 
 const CATEGORY_COLORS: Record<ExpenseCostType, string> = {
   COGS: "#d97706",
@@ -136,14 +137,16 @@ interface ExpensesPageProps {
 }
 
 export default function ExpensesPage({ embedded = false, showLedger }: ExpensesPageProps = {}) {
-  const { isOwner } = useAuth();
+  const { isOwner, user } = useAuth();
+  const canBatchEnter = user?.role === "Owner" || user?.role === "Accountant";
   const ledgerVisible = showLedger ?? !embedded;
-  const [monthKey, setMonthKey] = useState("2026-11");
+  const [monthKey, setMonthKey] = useState(() => getPhilippineDateString().slice(0, 7));
+  const [batchOpen, setBatchOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<ExpenseCategory | "All">("All");
   const [costTypeFilter, setCostTypeFilter] = useState<ExpenseCostType | "All">("All");
   const [paymentFilter, setPaymentFilter] = useState<ExpensePaymentMethod | "All">("All");
   const [search, setSearch] = useState("");
-  const [draft, setDraft] = useState<EntryDraft>(() => makeBlankDraft("2026-11"));
+  const [draft, setDraft] = useState<EntryDraft>(() => makeBlankDraft(monthKey));
   const [categoryWasOverridden, setCategoryWasOverridden] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<EntryDraft | null>(null);
@@ -320,7 +323,7 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
           <Input
             type="month"
             value={monthKey}
-            onChange={(event) => setMonthKey(event.target.value || "2026-11")}
+            onChange={(event) => setMonthKey(event.target.value || getPhilippineDateString().slice(0, 7))}
             className="bg-white font-mono"
           />
         </label>
@@ -328,11 +331,11 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
 
       {!summaryQuery.isLoading &&
         !summaryQuery.isError &&
-        monthKey === "2026-11" &&
+        monthKey !== "2026-10" &&
         displayedGrandTotal === 0 && (
           <div className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 shadow-xs sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <p className="font-black">No November 2026 expenses have been encoded yet.</p>
+              <p className="font-black">No {monthLabel(monthKey)} expenses have been encoded yet.</p>
               <p className="mt-0.5 text-xs text-amber-800">
                 October contains the imported historical expense ledger and is available for review.
               </p>
@@ -512,12 +515,18 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
       )}
 
       {ledgerVisible && (
-        <section className="space-y-4" aria-label="Daily Expense Tracking Ledger">
+        <section className="min-w-0 space-y-4" aria-label="Daily Expense Tracking Ledger">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div>
               <h2 className="text-lg font-black text-stone-950">Daily Expense Tracking Ledger</h2>
               <p className="text-xs text-stone-500">Quick-entry presets and keyboard-friendly spreadsheet encoding.</p>
             </div>
+            <div className="flex flex-wrap gap-2">
+            {canBatchEnter && (
+              <Button type="button" onClick={() => setBatchOpen(true)} className="bg-amber-800 text-white hover:bg-amber-900">
+                📋 Bulk Paste / Batch Entry
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -528,6 +537,7 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
               {autoReclassify.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
               🪄 Auto-Fix Misclassified Categories
             </Button>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -554,8 +564,8 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
               <span className="font-mono text-xl font-black tabular-nums text-stone-950">{money(summary?.grandTotalOutflow)}</span>
             </div>
 
-            <form onSubmit={submitExpense} className="border-b border-stone-200 bg-stone-50 p-3 overflow-x-auto">
-              <div className="grid gap-2 min-w-[1080px] grid-cols-[132px_minmax(200px,1.6fr)_minmax(190px,1.3fr)_85px_85px_130px_130px_minmax(160px,1fr)_140px]">
+            <form onSubmit={submitExpense} className="border-b border-stone-200 bg-stone-50 p-3">
+              <div className="grid items-end gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-[minmax(135px,1fr)_minmax(210px,1.65fr)_minmax(186px,1.4fr)_70px_75px_minmax(130px,1fr)_minmax(120px,1fr)_minmax(125px,1fr)_130px]">
                 <FieldLabel label="Date">
                   <Input
                     type="date"
@@ -570,7 +580,7 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
                   label="Item / Description"
                   rightBadge={
                     detectedCategory ? (
-                      <span className={`inline-flex shrink-0 rounded-full px-1.5 py-0 text-[8px] font-bold ${categoryWasOverridden ? "bg-stone-200 text-stone-600" : "bg-emerald-100 text-emerald-800"}`}>
+                      <span className={`min-w-0 truncate rounded-full px-1.5 py-0 text-[8px] font-bold ${categoryWasOverridden ? "bg-stone-200 text-stone-600" : "bg-emerald-100 text-emerald-800"}`}>
                         {categoryWasOverridden ? "Manual · " : "Auto · "}{draft.category}
                       </span>
                     ) : null
@@ -649,8 +659,7 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
                   <Input value={draft.remarks} onChange={(event) => setDraft({ ...draft, remarks: event.target.value })} placeholder="Vendor / source" className="h-9 bg-white px-2 text-xs" />
                 </FieldLabel>
 
-                <div className="flex flex-col gap-1">
-                  <div className="h-4" />
+                <div>
                   <Button type="submit" disabled={createExpense.isPending} className="h-9 w-full gap-1.5 bg-[#C81E1E] text-xs font-bold text-white hover:bg-[#A81818] shadow-2xs">
                     {createExpense.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
                     Add Expense
@@ -659,6 +668,19 @@ export default function ExpensesPage({ embedded = false, showLedger }: ExpensesP
               </div>
               <p className="mt-2 text-[10px] text-stone-500">Press Enter anywhere in the row to save immediately. Category changes are preserved as manual overrides.</p>
             </form>
+            {canBatchEnter && batchOpen && (
+              <BulkExpensePasteModal
+                initialDate={getPhilippineDateString().startsWith(monthKey) ? getPhilippineDateString() : firstDateOfMonth(monthKey)}
+                onClose={() => setBatchOpen(false)}
+                onSaved={(receiptMonth) => {
+                  setMonthKey(receiptMonth);
+                  setSearch("");
+                  setCategoryFilter("All");
+                  setCostTypeFilter("All");
+                  setPaymentFilter("All");
+                }}
+              />
+            )}
 
             <div className="grid gap-2 border-b border-stone-200 bg-white p-3 sm:grid-cols-2 lg:grid-cols-5">
               <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search item, vendor, encoder…" className="h-9 text-xs" />
@@ -785,7 +807,7 @@ function FieldLabel({
   rightBadge?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-1">
       <div className="flex h-4 items-center justify-between gap-1">
         <span className="block truncate text-[9px] font-bold uppercase tracking-wider text-stone-500">
           {label}

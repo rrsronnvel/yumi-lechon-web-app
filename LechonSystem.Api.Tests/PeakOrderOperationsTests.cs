@@ -27,6 +27,46 @@ namespace LechonSystem.Api.Tests;
 
 public class PeakOrderOperationsTests
 {
+    [Fact]
+    public async Task PrepAttentionAndShortageRowsExposeTheBookingSource()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        const string source = "Personal FB Account";
+        var day = new DateTime(2026, 12, 17);
+        var booking = new Order
+        {
+            OrderReference = "PERSONAL-FB", Source = source, TargetDeliveryTime = day.AddHours(12),
+            Fulfillment = FulfillmentType.Delivery, DeliveryAddress = "Carmona",
+            RemittanceVariance = -50m, Downpayment = 100m, GrandTotal = 500m,
+            OrderItems = [new() { ItemCategoryId = 14, Quantity = 2 }]
+        };
+        var draft = new Order
+        {
+            OrderReference = "PERSONAL-DRAFT", Source = source, TargetDeliveryTime = day.AddHours(14),
+            IsDraft = true
+        };
+        fixture.Db.Orders.AddRange(booking, draft);
+        fixture.Db.KitchenPrepRequests.Add(new()
+        {
+            TargetDate = day, TargetTime = day.AddHours(9), Category = "Store Buffer", ItemsJson = """{"Sarsa":1}"""
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var prep = await fixture.Scheduling.GetFreebiesPrepSheetAsync(day);
+        var customerRow = Assert.Single(prep.Roster, row => row.OrderId == booking.Id);
+        Assert.Equal(source, customerRow.Source);
+        Assert.Equal("Delivery", customerRow.FulfillmentType);
+        Assert.Null(Assert.Single(prep.Roster, row => row.IsPrepRequest).Source);
+
+        var sheets = await fixture.Scheduling.GetDailySheetsAsync(day);
+        Assert.Equal(source, Assert.Single(sheets.NeedsAttentionDrafts, row => row.OrderId == draft.Id).Source);
+        Assert.Equal(source, Assert.Single(sheets.Items, row => row.OrderId == booking.Id).Source);
+        var logistics = new LogisticsService(fixture.Db, new SmsNotificationService(), new HttpContextAccessor(),
+            new InventoryService(fixture.Db), new SplitRiderService(fixture.Db));
+        Assert.Equal(source, Assert.Single(await logistics.GetOpenRiderShortagesAsync()).Source);
+        Assert.Equal(source, Assert.Single(await logistics.GetDownpaymentsAsync()).BookingSource);
+    }
+
     [Theory]
     [InlineData(14)]
     [InlineData(19)]

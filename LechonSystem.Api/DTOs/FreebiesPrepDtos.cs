@@ -145,6 +145,7 @@ public class FreebiePrepRosterRowDto
     public string Recipient { get; set; } = string.Empty; // Customer Name or Paluto Recipient
     public string? CustomerName { get; set; }
     public string? FacebookName { get; set; }
+    public string? Source { get; set; }
     public string TypeItem { get; set; } = string.Empty; // "1x L", "1x Belly 5kg", or "👥 Staff Meryenda"
     public string? Category { get; set; } // For Paluto: "Staff Meryenda", etc.
     public string FulfillmentType { get; set; } = string.Empty; // "Delivery", "Pickup", "Lalamove", "Internal"

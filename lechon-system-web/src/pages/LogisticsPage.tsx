@@ -22,6 +22,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Printer, CheckCircle2, UserCog, Truck } from "lucide-react";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 
 export default function LogisticsPage() {
@@ -167,6 +168,7 @@ export default function LogisticsPage() {
                             customerName={order.customerName}
                             facebookName={order.facebookName}
                           />
+                          <PersonalFbBadge source={order.source} />
                         </div>
                       </td>
                       <td className="p-4 max-w-xs truncate text-stone-600">{order.deliveryAddress || "Store Pickup"}</td>

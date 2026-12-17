@@ -257,6 +257,7 @@ export interface DailySheetAttentionDraft {
   orderReference: string;
   customerName: string;
   facebookName: string | null;
+  source?: string;
   contactNumber: string;
   itemsSummary: string;
   items: { name: string; quantity: number }[];

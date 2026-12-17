@@ -27,6 +27,7 @@ import {
 import { getApprovalCardDetails } from '../../utils/approvalCard';
 import { attentionLabels } from '../../utils/orderAttention';
 import WalkInBadge from './WalkInBadge';
+import PersonalFbBadge from './PersonalFbBadge';
 
 interface FloorActionViewProps {
   onSelectOrder: (orderId: number, action: 'details' | 'edit' | 'cancel') => void;
@@ -274,7 +275,8 @@ export default function FloorActionView({
                 <View style={styles.ownerRow}>
                   <View style={styles.ownerIdentity}>
                     <Text style={styles.ownerCustomer}>{details.title}</Text>
-                    <WalkInBadge {...item} />
+                    <WalkInBadge source={item.source} customerName={item.customerName} facebookName={item.facebookName} />
+                    <PersonalFbBadge source={item.source} />
                     <Text style={styles.ownerMeta}>{[item.facebookName, item.contactNumber].filter(Boolean).join(' · ')}</Text>
                   </View>
                   <View>
@@ -421,7 +423,8 @@ export default function FloorActionView({
                 <Text style={styles.orderReferenceText}>#{item.orderReference || item.orderId || item.id}</Text>
                 <View style={styles.customerRow}>
                   <Text style={styles.customerNameText}>{item.customerName}</Text>
-                  <WalkInBadge {...item} />
+                  <WalkInBadge source={item.source} customerName={item.customerName} facebookName={item.facebookName} />
+                  <PersonalFbBadge source={item.source} />
                   {Boolean(item.facebookName) && (
                     <Text style={styles.facebookNameText}>
                       💬 {item.facebookName}
@@ -574,7 +577,8 @@ export default function FloorActionView({
                 <View style={styles.rosterMiddleRow}>
                   <View style={styles.rosterCustomerLine}>
                     <Text style={styles.rosterCustomerName}>{item.customerName}</Text>
-                    <WalkInBadge {...item} />
+                    <WalkInBadge source={item.source} customerName={item.customerName} facebookName={item.facebookName} />
+                    <PersonalFbBadge source={item.source} />
                     {item.isTrustedCustomer && (
                       <View style={styles.vipBadge}>
                         <Text style={styles.vipBadgeText}>👑 VIP</Text>
@@ -688,6 +692,7 @@ const styles = StyleSheet.create({
   },
   ownerIdentity: {
     flex: 1,
+    minWidth: 0,
   },
   ownerCustomer: {
     color: '#1C1917',
@@ -1087,6 +1092,7 @@ const styles = StyleSheet.create({
   rosterCustomerLine: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
     marginBottom: 2,
   },

@@ -200,6 +200,7 @@ export interface RiderShortage {
   orderId: number;
   orderReference: string;
   customerName: string;
+  source?: string;
   riderName: string;
   expectedNetRemittance: number;
   actualRemittedAmount: number;
@@ -504,6 +505,42 @@ export const useSettleManualPaymentMutation = () => {
 export interface ToggleDownpaymentPayload {
   paymentLogId?: number | null;
   orderId: number;
+}
+
+export type BulkDpChannelScope = 'All' | 'Digital' | 'Cash';
+export type BulkDpRemitRequest = { cutoffDate: string; channelScope: BulkDpChannelScope };
+export type BulkDpRemitResult = BulkDpRemitRequest & {
+  matchedInstallmentCount: number;
+  matchedOrderCount: number;
+  totalAmount: number;
+  cashAmount: number;
+  digitalAmount: number;
+};
+
+export function useBulkDpRemitPreview(payload: BulkDpRemitRequest) {
+  return useQuery({
+    queryKey: ['downpayments', 'bulk-remit-preview', payload],
+    queryFn: async ({ signal }) =>
+      (await apiClient.post<BulkDpRemitResult>('/logistics/downpayments/bulk-remit/preview', payload, { signal })).data,
+    enabled: Boolean(payload.cutoffDate),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+}
+
+export function useBulkDpRemit() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (payload: BulkDpRemitRequest) =>
+      (await apiClient.post<BulkDpRemitResult>('/logistics/downpayments/bulk-remit', payload)).data,
+    onSuccess: async () => {
+      await Promise.all([
+        invalidateAllSettlementCaches(queryClient),
+        queryClient.invalidateQueries({ queryKey: ['downpayments'] }),
+      ]);
+    },
+  });
 }
 
 export const useToggleDownpaymentRemittanceMutation = () => {

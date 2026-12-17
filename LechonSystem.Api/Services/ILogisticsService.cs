@@ -20,6 +20,8 @@ namespace LechonSystem.Api.Services
         Task<bool> ConfirmLalamoveReleaseAsync(int orderId);
         Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync();
         Task<UnverifiedDigitalDpStatusDto> GetUnverifiedDigitalDpStatusAsync(CancellationToken cancellationToken);
+        Task<BulkDownpaymentRemitResult> PreviewBulkDownpaymentRemitAsync(BulkDownpaymentRemitRequest request, CancellationToken cancellationToken);
+        Task<BulkDownpaymentRemitResult> BulkRemitDownpaymentsAsync(BulkDownpaymentRemitRequest request, string ownerUsername, CancellationToken cancellationToken);
         Task<DownpaymentTrackerItemDto> ToggleDownpaymentRemittanceAsync(int orderId, string currentUser);
         Task<DownpaymentTrackerItemDto> TogglePaymentLogRemittanceAsync(int paymentLogId, string currentUser);
 

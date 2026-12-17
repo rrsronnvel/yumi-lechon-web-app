@@ -3,6 +3,7 @@ import apiClient from "@/services/apiClient";
 import type { ExpenseCategory, ExpenseCostType } from "@/utils/expenseCategorizer";
 
 export type ExpensePaymentMethod = "Cash" | "GCash" | "Maya" | "Bank Transfer";
+export const EXPENSE_PAYMENT_METHODS: ExpensePaymentMethod[] = ["Cash", "GCash", "Maya", "Bank Transfer"];
 
 export interface ExpenseRecordDto {
   id: number;
@@ -71,7 +72,7 @@ export interface ExpenseFilters {
 const expenseKeys = {
   all: ["expenses"] as const,
   list: (filters: ExpenseFilters) => ["expenses", "list", filters] as const,
-  summary: (year: number, month: number) => ["expenses", "summary", year, month] as const,
+  summary: (year: number, month: number) => ["expenses-summary", year, month] as const,
 };
 
 export function useExpenseRecords(filters: ExpenseFilters, enabled = true) {
@@ -108,7 +109,25 @@ export function useExpenseSummary(year: number, month: number) {
 
 function useInvalidateExpenses() {
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: expenseKeys.all });
+  return () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: expenseKeys.all }),
+    queryClient.invalidateQueries({ queryKey: ["expenses-summary"] }),
+  ]);
+}
+
+interface ExpenseBatchResult {
+  createdCount: number;
+  totalAmount: number;
+  items: ExpenseRecordDto[];
+}
+
+export function useCreateExpenseBatch() {
+  const invalidate = useInvalidateExpenses();
+  return useMutation({
+    mutationFn: async (items: ExpenseUpsertRequest[]) =>
+      (await apiClient.post<ExpenseBatchResult>("/expenses/batch", { items })).data,
+    onSuccess: invalidate,
+  });
 }
 
 export function useCreateExpense() {

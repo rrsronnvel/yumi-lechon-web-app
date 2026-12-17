@@ -77,6 +77,7 @@ export interface FreebiePrepRosterRowDto {
   recipient: string;
   customerName?: string | null;
   facebookName?: string | null;
+  source?: string | null;
   typeItem: string;
   category?: string | null;
   fulfillmentType: string;

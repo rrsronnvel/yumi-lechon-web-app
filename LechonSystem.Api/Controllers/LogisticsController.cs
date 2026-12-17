@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using System;
 using System.Collections.Generic;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using LechonSystem.Api.Services;
 using LechonSystem.Api.Models;
@@ -148,6 +149,38 @@ namespace LechonSystem.Api.Controllers
         {
             var downpayments = await _logisticsService.GetDownpaymentsAsync();
             return Ok(downpayments);
+        }
+
+        [HttpPost("downpayments/bulk-remit/preview")]
+        [Authorize(Roles = "Owner")]
+        public async Task<IActionResult> PreviewBulkDownpaymentRemit(
+            BulkDownpaymentRemitRequest request, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return Ok(await _logisticsService.PreviewBulkDownpaymentRemitAsync(request, cancellationToken));
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
+        }
+
+        [HttpPost("downpayments/bulk-remit")]
+        [Authorize(Roles = "Owner")]
+        public async Task<IActionResult> BulkRemitDownpayments(
+            BulkDownpaymentRemitRequest request, CancellationToken cancellationToken)
+        {
+            var username = User.FindFirstValue(ClaimTypes.Name) ?? User.FindFirstValue("username");
+            if (string.IsNullOrWhiteSpace(username)) return Forbid();
+            try
+            {
+                return Ok(await _logisticsService.BulkRemitDownpaymentsAsync(request, username, cancellationToken));
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { message = ex.Message });
+            }
         }
 
         [HttpPost("downpayments/logs/{paymentLogId}/toggle-remittance")]

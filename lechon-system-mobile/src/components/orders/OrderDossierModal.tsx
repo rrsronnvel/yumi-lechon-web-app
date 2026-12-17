@@ -42,6 +42,7 @@ import { describeSupportRider, supportRiderExpenseLabel } from '../../utils/ride
 import { getPhilippineDateString } from '../../utils/dateNormalizer';
 import { formatPeso } from '../../utils/riderRemittance';
 import WalkInBadge from './WalkInBadge';
+import PersonalFbBadge from './PersonalFbBadge';
 import RiderAssignmentPanel from './RiderAssignmentPanel';
 import RiderCashSettlementForm from './RiderCashSettlementForm';
 import { RiderVariancePill } from './RiderRemittanceFields';
@@ -641,14 +642,17 @@ export default function OrderDossierModal({
                 </View>
               )}
             </View>
-            <Text style={styles.customerNameTitle} numberOfLines={1}>
-              {activeOrder?.customerName || 'Customer Dossier'}
-            </Text>
-            <WalkInBadge
-              source={activeOrder?.source}
-              customerName={activeOrder?.customerName}
-              facebookName={activeOrder?.facebookName}
-            />
+            <View style={styles.headerCustomerRow}>
+              <Text style={styles.customerNameTitle} numberOfLines={1}>
+                {activeOrder?.customerName || 'Customer Dossier'}
+              </Text>
+              <WalkInBadge
+                source={activeOrder?.source}
+                customerName={activeOrder?.customerName}
+                facebookName={activeOrder?.facebookName}
+              />
+              <PersonalFbBadge source={activeOrder?.source} />
+            </View>
             {contactPhones.map((phone, index) => (
               <Text
                 key={`${phone}-${index}`}
@@ -2299,10 +2303,17 @@ const styles = StyleSheet.create({
     lineHeight: 16,
     fontWeight: '500',
   },
+  headerCustomerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   customerNameTitle: {
     fontSize: 18,
     fontWeight: '700',
     color: '#FFFFFF',
+    flexShrink: 1,
   },
   customerContactLine: {
     color: '#D6D3D1',
