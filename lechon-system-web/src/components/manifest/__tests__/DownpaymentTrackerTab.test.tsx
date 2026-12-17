@@ -64,12 +64,14 @@ describe("Downpayment tracker cash custody", () => {
       await filterBy("💵 Cash DP (Store Counter)");
       expect(rows()).toEqual([
         expect.stringMatching(/Business FB Page.*Cash @ Store/),
-        expect.stringMatching(/Personal FB Account.*Cash @ Store/),
+        expect.stringMatching(/Personal booking.*👤 PERSONAL FB.*Cash @ Store/),
         expect.stringMatching(/Other.*Cash @ Store/),
       ]);
 
       await filterBy("🚶 Walk-In Bookings");
       expect(rows()).toEqual([expect.stringContaining("Counter booking")]);
+      expect(rows()[0]).toContain("🚶 WALK-IN (WI)");
+      expect(rows()[0]).not.toContain("PERSONAL FB");
       expect(rows()[0]).toContain("📱 GCash");
       expect(rows()[0]).not.toContain("Cash @ Store");
     } finally {

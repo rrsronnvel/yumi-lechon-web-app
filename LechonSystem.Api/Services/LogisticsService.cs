@@ -2014,6 +2014,7 @@ namespace LechonSystem.Api.Services
                     OrderId = o.Id,
                     OrderReference = o.OrderReference,
                     CustomerName = o.CustomerName,
+                    Source = o.Source,
                     RiderName = !string.IsNullOrWhiteSpace(o.RiderSignedBy)
                         ? o.RiderSignedBy : o.DeliveryTrip != null ? o.DeliveryTrip.RiderName : "Unassigned",
                     ExpectedNetRemittance = (o.RiderRemittedAmount ?? o.HeldByStaffAmount ?? 0m) - o.RemittanceVariance,

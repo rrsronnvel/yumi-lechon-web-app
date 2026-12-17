@@ -43,12 +43,14 @@ import {
 } from '../hooks/useManifest';
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch';
 import WalkInBadge from '../components/orders/WalkInBadge';
+import PersonalFbBadge from '../components/orders/PersonalFbBadge';
 import OrderDossierModal from '../components/orders/OrderDossierModal';
 import { BulkRemitDpModal } from '../components/orders/BulkRemitDpModal';
 import RiderAssignmentPanel from '../components/orders/RiderAssignmentPanel';
 import RiderRemittanceFields, { RemittanceVarianceFields, RiderVariancePill } from '../components/orders/RiderRemittanceFields';
 import RiderShortageCollectionForm from '../components/orders/RiderShortageCollectionForm';
 import { isWalkInOrder } from '../utils/walkIn';
+import { isPersonalFbOrder } from '../utils/personalFb';
 import { isStoreCounterCash } from '../utils/paymentChannelHelper';
 import { isTentativeEvent, sortManifestItemsByDateAscending, type ManifestListItem } from '../utils/manifestDates';
 import { describeSupportRider, supportRiderExpenseLabel, type SupportRiderPlan } from '../utils/riderAssignment';
@@ -275,8 +277,9 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
   onToggle,
   isPending,
 }: DownpaymentRowCardProps) {
-  const source = item.bookingSource?.trim() ||
-    (isWalkInOrder({ customerName: item.customerName }) ? 'Walk-in' : 'Source not recorded');
+  const source = item.bookingSource?.trim();
+  const hasSourceBadge = isWalkInOrder({ source, customerName: source ? undefined : item.customerName }) ||
+    isPersonalFbOrder({ source });
   const method = item.paymentMethod || item.downpaymentMethod || 'Unspecified';
   const amount = Number(item.amount ?? item.downpaymentAmount ?? 0);
   const isRemitted = Boolean(item.isRemittedToOwner ?? item.isDpRemittedToOwner);
@@ -327,9 +330,13 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
         </Text>
       </View>
 
-      <Text style={styles.dpCustomerMode}>
-        {item.customerName} - {method.toLowerCase()}
-      </Text>
+      <View style={styles.customerBadgeRow}>
+        <Text style={styles.dpCustomerMode} numberOfLines={1}>
+          {item.customerName} - {method.toLowerCase()}
+        </Text>
+        <WalkInBadge source={item.bookingSource} customerName={item.customerName} />
+        <PersonalFbBadge source={item.bookingSource} />
+      </View>
       <Text style={styles.dpMetaText}>
         📅 Event: {eventDateStr} • Encoded by {encodedBy}
       </Text>
@@ -337,9 +344,11 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
         📞 {item.phoneNumber || 'No phone'}
       </Text>
       <View style={styles.rowCenterWrap}>
-        <View style={styles.dpBookingBadge}>
-          <Text style={styles.dpBookingBadgeText}>{source}</Text>
-        </View>
+        {!hasSourceBadge && (
+          <View style={styles.dpBookingBadge}>
+            <Text style={styles.dpBookingBadgeText}>{source || 'Source not recorded'}</Text>
+          </View>
+        )}
         {isCash && (
           <View style={[styles.dpBookingBadge, styles.dpCashBadge]}>
             <Text style={[styles.dpBookingBadgeText, styles.dpCashBadgeText]}>🏪 Cash @ Store</Text>
@@ -453,6 +462,7 @@ const Hop2RowCard = React.memo(function Hop2RowCard({
         customerName={item.customerName}
         facebookName={item.facebookName}
       />
+      <PersonalFbBadge source={item.source} />
       <ScheduleBadge targetDeliveryTime={item.targetDeliveryTime} />
       <RiderVariancePill
         expected={item.expectedNetRemittance ?? 0}
@@ -637,6 +647,7 @@ const RiderRowCard = React.memo(function RiderRowCard({
         customerName={drop.customerName}
         facebookName={drop.facebookName}
       />
+      <PersonalFbBadge source={drop.source} />
       <ScheduleBadge targetDeliveryTime={drop.targetDeliveryTime} />
       <Text style={styles.addressSubText} numberOfLines={1}>
         📍 {drop.deliveryAddress || 'Store Delivery'}
@@ -809,6 +820,7 @@ const PickupRowCard = React.memo(function PickupRowCard({
         customerName={pickup.customerName}
         facebookName={pickup.facebookName}
       />
+      <PersonalFbBadge source={pickup.source} />
       <ScheduleBadge targetDeliveryTime={pickup.targetDeliveryTime} />
       <Text style={styles.addressSubText}>
         📞 {pickup.contactNumber || 'N/A'} • 🏪{' '}
@@ -967,6 +979,7 @@ const LalamoveRowCard = React.memo(function LalamoveRowCard({ item, onViewOrder,
         customerName={item.customerName}
         facebookName={item.facebookName}
       />
+      <PersonalFbBadge source={item.source} />
       <ScheduleBadge targetDeliveryTime={item.targetDeliveryTime} />
       <Text style={styles.addressSubText}>
         📍 {item.deliveryAddress || 'Customer-booked pin'}
@@ -1038,7 +1051,11 @@ const RiderShortageRow = React.memo(function RiderShortageRow({
     <View style={styles.shortageRow}>
       <View style={styles.shortageRowText}>
         <Text style={styles.shortageRider}>{item.riderName} • Owes {formatPeso(item.shortageAmount)}</Text>
-        <Text style={styles.shortageDetail}>#{orderReference} {item.customerName}</Text>
+        <View style={styles.customerBadgeRow}>
+          <Text style={styles.shortageDetail}>#{orderReference} {item.customerName}</Text>
+          <WalkInBadge source={item.source} customerName={item.customerName} />
+          <PersonalFbBadge source={item.source} />
+        </View>
         {item.remittanceVarianceNote && <Text style={styles.shortageDetail}>{item.remittanceVarianceNote}</Text>}
       </View>
       <Pressable accessibilityRole="button" style={styles.shortageButton} onPress={() => onCollect(item)}>
@@ -3989,6 +4006,12 @@ const styles = StyleSheet.create({
     gap: 6,
     flex: 1,
   },
+  customerBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   monoOrderId: {
     fontSize: 14,
     fontWeight: '800',
@@ -5032,6 +5055,7 @@ const styles = StyleSheet.create({
     color: '#1C1917',
     fontSize: 15,
     fontWeight: '900',
+    flexShrink: 1,
   },
   dpMetaText: {
     color: '#57534E',

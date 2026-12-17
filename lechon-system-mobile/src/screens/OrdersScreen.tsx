@@ -24,6 +24,7 @@ import {
 import FloorActionView from '../components/orders/FloorActionView';
 import { needsDownpayment } from '../utils/orderAttention';
 import WalkInBadge from '../components/orders/WalkInBadge';
+import PersonalFbBadge from '../components/orders/PersonalFbBadge';
 import { getHeavyweightSize } from '../utils/kitchenCapacity';
 import { getVisibleOrders, ORDER_PAGE_SIZE } from '../utils/orderListWindow';
 
@@ -349,7 +350,6 @@ const OrderListCard = React.memo(function OrderListCard({
       ]}
       onPress={handlePress}
     >
-      {/* Top Row: #ID + Edited Pill + Customer Name + VIP Badge | Grand Total */}
       <View style={styles.cardTopRow}>
         <View style={styles.cardTopLeft}>
           <Text style={styles.monoOrderId}>#{item.orderReference || item.id}</Text>
@@ -363,19 +363,22 @@ const OrderListCard = React.memo(function OrderListCard({
               <Text style={styles.ownerReviewPillText}>⏳ Owner Review</Text>
             </View>
           )}
-          <Text style={styles.customerName} numberOfLines={1}>
-            {item.customerName}
-          </Text>
-          <WalkInBadge
-            source={item.source}
-            customerName={item.customerName}
-            facebookName={item.facebookName}
-          />
-          {item.isTrustedCustomer && (
-            <View style={styles.vipBadge}>
-              <Text style={styles.vipBadgeText}>👑 VIP</Text>
-            </View>
-          )}
+          <View style={styles.cardCustomerRow}>
+            <Text style={styles.customerName} numberOfLines={1}>
+              {item.customerName}
+            </Text>
+            <WalkInBadge
+              source={item.source}
+              customerName={item.customerName}
+              facebookName={item.facebookName}
+            />
+            <PersonalFbBadge source={item.source} />
+            {item.isTrustedCustomer && (
+              <View style={styles.vipBadge}>
+                <Text style={styles.vipBadgeText}>👑 VIP</Text>
+              </View>
+            )}
+          </View>
         </View>
 
         <Text style={styles.grandTotalText}>
@@ -1356,13 +1359,24 @@ const styles = StyleSheet.create({
   cardTopRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'flex-start',
   },
   cardTopLeft: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     flex: 1,
+    minWidth: 0,
     marginRight: 8,
+    gap: 6,
+  },
+  cardCustomerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: '100%',
     gap: 6,
   },
   monoOrderId: {
@@ -1431,6 +1445,7 @@ const styles = StyleSheet.create({
     color: '#92400E',
   },
   grandTotalText: {
+    flexShrink: 0,
     fontSize: 15,
     fontWeight: '800',
     color: '#1C1917',

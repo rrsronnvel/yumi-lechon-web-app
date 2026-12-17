@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import {
   useFreebiesPrep,
   useDeletePrepRequestMutation,
@@ -523,11 +524,12 @@ export function FreebiesPrepViewTab({
                 {row.orderRef}
               </span>
               <WalkInBadge
-                source={row.fulfillmentType}
+                source={row.source}
                 customerName={row.customerName ?? row.recipient}
                 facebookName={row.facebookName}
                 clean={isClean}
               />
+              <PersonalFbBadge source={row.source} clean={isClean} />
               {promoBadge && (
                 <span
                   className={

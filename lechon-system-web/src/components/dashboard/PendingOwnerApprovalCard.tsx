@@ -1,4 +1,5 @@
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { PendingOwnerConfirmationDto } from "@/hooks/useDashboard";
@@ -26,7 +27,8 @@ export function PendingOwnerApprovalCard({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="font-bold text-stone-950">{details.title}</h3>
-          <WalkInBadge {...order} />
+          <WalkInBadge source={order.source} customerName={order.customerName} facebookName={order.facebookName} />
+          <PersonalFbBadge source={order.source} />
           <div className="text-xs text-stone-600">{[order.facebookName, order.contactNumber].filter(Boolean).join(" · ")}</div>
         </div>
         <div className="shrink-0 text-right">

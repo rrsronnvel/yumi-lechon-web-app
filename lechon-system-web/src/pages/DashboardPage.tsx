@@ -23,6 +23,7 @@ import { useMenuCategories } from "@/hooks/useCms";
 import { PendingOwnerApprovalCard } from "@/components/dashboard/PendingOwnerApprovalCard";
 import { attentionLabels, getAttentionUrgency } from "@/utils/orderAttention";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { OrderCalendarModal } from "@/components/dashboard/OrderCalendarModal";
 
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
@@ -501,12 +502,13 @@ export default function DashboardPage() {
                   <div>
                     <p className="font-semibold text-stone-900">
                       Order #{task.orderReference || task.orderId} - {task.customerName}
-                      <span className="ml-1.5 inline-flex align-middle">
+                      <span className="ml-1.5 inline-flex flex-wrap items-center gap-1 align-middle">
                         <WalkInBadge
                           source={task.source}
                           customerName={task.customerName}
                           facebookName={task.facebookName}
                         />
+                        <PersonalFbBadge source={task.source} />
                       </span>
                     </p>
                     <p className="text-xs text-stone-500">
@@ -730,12 +732,13 @@ export default function DashboardPage() {
                           </TableCell>
                           <TableCell className="font-semibold text-stone-900">
                             {item.customerName}
-                            <span className="ml-1.5 inline-flex align-middle">
+                            <span className="ml-1.5 inline-flex flex-wrap items-center gap-1 align-middle">
                               <WalkInBadge
                                 source={item.source}
                                 customerName={item.customerName}
                                 facebookName={item.facebookName}
                               />
+                              <PersonalFbBadge source={item.source} />
                             </span>
                           </TableCell>
                           <TableCell className="font-mono text-xs text-stone-700">
@@ -875,13 +878,14 @@ export default function DashboardPage() {
                             #{item.orderReference || item.orderId || item.id}
                           </TableCell>
                           <TableCell>
-                            <div className="font-semibold text-stone-900 flex items-center gap-2">
+                            <div className="font-semibold text-stone-900 flex flex-wrap items-center gap-2">
                               {item.customerName}
                               <WalkInBadge
                                 source={item.source}
                                 customerName={item.customerName}
                                 facebookName={item.facebookName}
                               />
+                              <PersonalFbBadge source={item.source} />
                               {item.isTrustedCustomer && (
                                 <Badge
                                   variant="outline"

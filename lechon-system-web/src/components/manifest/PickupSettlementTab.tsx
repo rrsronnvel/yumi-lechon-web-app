@@ -16,6 +16,7 @@ import { QrSettlementModal } from "./QrSettlementModal";
 import { VerifyDigitalDepositModal } from "./VerifyDigitalDepositModal";
 import { toast } from "sonner";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { Store, RotateCcw, HandCoins, Search, Loader2 } from "lucide-react";
 
@@ -355,6 +356,7 @@ export function PickupSettlementTab({
                               customerName={pickup.customerName}
                               facebookName={pickup.facebookName}
                             />
+                            <PersonalFbBadge source={pickup.source} />
                           </div>
                           <span className="text-xs text-stone-500 font-mono">
                             {pickup.contactNumber || "—"}

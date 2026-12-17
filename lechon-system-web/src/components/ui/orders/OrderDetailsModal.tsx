@@ -12,6 +12,7 @@ import { isCashInStaffCustody } from "@/hooks/useManifest";
 import { usePromos } from "@/hooks/usePromos";
 import { RiderRemittanceDetails } from "@/components/manifest/RiderRemittanceDetails";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import {
   generateBookingConfirmation,
   TemplateOrderData,
@@ -364,13 +365,12 @@ export default function OrderDetailsModal({
                   <SheetTitle className="text-2xl font-black font-mono text-stone-900">
                     #{orderDetails?.orderReference || orderId}
                   </SheetTitle>
-                  {orderDetails && (
-                    <WalkInBadge
-                      source={orderDetails.source}
-                      customerName={orderDetails.customerName}
-                      facebookName={orderDetails.facebookName}
-                    />
-                  )}
+                  <WalkInBadge
+                    source={orderDetails?.source}
+                    customerName={orderDetails?.customerName}
+                    facebookName={orderDetails?.facebookName}
+                  />
+                  <PersonalFbBadge source={orderDetails?.source} />
                   {orderDetails?.isTrustedCustomer && (
                     <Badge
                       variant="outline"

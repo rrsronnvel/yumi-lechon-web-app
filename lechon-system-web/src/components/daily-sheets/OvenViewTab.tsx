@@ -2,6 +2,8 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import { isAxiosError } from "axios";
 import { Pencil } from "lucide-react";
 import { toast } from "sonner";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
+import { WalkInBadge } from "@/components/WalkInBadge";
 import { Button } from "@/components/ui/button";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
 import type { CapacityBlock } from "@/hooks/useKitchenCapacity";
@@ -232,7 +234,11 @@ const OvenRosterRow = memo(function OvenRosterRow({
         {longHold && <div className="text-[10px] font-semibold text-amber-800">Hold over 60 min</div>}
       </OvenTimeCell>
       <td className="break-words border-r border-slate-300 px-1.5 py-2 font-bold leading-tight text-slate-900">
-        {item.customerName || "-"}
+        <div className="flex flex-wrap items-center gap-1">
+          <span>{item.customerName || "-"}</span>
+          <WalkInBadge source={item.source} customerName={item.customerName} facebookName={item.facebookName} clean={isClean} />
+          <PersonalFbBadge source={item.source} clean={isClean} />
+        </div>
       </td>
       <DispatchRemarksCell item={item} isClean={isClean} onEdit={onEdit} />
       <DispatchLocationCell item={item} isStorePickup={isStorePickup} />

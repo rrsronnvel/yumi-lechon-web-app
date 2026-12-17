@@ -5,6 +5,7 @@ public class RiderShortageDto
     public int OrderId { get; set; }
     public string OrderReference { get; set; } = string.Empty;
     public string CustomerName { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
     public string RiderName { get; set; } = string.Empty;
     public decimal ExpectedNetRemittance { get; set; }
     public decimal ActualRemittedAmount { get; set; }

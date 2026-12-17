@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { SettlePickupModal } from "./SettlePickupModal";
 import { WalkInBadge } from "@/components/WalkInBadge";
+import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { Package, Eye, CheckCircle2, AlertCircle, Search } from "lucide-react";
 
@@ -239,6 +240,7 @@ export function LalamoveSettlementTab({
                               customerName={order.customerName}
                               facebookName={order.facebookName}
                             />
+                            <PersonalFbBadge source={order.source} />
                           </div>
                           {order.contactNumber && (
                             <div className="text-xs font-mono text-stone-500 truncate">

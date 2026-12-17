@@ -51,6 +51,7 @@ export interface RiderShortage {
   orderId: number;
   orderReference: string;
   customerName: string;
+  source?: string;
   riderName: string;
   shortageAmount: number;
   remittanceVarianceNote?: string | null;
