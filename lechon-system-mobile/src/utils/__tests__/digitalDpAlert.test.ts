@@ -162,6 +162,7 @@ async function start(allowNotifications = true) {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx }, 'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../context/AuthContext': context, '../screens/PosScreen': { __esModule: true, default: PosScreen },
     '../screens/OrdersScreen': { __esModule: true, default: 'OrdersScreen' },
+    '../screens/SlotsScreen': { __esModule: true, default: 'SlotsScreen' },
     '../screens/DrawerScreen': { __esModule: true, default: 'DrawerScreen' },
     '../utils/roles': roles, '../hooks/useNotifications': notificationHook,
     '../hooks/useFloorAction': {

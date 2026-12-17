@@ -1,5 +1,10 @@
 # Codebase Architecture Map
 
+### December 17 Mobile Slots tab
+
+- `lechon-system-mobile/src/components/MainShell.tsx` renders 4 bottom tabs (`Orders`, `Slots`, `New POS`, `Drawer`) for `AppRoles.Operations` (`Owner`, `Admin`, `Manager`, `Cashier`) and manages optional `prefillSlot` (`{ date, time?, key }`) handoffs from `SlotsScreen` to `PosScreen` without resetting unrelated POS drafts.
+- `lechon-system-mobile/src/screens/SlotsScreen.tsx`, `src/hooks/useOrderCalendar.ts`, `src/hooks/useKitchenCapacity.ts` (`useKitchenCapacityDayQuery`), and `src/utils/slotsHelper.ts` consume existing read-only `GET /api/kitchen-capacity/day` and `GET /api/dashboard/order-calendar` endpoints (`[Authorize(Roles = AppRoles.Operations)]`; zero backend changes) for Day Slots, size-fit evaluation (`fittingSizes`, Peak Oven, and `supports5Kg`-aware `zeroPitBellyOpenings`), collapsible 3 AM–8 PM hourly fire load, and Month Calendar views.
+
 ### December 16 finance operations
 
 - `POST /api/logistics/downpayments/bulk-remit/preview` and `POST /api/logistics/downpayments/bulk-remit` share the Tracker advance-payment filter and convert the inclusive Manila date into an exclusive UTC bound. The Owner-only write updates installment and parent remittance flags and writes per-order audits in a serializable transaction. Web and Mobile invalidate the Manifest and Dashboard caches, including the digital DP alert.
@@ -311,7 +316,8 @@
 - lechon-system-mobile/App.tsx: Root application entry point wrapping `SafeAreaProvider`, `QueryClientProvider`, `AuthProvider`, and `AuthGate`.
 - lechon-system-mobile/src/services/apiClient.ts: Axios client with persistent `expo-secure-store` JWT Bearer interceptor, 401 unauthorized listener, and live toggle between Cloud API (`https://ronnvel-001-site1.ktempurl.com/api`) and Local Android Emulator API (`http://10.0.2.2:5199/api`).
 - lechon-system-mobile/src/context/AuthContext.tsx: 12-hour shift session provider managing user identity, `isOwner` flag, and API environment state.
-- lechon-system-mobile/src/components/MainShell.tsx: Authenticated 3-tab mobile shell (`📋 Orders`, `➕ New POS`, `👑 Drawer`) with compact top shift HUD.
+- lechon-system-mobile/src/components/MainShell.tsx: Authenticated 4-tab mobile shell (`📋 Orders`, `📅 Slots`, `➕ New POS`, `👑 Drawer`) with compact top shift HUD and optional `prefillSlot` handoff to POS.
+- lechon-system-mobile/src/screens/SlotsScreen.tsx, src/hooks/useOrderCalendar.ts, and src/utils/slotsHelper.ts: Strictly read-only, zero-peso Day Slots checker (Peak/Standard waves, size-fit filtering with Peak Oven & Zero-Pit Belly support, collapsible 3 AM–8 PM hourly fire load) and Month Order Calendar parity view with `+ Book` handoff into `PosScreen`.
 - lechon-system-mobile/src/components/orders/OrderDossierModal.tsx: Slide-up customer dossier with customer/rider telemetry, Messenger receipt copier, editing/manual-payment/cancellation controls, full active-and-voided payment history, and an Owner-only mandatory-reason payment void confirmation overlay.
 - lechon-system-mobile/src/components/orders/EditOrderModal.tsx: Mobile editor with two-tier Draft/Time-TBD semantics, Lechon vs. zero-weight extras-only mode, 12-hour `hh:mm` + AM/PM target/rider controls with 9:00 AM, 10:30 AM, 11:30 AM, 12:00 PM, and 3:00 PM presets, and restructured 3-row Financials card (Row 1: Transit Pricing, Row 2: Courtesy Discount, Row 3: Read-only locked downpayment banner with payment channel pill).
 - lechon-system-mobile/src/components/orders/FloorActionView.tsx: Mobile Floor Action Hub displaying Section A (Action Required: Downpayment Radar with countdown badges, 1-tap Messenger reminder copier, multi-contact dialing selection alert for CP #1 / CP #2, and direct deposit logger) and Section B (Tonight's Defrost & Kitchen Prep Roster with Defrost Roster Carcass Bouncer strictly filtering out non-carcass add-ons and negative/zero weights, `[ 📋 Copy Defrost List ]` 1-tap clipboard generator, rush badges, carcass quantities, and bold monospace Tahi prep deadlines).

@@ -6,28 +6,75 @@ import { getRoastingDate, isCapacityBlocked, isKitchenDate, needsCapacityApprova
 interface KitchenBranch {
   code: string;
   name: string;
+  totalPits?: number;
   safeBelliesPerPit?: number;
   maxSqueezeBelliesPerPit: number;
+  peakOvenEnabled?: boolean;
+  peakOvenBellyCapacity?: number;
 }
 
 export interface KitchenBatch {
   departureRangeLabel?: string | null;
   batchCode: string;
   label: string;
+  startTime?: string;
+  endTime?: string;
   anchorTime: string;
   usedPits: number;
   maxPits: number;
+  wholeCount?: number;
+  bellyCount?: number;
   remainingPits: number;
   status: CapacityStatus;
+  bookingStatus?: 'Open' | 'Limited' | 'Full' | string;
+  pitsFreeForSlot?: number;
+  peakPitsDuringSlot?: number;
+  peakHourLabel?: string | null;
   piggybackedBellies?: number;
   overflowBellies?: number;
   spilloverPits?: number;
   fitsSummary?: string;
   fittingSizes?: string[];
   piggybackBellySlotsFree?: number;
+  nextOpenWave?: { salangTime: string; freePits: number } | null;
+  zeroPitBellySlots?: number;
+  peakOvenEnabled?: boolean;
+  ovenUsedBellies?: number;
+  ovenCapacityBellies?: number;
+  ovenRemainingBellies?: number;
   lockedPoleItems?: CapacityRosterItem[];
   standaloneBellies?: CapacityRosterItem[];
   bellyPoleItems?: CapacityRosterItem[];
+}
+
+export interface KitchenHourlyLoad {
+  hour: number;
+  label: string;
+  peakPitsUsed: number;
+  maxPits: number;
+  status: 'open' | 'busy' | 'atCap' | 'over';
+  endOfHourPits?: number;
+  clearsMidHour?: boolean;
+  midHourLowPits?: number | null;
+}
+
+export interface KitchenDayZeroPitBellyOpening {
+  sourceType: string;
+  availableCount: number;
+  hostSalangTime: string;
+  departureStart2To4Kg: string;
+  departureEnd2To4Kg: string;
+  departureStart5Kg: string;
+  departureEnd5Kg: string;
+  supports5Kg: boolean;
+  supports2To4Kg?: boolean;
+  poleLabel?: string | null;
+  sizeLabel: string;
+  memberCount: number;
+  safeCapacity: number;
+  activeHourStart: number;
+  overlappingHours: number[];
+  waveBatchCode?: string | null;
 }
 
 export interface SuggestedPiggybackHost {
@@ -69,12 +116,36 @@ export interface CapacityRosterItem {
   groupSummary?: string | null;
 }
 
-interface KitchenCapacityDay {
+export interface KitchenCapacityDay {
+  date?: string;
   mode: 'PeakHoliday' | 'Weekend' | 'Standard';
   isHalfDayHoliday: boolean;
+  isPeakWaveMode?: boolean;
   branch: KitchenBranch;
   activeBranches: KitchenBranch[];
   batches: KitchenBatch[];
+  peakConcurrentPits?: number;
+  jumboCount?: number;
+  superJumboCount?: number;
+  hourlyLoads?: KitchenHourlyLoad[];
+  zeroPitBellyOpenings?: KitchenDayZeroPitBellyOpening[];
+  totalZeroPitBellySlots?: number;
+}
+
+export function useKitchenCapacityDayQuery(date: string, branchCode?: string, enabled = true) {
+  return useQuery({
+    queryKey: ['kitchen-capacity', 'day', date, branchCode],
+    queryFn: async ({ signal }) =>
+      (
+        await apiClient.get<KitchenCapacityDay>('/kitchen-capacity/day', {
+          params: { date, branch: branchCode },
+          signal,
+        })
+      ).data,
+    enabled: enabled && isKitchenDate(date),
+    staleTime: 15_000,
+    retry: 1,
+  });
 }
 
 interface CapacityCartItem {
@@ -155,6 +226,14 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
     setApproval(null);
   }, []);
 
+  const selectBatch = useCallback(
+    (code: string | null, batchDate = date) => {
+      setSelectedBatch(code ? { code, date: batchDate } : null);
+      setApproval(null);
+    },
+    [date],
+  );
+
   return {
     day: day.data,
     kitchenDate,
@@ -176,10 +255,7 @@ export function useKitchenCapacity(options: UseKitchenCapacityOptions) {
     setApproved: (checked: boolean) => setApproval(checked ? { requestKey, reason: '' } : null),
     setReason: (reason: string) => setApproval((current) =>
       current?.requestKey === requestKey ? { ...current, reason } : current),
-    selectBatch: (code: string | null, batchDate = date) => {
-      setSelectedBatch(code ? { code, date: batchDate } : null);
-      setApproval(null);
-    },
+    selectBatch,
     resetSelection,
     refresh: () => {
       if (dayEnabled) void day.refetch();

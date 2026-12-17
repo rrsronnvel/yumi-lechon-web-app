@@ -6,6 +6,11 @@
 
 ---
 
+## December 17, 2026 Mobile Slots tab
+
+- `MainShell` adds a 4th bottom tab (`📋 Orders` | `📅 Slots` | `➕ New POS` | `👑 Drawer`) for `Owner`, `Admin`, `Manager`, and `Cashier`; `Accountant` stays on the Web-only notice.
+- `SlotsScreen` is strictly read-only with zero peso figures and pull-to-refresh on both **Day Slots** (date/quick chips, volume strip, size-check filters surfacing Peak Oven and 0-Extra-Pit belly fits, slot/wave cards, collapsible `3 AM – 8 PM` fire load) and **Month** (Web Order Calendar parity with `FULL` / `N Full` badges, inline slot & size breakdowns, `View Day Slots →`, and `+ Book` prefill into `New POS`). Both `GET /api/kitchen-capacity/day` and `GET /api/dashboard/order-calendar` already authorize `AppRoles.Operations`, so no backend edits were needed.
+
 ## December 16, 2026 finance operations
 
 - **Owner bulk DP remittance** is in Web Manifest and Mobile Drawer. Preview by Philippine payment cutoff and cash or digital scope. Submit stamps the matching installments, syncs fully remitted orders, and records a per-order audit.

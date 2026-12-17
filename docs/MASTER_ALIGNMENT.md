@@ -8,6 +8,12 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 17 Mobile Slots tab (read-only capacity & calendar)
+
+- `MainShell` adds a 4th bottom tab (`📋 Orders` | `📅 Slots` | `➕ New POS` | `👑 Drawer`) for `Owner`, `Admin`, `Manager`, and `Cashier` with visited-tab retention. `Accountant` remains isolated to the Web-only Expenses notice with Logout.
+- `SlotsScreen` is strictly read-only with zero peso or money figures and zero order/schedule mutations. **Day Slots** shows PH date navigation, quick date chips (`Today`, `Tomorrow`, upcoming `Dec 24`, `Dec 25`, `Dec 31`), conditional multi-branch switcher, day volume counts (`Whole · Bellies · Drafts` and peak pit load), size-check filter pills (`All`, `XXS–M`, `L–XL`, `XXL–S. Jumbo`, `Belly 2–4kg`, `Belly 5kg` highlighting Peak Oven and 0-Extra-Pit belly fits even when charcoal pits are `FULL`), glanceable slot/wave cards, and a collapsible `Hourly Fire Load (3 AM – 8 PM)` grid.
+- **Month** mirrors the Web Order Calendar (`GET /api/dashboard/order-calendar`) with monthly totals, `Peak` / `W` / `B` / `FULL` / `N Full` cells, inline slot status and size breakdowns, `View Day Slots →`, and `+ Book` / `+ Book This Date` handoffs that pre-fill `New POS` (`prefillSlot`) without resetting unrequested forms.
+
 ### December 16 finance operations
 
 - In the Web Manifest and Mobile Drawer DP & Walk-In Tracker, the Owner can preview and mark unremitted advance installments and legacy deposits through an inclusive Philippine payment date. The preview splits cash and digital deposits. Each affected order keeps an audit entry.
