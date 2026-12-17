@@ -102,6 +102,7 @@ type CategoryFilterType = 'whole' | 'belly' | 'addon';
 
 interface PosScreenProps {
   onNavigateToOrders?: () => void;
+  prefillSlot?: { date: string; time?: string; key: number } | null;
 }
 
 const TIME_PRESET_CHIPS = [
@@ -159,7 +160,7 @@ const normalizeItemsSummary = (value?: string | null): string =>
     .sort()
     .join('|');
 
-export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
+export default function PosScreen({ onNavigateToOrders, prefillSlot }: PosScreenProps) {
   const { isOwner } = useAuth();
   const { categories, isLoading: isCatalogLoading } = useCatalogCategories();
   const { data: balances = [] } = useInventoryBalances();
@@ -245,6 +246,27 @@ export default function PosScreen({ onNavigateToOrders }: PosScreenProps) {
     fulfillment, items: cartItems,
   });
   const selectedCapacityTiming = useRef<string | null>(null);
+  const lastPrefillKeyRef = useRef<number | null>(null);
+  const selectCapacityBatch = capacity.selectBatch;
+
+  useEffect(() => {
+    if (!prefillSlot || prefillSlot.key === lastPrefillKeyRef.current) return;
+    lastPrefillKeyRef.current = prefillSlot.key;
+    selectedCapacityTiming.current = null;
+    setIsDraft(false);
+    setTargetDate(prefillSlot.date);
+    selectCapacityBatch(null, prefillSlot.date);
+    if (prefillSlot.time) {
+      setIsTimeTbd(false);
+      const parts = to12HourParts(prefillSlot.time);
+      setTargetTime(parts.time);
+      setTargetPeriod(parts.period);
+      if (fulfillment === 2) {
+        setRiderDepartureTimeStr(parts.time);
+        setRiderDeparturePeriod(parts.period);
+      }
+    }
+  }, [prefillSlot, fulfillment, selectCapacityBatch]);
 
   const applyCapacitySlot = (slot: CapacitySlot) => {
     const nextTarget = to12HourParts(slot.targetTime.slice(11, 16));

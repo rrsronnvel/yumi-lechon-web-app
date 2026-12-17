@@ -1,9 +1,10 @@
 import { roleBadge } from "../utils/roles";
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Keyboard, StyleSheet, View, Text, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '../context/AuthContext';
 import OrdersScreen from '../screens/OrdersScreen';
+import SlotsScreen from '../screens/SlotsScreen';
 import PosScreen from '../screens/PosScreen';
 import DrawerScreen from '../screens/DrawerScreen';
 import {
@@ -13,7 +14,13 @@ import {
 } from '../hooks/useFloorAction';
 import { useNotifications } from '../hooks/useNotifications';
 
-type ActiveTab = 'orders' | 'pos' | 'drawer';
+type ActiveTab = 'orders' | 'slots' | 'pos' | 'drawer';
+
+export interface PrefillSlot {
+  date: string;
+  time?: string;
+  key: number;
+}
 
 function TabPanel({ active, children }: { active: boolean; children: React.ReactNode }) {
   return (
@@ -34,7 +41,9 @@ export default function MainShell() {
   const [{ activeTab, visited }, setTabs] = useState<{
     activeTab: ActiveTab;
     visited: Record<ActiveTab, boolean>;
-  }>({ activeTab: 'orders', visited: { orders: true, pos: false, drawer: false } });
+  }>({ activeTab: 'orders', visited: { orders: true, slots: false, pos: false, drawer: false } });
+  const [prefillSlot, setPrefillSlot] = useState<PrefillSlot | null>(null);
+  const prefillSeqRef = useRef(0);
   const { data: ownerConfirmations } = usePendingOwnerConfirmationsQuery();
   const { data: digitalDpStatus } = useUnverifiedDigitalDpStatusQuery();
   const [downpaymentOpenRequest, setDownpaymentOpenRequest] = useState(0);
@@ -52,6 +61,15 @@ export default function MainShell() {
       : { activeTab: tab, visited: { ...current.visited, [tab]: true } });
   }, []);
   const openOrders = useCallback(() => showTab('orders'), [showTab]);
+
+  const handleBookSlot = useCallback(
+    (slot: { date: string; time?: string }) => {
+      prefillSeqRef.current += 1;
+      setPrefillSlot({ ...slot, key: prefillSeqRef.current });
+      showTab('pos');
+    },
+    [showTab],
+  );
 
   const openDownpaymentTracker = useCallback(() => {
     setDownpaymentOpenRequest((count) => count + 1);
@@ -138,9 +156,14 @@ export default function MainShell() {
             />
           </TabPanel>
         )}
+        {visited.slots && (
+          <TabPanel active={activeTab === 'slots'}>
+            <SlotsScreen isActive={activeTab === 'slots'} onBookSlot={handleBookSlot} />
+          </TabPanel>
+        )}
         {visited.pos && (
           <TabPanel active={activeTab === 'pos'}>
-            <PosScreen onNavigateToOrders={openOrders} />
+            <PosScreen onNavigateToOrders={openOrders} prefillSlot={prefillSlot} />
           </TabPanel>
         )}
         {visited.drawer && (
@@ -150,7 +173,7 @@ export default function MainShell() {
         )}
       </View>
 
-      {/* Bottom Navigation Bar (3 Core Tabs) */}
+      {/* Bottom Navigation Bar (4 Core Tabs) */}
       <View style={styles.bottomNav}>
         <Pressable
           style={[
@@ -161,6 +184,7 @@ export default function MainShell() {
         >
           <Text style={styles.navTabIcon}>📋</Text>
           <Text
+            numberOfLines={1}
             style={[
               styles.navTabLabel,
               activeTab === 'orders' && styles.navTabLabelActive,
@@ -173,12 +197,32 @@ export default function MainShell() {
         <Pressable
           style={[
             styles.navTab,
+            activeTab === 'slots' && styles.navTabActive,
+          ]}
+          onPress={() => showTab('slots')}
+        >
+          <Text style={styles.navTabIcon}>📅</Text>
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.navTabLabel,
+              activeTab === 'slots' && styles.navTabLabelActive,
+            ]}
+          >
+            Slots
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={[
+            styles.navTab,
             activeTab === 'pos' && styles.navTabActive,
           ]}
           onPress={() => showTab('pos')}
         >
           <Text style={styles.navTabIcon}>➕</Text>
           <Text
+            numberOfLines={1}
             style={[
               styles.navTabLabel,
               activeTab === 'pos' && styles.navTabLabelActive,
@@ -197,6 +241,7 @@ export default function MainShell() {
         >
           <Text style={styles.navTabIcon}>👑</Text>
           <Text
+            numberOfLines={1}
             style={[
               styles.navTabLabel,
               activeTab === 'drawer' && styles.navTabLabelActive,
