@@ -351,6 +351,11 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     expect(container.textContent).toContain("Juan Dela Cruz");
     expect(container.textContent).not.toContain("₱");
 
+    // Clarified Pit 1..Pit 14 labels in mini pit bar (never P1..P14 pit headers)
+    expect(container.textContent).toContain("Pit 1");
+    expect(container.textContent).toContain("Pit 8");
+    expect(container.textContent).toContain("Pit 14");
+
     // 1. Advance Queued -> Tahi
     const startTahiBtn = findButton(/Start Tahi/i);
     expect(startTahiBtn).toBeTruthy();
@@ -373,10 +378,16 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     expect(container.textContent).toContain("Assign Fire Station for P2");
     expect(container.textContent).toContain("Load entire POLE A together");
 
-    const pit8Btn = findButton(/PIT 8/i);
+    const pitDialog = container.querySelector("dialog");
+    expect(pitDialog).toBeTruthy();
+    const pit8Btn = Array.from(pitDialog!.querySelectorAll("button")).find((btn) =>
+      /Pit 8/i.test(btn.textContent ?? ""),
+    );
     expect(pit8Btn?.disabled).toBe(true);
 
-    const pit4Btn = findButton(/PIT 4/i);
+    const pit4Btn = Array.from(pitDialog!.querySelectorAll("button")).find((btn) =>
+      /Pit 4/i.test(btn.textContent ?? ""),
+    );
     expect(pit4Btn?.disabled).toBe(false);
     await act(async () => {
       pit4Btn!.click();
@@ -412,16 +423,150 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     });
   });
 
-  it("LiveTvBoardView renders fixed 14-Pit grid, all stations, sibling-waiting badge, zero edit controls, and zero peso figures", async () => {
+  it("LiveFloorControllerTab supports 5-wave Dec 24 filtering, locked-pole grouping, search/pit bypass, and 4-wave Dec 25 half-day", async () => {
+    const dec24Response: LiveFloorDayResponse = {
+      ...sampleResponse,
+      scheduleDate: "2026-12-24",
+      items: [
+        {
+          ...sampleResponse.items[0],
+          scheduleId: 201,
+          tagCode: "P1",
+          customerName: "Early Dawn Customer",
+          customerFirstName: "Early",
+          scheduledDepartureTime: "2026-12-24T02:30:00", // pre-3 AM -> 7 AM wave
+          poleLabel: null,
+          poleGroupKey: null,
+        },
+        {
+          ...sampleResponse.items[1],
+          scheduleId: 202,
+          tagCode: "P2",
+          customerName: "Host TenAm",
+          customerFirstName: "Host",
+          scheduledDepartureTime: "2026-12-24T10:15:00", // 10 AM wave (pole host)
+          poleLabel: "POLE A",
+          poleGroupKey: "piggyback:99",
+          isBelly: false,
+        },
+        {
+          ...sampleResponse.items[2],
+          scheduleId: 203,
+          tagCode: "P3",
+          customerName: "Belly Straddler",
+          customerFirstName: "Belly",
+          scheduledDepartureTime: "2026-12-24T09:45:00", // raw 7 AM, but locked to 10 AM host -> stays in 10 AM!
+          poleLabel: "POLE A",
+          poleGroupKey: "piggyback:99",
+          isBelly: true,
+        },
+        {
+          ...sampleResponse.items[3],
+          scheduleId: 204,
+          tagCode: "P4",
+          customerName: "Afternoon Salang",
+          customerFirstName: "Afternoon",
+          scheduledDepartureTime: "2026-12-24T15:00:00", // 2 PM wave, on Pit 8
+          floorStage: "Salang",
+          assignedPitNumber: 8,
+        },
+        {
+          ...sampleResponse.items[5],
+          scheduleId: 205,
+          tagCode: "P5",
+          customerName: "Evening FivePm",
+          customerFirstName: "Evening",
+          scheduledDepartureTime: "2026-12-24T18:30:00", // 5 PM wave
+        },
+        {
+          ...sampleResponse.items[6],
+          scheduleId: 206,
+          tagCode: "P6",
+          customerName: "Late NocheBuena",
+          customerFirstName: "Late",
+          scheduledDepartureTime: "2026-12-24T21:00:00", // 8 PM wave
+        },
+      ],
+    };
+
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: dec24Response });
+    await mount(<LiveFloorControllerTab selectedDate="2026-12-24" branch="CARMONA" isOwnerOrAdmin />);
+
+    expect(findButton(/All Waves \(6\)/i)).toBeTruthy();
+    expect(findButton(/7 AM \(1\)/i)).toBeTruthy();
+    expect(findButton(/10 AM \(2\)/i)).toBeTruthy(); // host + straddling belly grouped together!
+    expect(findButton(/2 PM \(1\)/i)).toBeTruthy();
+    expect(findButton(/5 PM \(1\)/i)).toBeTruthy();
+    expect(findButton(/8 PM \(1\)/i)).toBeTruthy();
+
+    // Filter to 10 AM -> both pole members visible, others hidden
+    await act(async () => {
+      findButton(/10 AM \(2\)/i)!.click();
+    });
+    await flush();
+    expect(container.textContent).toContain("Host TenAm");
+    expect(container.textContent).toContain("Belly Straddler");
+    expect(container.textContent).not.toContain("Late NocheBuena");
+
+    // Anti-Lost-Order Guard 1: Searching finds order from 8 PM wave even while 10 AM wave is active
+    const searchInput = container.querySelector('input[type="search"]') as HTMLInputElement;
+    expect(searchInput).toBeTruthy();
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(searchInput, "NocheBuena");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+    expect(container.textContent).toContain("Late NocheBuena");
+
+    // Clear search
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(searchInput, "");
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await flush();
+
+    // Anti-Lost-Order Guard 2: Tapping occupied Pit 8 bypasses 10 AM wave to show 2 PM Salang roast
+    const pit8BarBtn = findButton(/^Pit 8/);
+    expect(pit8BarBtn).toBeTruthy();
+    await act(async () => {
+      pit8BarBtn!.click();
+    });
+    await flush();
+    expect(container.textContent).toContain("Afternoon Salang");
+
+    // Dec 25 half-day: hides 8 PM pill and folds 21:00 into 5 PM wave
+    const dec25Response: LiveFloorDayResponse = {
+      ...dec24Response,
+      scheduleDate: "2026-12-25",
+      items: dec24Response.items.map((item) => ({
+        ...item,
+        scheduledDepartureTime: item.scheduledDepartureTime?.replace("2026-12-24", "2026-12-25") ?? null,
+      })),
+    };
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: dec25Response });
+    await mount(<LiveFloorControllerTab selectedDate="2026-12-25" branch="CARMONA" isOwnerOrAdmin />);
+    expect(findButton(/8 PM \(/i)).toBeUndefined();
+    expect(findButton(/5 PM \(2\)/i)).toBeTruthy();
+  });
+
+  it("LiveTvBoardView renders 4x4 Salang grid with PIT 1-14 and col-span-2 Peak Oven, all stations, sibling-waiting badge, zero wave filters, zero edit controls, and zero peso figures", async () => {
     await mount(<LiveTvBoardView selectedDate="2026-12-20" branch="CARMONA" />);
 
     expect(container.textContent).toContain("LIVE KITCHEN BOARD");
     expect(container.textContent).not.toContain("₱");
+    expect(container.textContent).not.toContain("All Waves");
 
-    // Fixed 14-pit grid present
+    // 4x4 Salang grid with PIT 1..14 + col-span-2 Peak Oven card
+    const salangGrid = container.querySelector('[data-salang-grid="4x4"]');
+    expect(salangGrid).toBeTruthy();
+    expect(salangGrid?.className).toContain("sm:grid-cols-4");
+    expect(salangGrid?.querySelector('[data-salang-oven-card="true"]')?.className).toContain("col-span-2");
     expect(container.textContent).toContain("PIT 1");
     expect(container.textContent).toContain("PIT 8");
     expect(container.textContent).toContain("PIT 14");
+    expect(container.textContent).toContain("PEAK OVEN");
 
     // All station sections present
     expect(container.textContent).toContain("ONGOING TAHI");

@@ -27,6 +27,35 @@ import { isWalkInOrder } from "@/utils/walkIn";
 import { Button } from "@/components/ui/button";
 
 type StageFilter = "Active" | LiveFloorStage;
+type WaveFilter = "All" | "7AM" | "10AM" | "2PM" | "5PM" | "8PM";
+type WaveBucket = Exclude<WaveFilter, "All">;
+
+const WAVE_OPTIONS: ReadonlyArray<{ key: WaveBucket; label: string }> = [
+  { key: "7AM", label: "7 AM" },
+  { key: "10AM", label: "10 AM" },
+  { key: "2PM", label: "2 PM" },
+  { key: "5PM", label: "5 PM" },
+  { key: "8PM", label: "8 PM" },
+];
+
+function resolveItemRawWave(iso: string | null | undefined, isDec25: boolean): WaveBucket {
+  if (!iso) return "7AM";
+  const match = iso.match(/T(\d{2}):(\d{2})/);
+  if (!match) return "7AM";
+  const hour = Number(match[1]);
+  if (hour < 10) return "7AM";
+  if (hour < 14) return "10AM";
+  if (hour < 17) return "2PM";
+  if (isDec25 || hour < 20) return "5PM";
+  return "8PM";
+}
+
+function departureSortKey(iso?: string | null): number {
+  if (!iso) return Number.MAX_SAFE_INTEGER;
+  const match = iso.match(/T(\d{2}):(\d{2})/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  return Number(match[1]) * 60 + Number(match[2]);
+}
 
 interface LiveFloorControllerTabProps {
   selectedDate: string;
@@ -116,6 +145,7 @@ export function LiveFloorControllerTab({
   const stageMutation = useUpdateFloorStageMutation(selectedDate, branch);
 
   const [stageFilter, setStageFilter] = useState<StageFilter>("Active");
+  const [waveFilter, setWaveFilter] = useState<WaveFilter>("All");
   const [searchQuery, setSearchQuery] = useState("");
   const [pitFilter, setPitFilter] = useState<number | "OVEN" | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -151,16 +181,112 @@ export function LiveFloorControllerTab({
 
   const items = useMemo(() => data?.items ?? [], [data?.items]);
   const pitCount = data?.pitCount ?? 14;
-  const stageCounts = data?.stageCounts ?? {
-    queued: 0,
-    tahi: 0,
-    waitingForSalang: 0,
-    salang: 0,
-    packing: 0,
-    finished: 0,
-    out: 0,
-    activeTotal: 0,
-  };
+  const isDec25 = /-12-25$/.test(selectedDate);
+  const activeWaveFilter: WaveFilter = isDec25 && waveFilter === "8PM" ? "All" : waveFilter;
+  const visibleWaveOptions = useMemo(
+    () => (isDec25 ? WAVE_OPTIONS.filter((w) => w.key !== "8PM") : WAVE_OPTIONS),
+    [isDec25],
+  );
+
+  // Assign each roast a wave bucket, keeping locked-pole members grouped under their host / earliest member's wave
+  const waveByScheduleId = useMemo(() => {
+    const map = new Map<number, WaveBucket>();
+    const poleGroups = new Map<string, LiveFloorItem[]>();
+
+    for (const item of items) {
+      if (item.poleGroupKey) {
+        const list = poleGroups.get(item.poleGroupKey) ?? [];
+        list.push(item);
+        poleGroups.set(item.poleGroupKey, list);
+      } else {
+        map.set(item.scheduleId, resolveItemRawWave(item.scheduledDepartureTime, isDec25));
+      }
+    }
+
+    for (const members of poleGroups.values()) {
+      const sorted = [...members].sort((a, b) => {
+        if (a.isBelly !== b.isBelly) return a.isBelly ? 1 : -1;
+        return (
+          departureSortKey(a.scheduledDepartureTime) - departureSortKey(b.scheduledDepartureTime) ||
+          a.priorityIndex - b.priorityIndex
+        );
+      });
+      const canonicalWave = resolveItemRawWave(sorted[0]?.scheduledDepartureTime, isDec25);
+      for (const m of members) {
+        map.set(m.scheduleId, canonicalWave);
+      }
+    }
+
+    return map;
+  }, [items, isDec25]);
+
+  const waveActiveCounts = useMemo(() => {
+    const counts: Record<WaveFilter, number> = {
+      All: 0,
+      "7AM": 0,
+      "10AM": 0,
+      "2PM": 0,
+      "5PM": 0,
+      "8PM": 0,
+    };
+    for (const item of items) {
+      if (item.floorStage === "Out") continue;
+      counts.All += 1;
+      const w = waveByScheduleId.get(item.scheduleId) ?? "7AM";
+      counts[w] += 1;
+    }
+    return counts;
+  }, [items, waveByScheduleId]);
+
+  const waveScopedItems = useMemo(() => {
+    if (activeWaveFilter === "All") return items;
+    return items.filter((item) => waveByScheduleId.get(item.scheduleId) === activeWaveFilter);
+  }, [activeWaveFilter, items, waveByScheduleId]);
+
+  const stageCounts = useMemo(() => {
+    const counts = {
+      queued: 0,
+      tahi: 0,
+      waitingForSalang: 0,
+      salang: 0,
+      packing: 0,
+      finished: 0,
+      out: 0,
+      activeTotal: 0,
+    };
+    for (const item of waveScopedItems) {
+      switch (item.floorStage) {
+        case "Queued":
+          counts.queued += 1;
+          counts.activeTotal += 1;
+          break;
+        case "Tahi":
+          counts.tahi += 1;
+          counts.activeTotal += 1;
+          break;
+        case "WaitingForSalang":
+          counts.waitingForSalang += 1;
+          counts.activeTotal += 1;
+          break;
+        case "Salang":
+          counts.salang += 1;
+          counts.activeTotal += 1;
+          break;
+        case "Packing":
+          counts.packing += 1;
+          counts.activeTotal += 1;
+          break;
+        case "Finished":
+          counts.finished += 1;
+          counts.activeTotal += 1;
+          break;
+        case "Out":
+          counts.out += 1;
+          break;
+      }
+    }
+    return counts;
+  }, [waveScopedItems]);
 
   const pitOccupants = useMemo(() => {
     const map = new Map<number, LiveFloorItem[]>();
@@ -196,7 +322,13 @@ export function LiveFloorControllerTab({
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    // Anti-Lost-Order Guard: searching or tapping an occupied Pit bypasses active wave filtering
+    const bypassWave = q.length > 0 || pitFilter !== null;
     return items.filter((item) => {
+      if (!bypassWave && activeWaveFilter !== "All") {
+        if (waveByScheduleId.get(item.scheduleId) !== activeWaveFilter) return false;
+      }
+
       if (pitFilter === "OVEN") {
         if (!(item.floorStage === "Salang" && item.isPeakOvenFloor)) return false;
       } else if (typeof pitFilter === "number") {
@@ -216,7 +348,7 @@ export function LiveFloorControllerTab({
         (item.assignedRiderName ?? "").toLowerCase().includes(q)
       );
     });
-  }, [items, pitFilter, searchQuery, stageFilter]);
+  }, [activeWaveFilter, items, pitFilter, searchQuery, stageFilter, waveByScheduleId]);
 
   const secondsSinceUpdate = dataUpdatedAt > 0 ? Math.max(0, Math.floor((nowMs - dataUpdatedAt) / 1000)) : 0;
 
@@ -345,6 +477,56 @@ export function LiveFloorControllerTab({
           </div>
         </div>
 
+        {/* Wave / Batch Filter Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-[11px] font-black uppercase tracking-wider text-stone-500">
+            Wave / Batch:
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPitFilter(null);
+              setWaveFilter("All");
+            }}
+            className={`min-h-8 rounded-lg border px-2.5 py-1 text-xs font-extrabold transition-colors ${
+              activeWaveFilter === "All"
+                ? "border-amber-600 bg-amber-600 text-white"
+                : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+            }`}
+          >
+            All Waves ({waveActiveCounts.All})
+          </button>
+          {visibleWaveOptions.map((wave) => {
+            const active = activeWaveFilter === wave.key;
+            return (
+              <button
+                key={wave.key}
+                type="button"
+                onClick={() => {
+                  setPitFilter(null);
+                  setWaveFilter(wave.key);
+                }}
+                className={`min-h-8 rounded-lg border px-2.5 py-1 text-xs font-extrabold transition-colors ${
+                  active
+                    ? "border-amber-600 bg-amber-600 text-white"
+                    : "border-stone-200 bg-stone-50 text-stone-700 hover:bg-stone-100"
+                }`}
+              >
+                {wave.label} ({waveActiveCounts[wave.key]})
+              </button>
+            );
+          })}
+          {activeWaveFilter !== "All" && (
+            <button
+              type="button"
+              onClick={() => setWaveFilter("All")}
+              className="ml-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100"
+            >
+              Wave: {WAVE_OPTIONS.find((w) => w.key === activeWaveFilter)?.label} · Clear
+            </button>
+          )}
+        </div>
+
         {/* Stage Filter Pills */}
         <div className="flex flex-wrap items-center gap-1.5">
           {(
@@ -425,7 +607,7 @@ export function LiveFloorControllerTab({
                           : "border-emerald-200 bg-emerald-50 text-emerald-800 cursor-default"
                   }`}
                 >
-                  <span className="text-[10px] font-black leading-none">P{pit}</span>
+                  <span className="whitespace-nowrap text-[10px] font-black leading-none">Pit {pit}</span>
                   <span className="mt-0.5 truncate max-w-full text-[10px] font-extrabold leading-none">
                     {occupied ? occupants.map((o) => o.tagCode).join("+") : "Open"}
                   </span>
@@ -773,7 +955,7 @@ export function LiveFloorControllerTab({
                           : "border-emerald-300 bg-emerald-50 text-emerald-950 hover:border-emerald-500 hover:bg-emerald-100"
                     }`}
                   >
-                    <span className="text-sm font-black">PIT {pit}</span>
+                    <span className="text-sm font-black">Pit {pit}</span>
                     <span className="mt-0.5 truncate max-w-full text-[10px] font-bold">
                       {blocked
                         ? `${occupants[0].tagCode} (${occupants[0].customerFirstName})`

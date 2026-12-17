@@ -209,7 +209,6 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
   }, [items]);
 
   const occupiedPitCount = pitMap.size;
-  const showOvenStrip = Boolean(data?.peakOvenEnabled) || ovenItems.length > 0;
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-950 text-stone-100 select-none">
@@ -433,8 +432,8 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
             </div>
           </section>
 
-          {/* CENTER HERO (~50%): SALANG STATION (14 FIXED PITS + PEAK OVEN) */}
-          <section className="flex min-h-0 flex-col gap-2.5 lg:col-span-6">
+          {/* CENTER HERO (~50%): SALANG STATION (4x4 GRID: PIT 1..14 + PEAK OVEN) */}
+          <section className="flex min-h-0 flex-col lg:col-span-6">
             <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-amber-700/70 bg-stone-900/90 p-3">
               <div className="mb-2 flex items-center justify-between border-b border-stone-800 pb-1.5">
                 <h2 className="text-base font-black tracking-wide text-amber-300 uppercase">
@@ -445,19 +444,22 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                 </span>
               </div>
 
-              <div className="grid min-h-0 flex-1 grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7 xl:grid-rows-2">
+              <div
+                data-salang-grid="4x4"
+                className="grid min-h-0 flex-1 grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-rows-4"
+              >
                 {Array.from({ length: pitCount }, (_, idx) => idx + 1).map((pit) => {
                   const occupants = pitMap.get(pit) ?? [];
                   if (occupants.length === 0) {
                     return (
                       <div
                         key={pit}
-                        className="flex flex-col items-center justify-center rounded-xl border border-stone-800 bg-stone-950/70 p-2 text-center"
+                        className="flex flex-col items-center justify-center rounded-xl border border-stone-800 bg-stone-950/70 p-2.5 text-center"
                       >
-                        <div className="text-xs font-black tracking-wider text-stone-500">
+                        <div className="text-sm font-black tracking-wider text-stone-400">
                           PIT {pit}
                         </div>
-                        <div className="mt-1 rounded bg-stone-900 px-2 py-0.5 text-[11px] font-extrabold text-emerald-500/80">
+                        <div className="mt-1 rounded bg-stone-900 px-2.5 py-0.5 text-xs font-extrabold text-emerald-500/80">
                           OPEN
                         </div>
                       </div>
@@ -476,7 +478,7 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                   return (
                     <div
                       key={pit}
-                      className={`flex flex-col justify-between rounded-xl border-2 p-2 shadow-md ${
+                      className={`flex flex-col justify-between rounded-xl border-2 p-2.5 shadow-md ${
                         hasOverdue
                           ? "border-red-500 bg-red-950/85 ring-2 ring-red-500/50"
                           : hasSoon
@@ -484,41 +486,41 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                             : "border-emerald-500/70 bg-stone-950"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[11px] font-black text-amber-300">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="rounded bg-stone-800 px-2 py-0.5 text-xs font-black text-amber-300">
                           PIT {pit}
                         </span>
                         {poleLabel && (
-                          <span className="truncate rounded bg-teal-900 px-1.5 py-0.5 text-[10px] font-black text-teal-200">
+                          <span className="truncate rounded bg-teal-900 px-2 py-0.5 text-[11px] font-black text-teal-200">
                             {poleLabel}
                           </span>
                         )}
                       </div>
 
                       <div className="my-1 space-y-1">
-                        <div className="text-xl font-black leading-none tracking-tight text-white">
+                        <div className="text-2xl font-black leading-none tracking-tight text-white">
                           {occupants.map((o) => o.tagCode).join(" + ")}
                         </div>
                         <div className="flex flex-wrap gap-1">
                           {occupants.map((o) => (
                             <span
                               key={o.scheduleId}
-                              className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[11px] font-extrabold text-amber-200"
+                              className="rounded bg-amber-400/20 px-1.5 py-0.5 text-xs font-extrabold text-amber-200"
                             >
                               {o.sizeName}
                             </span>
                           ))}
                         </div>
-                        <div className="truncate text-xs font-bold text-stone-200">
+                        <div className="truncate text-sm font-extrabold text-stone-100">
                           {occupants.map((o) => o.customerFirstName).join(" / ")}
                         </div>
                       </div>
 
-                      <div className="space-y-0.5">
+                      <div className="space-y-1">
                         {countdowns.map(({ item, cd }) => (
                           <div
                             key={item.scheduleId}
-                            className={`rounded px-1.5 py-0.5 text-center text-xs font-black tabular-nums ${
+                            className={`rounded px-2 py-1 text-center text-xs font-black tabular-nums ${
                               cd.tone === "overdue"
                                 ? "bg-red-600 text-white animate-pulse"
                                 : cd.tone === "soon"
@@ -534,57 +536,65 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                     </div>
                   );
                 })}
-              </div>
-            </div>
 
-            {/* Peak Oven Strip Underneath */}
-            {showOvenStrip && (
-              <div className="shrink-0 rounded-xl border border-orange-700/70 bg-stone-900/90 p-2.5">
-                <div className="mb-1.5 flex items-center justify-between">
-                  <h2 className="text-sm font-black tracking-wide text-orange-300 uppercase">
-                    ♨️ PEAK OVEN ({ovenItems.length}/{data?.peakOvenCapacity ?? 10} BELLIES)
-                  </h2>
-                </div>
-                {ovenItems.length === 0 ? (
-                  <div className="text-xs font-semibold text-stone-500">Oven ready · 0 bellies loaded</div>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {ovenItems.map((item) => {
-                      const cd = getPullCountdown(item.estimatedPullTime, nowMs);
-                      return (
-                        <div
-                          key={item.scheduleId}
-                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 ${
-                            cd.tone === "overdue"
-                              ? "border-red-500 bg-red-950/80"
-                              : cd.tone === "soon"
-                                ? "border-amber-400 bg-amber-950/70"
-                                : "border-orange-700/60 bg-orange-950/50"
-                          }`}
-                        >
-                          <span className="text-sm font-black text-white">{item.tagCode}</span>
-                          <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[11px] font-bold text-orange-200">
-                            {item.sizeName}
-                          </span>
-                          <span className="text-xs font-bold text-stone-200">{item.customerFirstName}</span>
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-xs font-black tabular-nums ${
+                {/* Cells 15-16 (col-span-2 on Row 4): PEAK OVEN Card */}
+                <div
+                  data-salang-oven-card="true"
+                  className="col-span-2 flex min-h-0 flex-col rounded-xl border border-orange-700/70 bg-stone-950/90 p-2.5"
+                >
+                  <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 pb-1">
+                    <h3 className="text-xs font-black tracking-wide text-orange-300 uppercase">
+                      ♨️ PEAK OVEN ({ovenItems.length}/{data?.peakOvenCapacity ?? 10} BELLIES)
+                    </h3>
+                    <span className="rounded bg-orange-950/90 px-2 py-0.5 text-[10px] font-extrabold text-orange-200">
+                      {data?.peakOvenEnabled ? "ACTIVE" : "STANDBY"}
+                    </span>
+                  </div>
+                  {ovenItems.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center text-xs font-bold text-stone-500">
+                      {data?.peakOvenEnabled
+                        ? "Oven ready · 0 bellies loaded"
+                        : "Peak Oven standby · 0 bellies loaded"}
+                    </div>
+                  ) : (
+                    <div className="flex flex-1 flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5">
+                      {ovenItems.map((item) => {
+                        const cd = getPullCountdown(item.estimatedPullTime, nowMs);
+                        return (
+                          <div
+                            key={item.scheduleId}
+                            className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${
                               cd.tone === "overdue"
-                                ? "bg-red-600 text-white animate-pulse"
+                                ? "border-red-500 bg-red-950/80"
                                 : cd.tone === "soon"
-                                  ? "bg-amber-400 text-stone-950"
-                                  : "bg-emerald-900/80 text-emerald-200"
+                                  ? "border-amber-400 bg-amber-950/70"
+                                  : "border-orange-700/60 bg-orange-950/50"
                             }`}
                           >
-                            {cd.text}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                            <span className="text-sm font-black text-white">{item.tagCode}</span>
+                            <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[11px] font-bold text-orange-200">
+                              {item.sizeName}
+                            </span>
+                            <span className="text-xs font-bold text-stone-200">{item.customerFirstName}</span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[11px] font-black tabular-nums ${
+                                cd.tone === "overdue"
+                                  ? "bg-red-600 text-white animate-pulse"
+                                  : cd.tone === "soon"
+                                    ? "bg-amber-400 text-stone-950"
+                                    : "bg-emerald-900/80 text-emerald-200"
+                              }`}
+                            >
+                              {cd.text}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
-            )}
+            </div>
           </section>
 
           {/* RIGHT COLUMN (~25%): Packing & Handoff */}
