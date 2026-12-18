@@ -638,6 +638,68 @@ export const formatPromoBadge = (
   return `${code?.startsWith("DEC_") ? "🎄" : "🎁"} ${label || code}${customSuffix}`;
 };
 
+const normalizePromoPillComparisonText = (value?: string | null): string =>
+  String(value ?? "")
+    .replace(/\p{Extended_Pictographic}/gu, "")
+    .replace(/\uFE0F/g, "")
+    .replace(/[•–—]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+export const isDuplicatePromoSummaryBadge = (
+  promoBadge?: string | null,
+  freebiesSummary?: string | null,
+): boolean => {
+  const summaryNorm = normalizePromoPillComparisonText(freebiesSummary);
+  if (!summaryNorm) return true;
+  const badgeNorm = normalizePromoPillComparisonText(promoBadge);
+  if (!badgeNorm) return false;
+  if (summaryNorm === badgeNorm) return true;
+  if (
+    !/belly\s+freebies/i.test(summaryNorm) &&
+    /sarsa\s+only/.test(badgeNorm) &&
+    /sarsa\s+only/.test(summaryNorm)
+  ) {
+    const stripSarsa = (s: string) =>
+      s.replace(/-\s*\d+x\s*sarsa\s+only.*$/i, "").trim();
+    if (stripSarsa(badgeNorm) === stripSarsa(summaryNorm)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const resolveDossierPromoPills = (
+  promoBadge?: string | null,
+  freebiesSummary?: string | null,
+): { primaryPromoBadge: string | null; secondaryFreebiesSummary: string | null } => {
+  const trimmedBadge = promoBadge?.trim() || null;
+  const trimmedSummary = freebiesSummary?.trim() || null;
+  if (!trimmedBadge) {
+    return { primaryPromoBadge: null, secondaryFreebiesSummary: trimmedSummary };
+  }
+  if (!trimmedSummary) {
+    return { primaryPromoBadge: trimmedBadge, secondaryFreebiesSummary: null };
+  }
+  if (isDuplicatePromoSummaryBadge(trimmedBadge, trimmedSummary)) {
+    const summarySarsaMatch = trimmedSummary.match(/(\d+)x\s*sarsa\s+only/i);
+    const badgeSarsaMatch = trimmedBadge.match(/(\d+)x\s*sarsa\s+only/i);
+    const preferSummary =
+      summarySarsaMatch &&
+      badgeSarsaMatch &&
+      Number(summarySarsaMatch[1]) > Number(badgeSarsaMatch[1]);
+    return {
+      primaryPromoBadge: preferSummary ? trimmedSummary : trimmedBadge,
+      secondaryFreebiesSummary: null,
+    };
+  }
+  return {
+    primaryPromoBadge: trimmedBadge,
+    secondaryFreebiesSummary: trimmedSummary,
+  };
+};
+
 interface ManifestPromoInput {
   summary?: string | null;
   promoCode?: string | null;

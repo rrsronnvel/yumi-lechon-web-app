@@ -2,12 +2,13 @@ import { hasRole, roleAccess } from "@/utils/roles";
 import { getPhilippineDateString } from "@/utils/dateNormalizer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toPng } from "html-to-image";
 import { toast } from "sonner";
 import PrintLayout from "@/components/daily-sheets/PrintLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { KitchenViewTab } from "@/components/daily-sheets/KitchenViewTab";
+import { LiveFloorControllerTab } from "@/components/daily-sheets/LiveFloorControllerTab";
 import { OvenViewTab } from "@/components/daily-sheets/OvenViewTab";
 import { KitchenCapacityMonitor } from "@/components/daily-sheets/KitchenCapacityMonitor";
 import { DispatchAttentionPanel } from "@/components/daily-sheets/DispatchAttentionPanel";
@@ -36,11 +37,13 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Flame,
   Gift,
   Pencil,
   Printer,
   Sparkles,
   Truck,
+  Tv,
   UtensilsCrossed,
 } from "lucide-react";
 
@@ -151,7 +154,8 @@ export default function DailySheetsPage() {
   const isOwner = hasRole(user?.role, roleAccess.owner);
   const canEditSchedule = hasRole(user?.role, roleAccess.settings);
   const canAssignRiders = hasRole(user?.role, roleAccess.dispatch);
-  const [mode, setMode] = useState<"edit" | "clean">("edit");
+  const canUseLiveFloor = hasRole(user?.role, roleAccess.dispatch);
+  const [mode, setMode] = useState<"edit" | "clean" | "live">("edit");
   const [activeTab, setActiveTab] = useState<string>("kitchen");
   const [isStorePalutoOpen, setIsStorePalutoOpen] = useState(false);
   const [isSavingImage, setIsSavingImage] = useState(false);
@@ -178,7 +182,7 @@ export default function DailySheetsPage() {
   const { data: dailySheets } = useDailySheets(selectedDate);
   const attentionDrafts = dailySheets?.targetDate === selectedDate ? dailySheets.needsAttentionDrafts ?? [] : [];
   const peakDate = /-12-(24|25|31)$/.test(selectedDate);
-  const showCapacity = mode === "edit" || activeTab === "kitchen" || activeTab === "oven";
+  const showCapacity = mode !== "live" && (mode === "edit" || activeTab === "kitchen" || activeTab === "oven");
   const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, showCapacity || peakDate);
   const activeBranches = defaultCapacity.data?.activeBranches ?? [];
   const alternateBranch = activeBranches.find((branch) => branch.code === selectedBranch && !branch.isDefault)?.code;
@@ -491,11 +495,18 @@ export default function DailySheetsPage() {
         <div className="flex flex-col items-stretch justify-between gap-3 md:flex-row md:items-center">
           {mode === "edit" ? (
             <div className="flex min-w-0 items-center gap-3">
-              <img
-                src="/yumi-logo.png"
-                alt="Yumi's Lechon Logo"
-                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
-              />
+              <Link
+                to="/"
+                title="Back to Dashboard"
+                aria-label="Back to Dashboard"
+                className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                <img
+                  src="/yumi-logo.png"
+                  alt="Yumi's Lechon Logo"
+                  className="h-9 w-9 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
+                />
+              </Link>
               <div className="min-w-0">
                 <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight text-stone-900 sm:text-2xl">
                   <Sparkles className="h-5 w-5 text-amber-600" /> Daily Dispatch Planner
@@ -505,13 +516,41 @@ export default function DailySheetsPage() {
                 </p>
               </div>
             </div>
+          ) : mode === "live" ? (
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                to="/"
+                title="Back to Dashboard"
+                aria-label="Back to Dashboard"
+                className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                <img
+                  src="/yumi-logo.png"
+                  alt="Yumi's Lechon Logo"
+                  className="h-9 w-9 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
+                />
+              </Link>
+              <span className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-2.5 py-1 text-xs font-black uppercase tracking-wider text-white">
+                <Flame className="h-3.5 w-3.5" /> Live Kitchen Floor
+              </span>
+              <span className="text-xs font-medium text-stone-600">
+                Tablet floor controller • <span className="font-bold text-stone-800">{formattedDate}</span>
+              </span>
+            </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2.5">
-              <img
-                src="/yumi-logo.png"
-                alt="Yumi's Lechon Logo"
-                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
-              />
+              <Link
+                to="/"
+                title="Back to Dashboard"
+                aria-label="Back to Dashboard"
+                className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                <img
+                  src="/yumi-logo.png"
+                  alt="Yumi's Lechon Logo"
+                  className="h-9 w-9 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
+                />
+              </Link>
               <span className="inline-flex items-center gap-1.5 rounded bg-[#181312] px-2.5 py-1 text-xs font-black uppercase tracking-wider text-white">
                 <Camera className="h-3.5 w-3.5 text-amber-400" /> Clean Screenshot View
               </span>
@@ -564,29 +603,45 @@ export default function DailySheetsPage() {
               </div>
             )}
 
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={handlePrint}
-              disabled={isSavingImage}
-              className="h-8 border-stone-300 px-2.5 text-xs font-semibold"
-              title="Print or Save as PDF"
-            >
-              <Printer className="mr-1 h-3.5 w-3.5" /> Print / PDF
-            </Button>
+            {mode !== "live" && (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handlePrint}
+                  disabled={isSavingImage}
+                  className="h-8 border-stone-300 px-2.5 text-xs font-semibold"
+                  title="Print or Save as PDF"
+                >
+                  <Printer className="mr-1 h-3.5 w-3.5" /> Print / PDF
+                </Button>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={handleSaveAsImage}
-              disabled={isSavingImage}
-              className="h-8 border-indigo-300 bg-indigo-50 px-2.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
-              title="Save the full clean sheet as a high-resolution PNG"
-            >
-              {isSavingImage ? "Preparing PNG…" : "📸 Save as Image"}
-            </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleSaveAsImage}
+                  disabled={isSavingImage}
+                  className="h-8 border-indigo-300 bg-indigo-50 px-2.5 text-xs font-bold text-indigo-900 hover:bg-indigo-100"
+                  title="Save the full clean sheet as a high-resolution PNG"
+                >
+                  {isSavingImage ? "Preparing PNG…" : "📸 Save as Image"}
+                </Button>
+              </>
+            )}
+
+            {canUseLiveFloor && (
+              <a
+                href={`/daily-sheets/tv?date=${selectedDate}${kitchenBranch ? `&branch=${encodeURIComponent(kitchenBranch)}` : ""}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-stone-800 bg-stone-900 px-2.5 text-xs font-bold text-amber-300 shadow-xs hover:bg-stone-800"
+                title="Open full-screen read-only Kitchen TV Station Map in a new tab"
+              >
+                <Tv className="h-3.5 w-3.5" /> 📺 TV Board
+              </a>
+            )}
 
             {mode === "edit" && canEditSchedule && (
               <ScheduleUndoButton undoStack={undoStack} onPopUndo={popUndoEntry} />
@@ -610,7 +665,7 @@ export default function DailySheetsPage() {
                 type="button"
                 size="sm"
                 variant={mode === "clean" ? "default" : "ghost"}
-                onClick={() => setMode((current) => current === "clean" ? "edit" : "clean")}
+                onClick={() => setMode("clean")}
                 className={`h-7 px-2.5 text-xs font-bold ${
                   mode === "clean"
                     ? "bg-[#181312] text-white shadow-xs"
@@ -619,6 +674,21 @@ export default function DailySheetsPage() {
               >
                 <Camera className="mr-1 h-3.5 w-3.5" /> Clean View
               </Button>
+              {canUseLiveFloor && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={mode === "live" ? "default" : "ghost"}
+                  onClick={() => setMode("live")}
+                  className={`h-7 px-2.5 text-xs font-bold ${
+                    mode === "live"
+                      ? "bg-amber-600 text-white shadow-xs hover:bg-amber-700"
+                      : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900"
+                  }`}
+                >
+                  <Flame className="mr-1 h-3.5 w-3.5" /> Live View
+                </Button>
+              )}
             </div>
           </div>
         </div>
@@ -719,6 +789,13 @@ export default function DailySheetsPage() {
           </div>
         )}
 
+        {mode === "live" ? (
+          <LiveFloorControllerTab
+            selectedDate={selectedDate}
+            branch={kitchenBranch}
+            isOwnerOrAdmin={canEditSchedule}
+          />
+        ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           {mode === "edit" && (
             <TabsList className={`mx-auto mb-4 grid w-full min-w-0 max-w-4xl items-stretch ${showOven ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-1 rounded-xl bg-stone-200/60 p-2 sm:gap-2`}>
@@ -779,6 +856,7 @@ export default function DailySheetsPage() {
             />
           </TabsContent>
         </Tabs>
+        )}
       </div>
 
       {attentionDrafts.length > 0 && (

@@ -6,6 +6,17 @@
 
 ---
 
+## December 18, 2026 Paid-in-Full Upgrade Re-Open, PH Audit Timestamps & Live Floor / TV Polish
+
+- **Paid-in-Full Upgrade Lockout & Promo Pill:** `OrderService.UpdateOrderAsync`, `CalculateOperationalBalanceDue`, `GetOrderDetailsAsync`, `GetOrderDirectoryAsync`, and startup `ReopenStaleSettledOrdersAsync` re-open stale `"Settled"` orders when `GrandTotal > effectiveTotalPaid` (preserving genuinely settled Hop 2 COD Delivery orders and all prior `PaymentLogs`/`IsDpRemittedToOwner` flags); Web (`OrderDetailsModal.tsx`, `OrdersPage.tsx`) and Mobile (`OrderDossierModal.tsx`) use `resolveDisplayedBalanceDue` and `resolveDossierPromoPills` so `+ Record Payment` stays visible and single-option `Option 3` pills never duplicate.
+- **Audit Log `UTC` → `Asia/Manila` (`UTC+8`):** Audit/payment/remittance writers use `DateTime.UtcNow` and DTOs serialize explicit `DateTimeKind.Utc` (`Z`); Web and Mobile share deterministic Hermes-safe `philippineTimestamp.ts` (`UTC+8` math with missing-`Z` UTC normalization).
+- **Live View & TV Board Polish:** `PATCH /api/live-floor/items/{scheduleId}/stage` accepts validated `salangActualStartedAtUtc`; Pit Picker adds `Now`/`-5m`/`-10m`/`-15m`/`-30m` + editable PH `HH:mm` + `Fire Start → Est. Pull` preview; TV Board adds `🔔 READY TO PULL OFF FIRE` strip, per-pit/oven `🔔 COOKED — PULL NOW` banners, and persisted Web Audio `🔊 Alarm: ON/OFF` 3-note 30s repeating chime; `DailySheetsPage` header logo navigates to `/` (`Dashboard`).
+
+## December 17, 2026 Kitchen Live View & TV Board
+
+- `LiveFloorSchema.cs`, `LiveFloorService.cs`, and `LiveFloorController.cs` (`AppRoles.Dispatch`, zero peso fields) track roast units across `Queued → Tahi → WaitingForSalang → Salang → Packing → Finished → Out` with locked `P#` / rush `R1..` tags (`DailyFloorTagLocks`), fixed `1..14` pit conflict guard (`409`), Peak Oven support, 1-tap whole-pole loading, independent Belly pull-off, and automatic `'Out'` sync from `LogisticsService` when orders become `Delivered` (while kitchen `'Out'` never touches order status or cash custody).
+- `DailySheetsPage.tsx` adds **`Live View`** (`LiveFloorControllerTab.tsx`) and **`📺 TV Board`** (`/daily-sheets/tv` via `LiveTvBoardPage.tsx` + `LiveTvBoardView.tsx`, sidebar-free dark 3-column station map with 14-pit grid, 1s pull countdowns, sibling readiness badges, and Wake Lock) while keeping `Edit Mode`, `Clean View`, `Print / PDF`, and `4K PNG` exports untouched.
+
 ## December 17, 2026 Mobile Slots tab
 
 - `MainShell` adds a 4th bottom tab (`📋 Orders` | `📅 Slots` | `➕ New POS` | `👑 Drawer`) for `Owner`, `Admin`, `Manager`, and `Cashier`; `Accountant` stays on the Web-only notice.

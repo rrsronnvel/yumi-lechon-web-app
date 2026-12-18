@@ -42,6 +42,7 @@ import {
   type RiderShortage,
 } from '../hooks/useManifest';
 import { useDebouncedSearch } from '../hooks/useDebouncedSearch';
+import { formatPhilippineTimestamp } from '../utils/philippineTimestamp';
 import WalkInBadge from '../components/orders/WalkInBadge';
 import PersonalFbBadge from '../components/orders/PersonalFbBadge';
 import OrderDossierModal from '../components/orders/OrderDossierModal';
@@ -124,18 +125,15 @@ function formatTrackerDate(value?: string | null): string {
   });
 }
 
-function formatTrackerDateTime(value?: string | null): string {
-  if (!value) return '';
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return '';
-  return parsed.toLocaleString('en-PH', {
-    timeZone: 'Asia/Manila',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
+function formatTrackerPaidDate(value?: string | null): string {
+  return formatPhilippineTimestamp(value, {
+    dateOnly: true,
+    fallback: 'Date TBD',
   });
+}
+
+function formatTrackerDateTime(value?: string | null): string {
+  return formatPhilippineTimestamp(value, { assumeUtcIfNoZone: false });
 }
 
 function matchesManifestSearch(
@@ -291,7 +289,7 @@ const DownpaymentRowCard = React.memo(function DownpaymentRowCard({
       : `@${item.encodedBy}`
     : '@unknown';
 
-  const paidDateStr = formatTrackerDate(item.paidAt ?? item.createdAt);
+  const paidDateStr = formatTrackerPaidDate(item.paidAt ?? item.createdAt);
   const eventDateStr = isTentativeEvent(item)
     ? 'TBD / Tentative'
     : formatTrackerDate(item.eventDate ?? item.targetDeliveryTime);

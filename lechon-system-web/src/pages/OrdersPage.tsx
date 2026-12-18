@@ -69,8 +69,11 @@ import {
   formatPromoBadge,
   parsePromoCustomization,
   parsePromoSplits,
+  resolveDossierPromoPills,
   resolveOrderFreebiesSummary,
 } from "@/utils/freebiesHelper";
+import { resolveDisplayedBalanceDue } from "@/utils/orderBalance";
+import { formatPhilippineTimestamp } from "@/utils/philippineTimestamp";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -2108,53 +2111,60 @@ export default function OrdersPage() {
                     <h3 className="font-semibold text-lg border-b border-stone-200 pb-2 mb-3 text-stone-900">
                       Order Manifest
                     </h3>
-                    {(promoBadge || displayedFreebiesSummary) && (
-                      <div className="mb-3 flex flex-wrap gap-1.5">
-                        {promoBadge && (
-                          <Badge
-                            variant="outline"
-                            className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
-                              isDiscountPromo
-                                ? "bg-rose-50 text-rose-800 border-rose-300"
-                                : promoSplits.length > 0
-                                  ? "bg-amber-50 text-amber-950 border-amber-300"
-                                  : "bg-emerald-50 text-emerald-800 border-emerald-300"
-                            }`}
-                          >
-                            {promoBadge}
-                          </Badge>
-                        )}
-                        {promoSplits.map((split, idx) => (
-                          <Badge
-                            key={`${split.promoPackageCode}-${idx}`}
-                            variant="outline"
-                            className={`h-auto max-w-full whitespace-normal py-0.5 text-[11px] font-bold ${
-                              split.discountAmount > 0
-                                ? "bg-rose-50 text-rose-800 border-rose-300"
-                                : "bg-emerald-50 text-emerald-900 border-emerald-300"
-                            }`}
-                          >
-                            {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
-                            {split.rawInnards ? " • 🥩 Raw" : ""}
-                          </Badge>
-                        ))}
-                        {displayedFreebiesSummary && displayedFreebiesSummary !== promoBadge && (
-                          <Badge
-                            variant="outline"
-                            className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
-                              displayedFreebiesSummary.includes("🚫 No")
-                                ? "bg-rose-100 text-rose-800 border-rose-300"
-                                : displayedFreebiesSummary.includes("Raw Innards") ||
-                                    displayedFreebiesSummary.includes(":")
-                                  ? "bg-amber-100 text-amber-900 border-amber-300"
-                                  : "bg-emerald-100 text-emerald-800 border-emerald-300"
-                            }`}
-                          >
-                            {displayedFreebiesSummary}
-                          </Badge>
-                        )}
-                      </div>
-                    )}
+                    {(() => {
+                      const { primaryPromoBadge, secondaryFreebiesSummary } =
+                        resolveDossierPromoPills(promoBadge, displayedFreebiesSummary);
+                      if (!primaryPromoBadge && !secondaryFreebiesSummary && promoSplits.length === 0) {
+                        return null;
+                      }
+                      return (
+                        <div className="mb-3 flex flex-wrap gap-1.5">
+                          {primaryPromoBadge && (
+                            <Badge
+                              variant="outline"
+                              className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
+                                isDiscountPromo
+                                  ? "bg-rose-50 text-rose-800 border-rose-300"
+                                  : promoSplits.length > 0
+                                    ? "bg-amber-50 text-amber-950 border-amber-300"
+                                    : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                              }`}
+                            >
+                              {primaryPromoBadge}
+                            </Badge>
+                          )}
+                          {promoSplits.map((split, idx) => (
+                            <Badge
+                              key={`${split.promoPackageCode}-${idx}`}
+                              variant="outline"
+                              className={`h-auto max-w-full whitespace-normal py-0.5 text-[11px] font-bold ${
+                                split.discountAmount > 0
+                                  ? "bg-rose-50 text-rose-800 border-rose-300"
+                                  : "bg-emerald-50 text-emerald-900 border-emerald-300"
+                              }`}
+                            >
+                              {split.pigCount}× {split.promoPackageLabel || split.promoPackageCode}
+                              {split.rawInnards ? " • 🥩 Raw" : ""}
+                            </Badge>
+                          ))}
+                          {secondaryFreebiesSummary && (
+                            <Badge
+                              variant="outline"
+                              className={`h-auto max-w-full whitespace-normal break-words py-1 text-left font-semibold leading-snug ${
+                                secondaryFreebiesSummary.includes("🚫 No")
+                                  ? "bg-rose-100 text-rose-800 border-rose-300"
+                                  : secondaryFreebiesSummary.includes("Raw Innards") ||
+                                      secondaryFreebiesSummary.includes(":")
+                                    ? "bg-amber-100 text-amber-900 border-amber-300"
+                                    : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                              }`}
+                            >
+                              {secondaryFreebiesSummary}
+                            </Badge>
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="space-y-3">
                       {orderDetails.orderItems?.map(
                         (item, index: number) => (
@@ -2364,7 +2374,7 @@ export default function OrdersPage() {
                                       {Number(payment.amount || 0).toLocaleString()}
                                     </p>
                                     <p>
-                                      {new Date(payment.createdAt).toLocaleString("en-PH")}
+                                      {formatPhilippineTimestamp(payment.createdAt)}
                                     </p>
                                     {reference && <p className="break-all">Ref: {reference}</p>}
                                   </div>
@@ -2409,21 +2419,26 @@ export default function OrdersPage() {
                           })}
                         </div>
                       )}
-                      <div className={cn(
-                        "flex justify-between font-bold text-lg border-t border-stone-200 pt-2 mt-2",
-                        Number(orderDetails.balanceDue || 0) <= 0
-                          ? "text-emerald-700"
-                          : "text-rose-600",
-                      )}>
-                        <span>Customer Balance Due:</span>
-                        <span className="font-mono">
-                          {detailHasCashCustody
-                            ? "₱0 (Awaiting Owner Verification)"
-                            : Number(orderDetails.balanceDue || 0) <= 0
-                            ? "₱0 (Paid in Full)"
-                            : `₱${Number(orderDetails.balanceDue || 0).toLocaleString()}`}
-                        </span>
-                      </div>
+                      {(() => {
+                        const effectiveBalanceDue = resolveDisplayedBalanceDue(orderDetails, selectedOrder);
+                        return (
+                          <div className={cn(
+                            "flex justify-between font-bold text-lg border-t border-stone-200 pt-2 mt-2",
+                            effectiveBalanceDue <= 0
+                              ? "text-emerald-700"
+                              : "text-rose-600",
+                          )}>
+                            <span>Customer Balance Due:</span>
+                            <span className="font-mono">
+                              {detailHasCashCustody
+                                ? "₱0 (Awaiting Owner Verification)"
+                                : effectiveBalanceDue <= 0
+                                ? "₱0 (Paid in Full)"
+                                : `₱${effectiveBalanceDue.toLocaleString()}`}
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       {/* Physical Cash Custody / Manifest Deep-Link Action */}
                       {(detailHasCashCustody ||
@@ -2486,7 +2501,7 @@ export default function OrdersPage() {
                               <span className="absolute flex items-center justify-center w-3 h-3 bg-stone-400 rounded-full -left-[31px] ring-4 ring-white mt-1"></span>
 
                               <p className="text-xs text-stone-500 font-semibold tracking-wider uppercase">
-                                {new Date(log.timestamp).toLocaleString()} •{" "}
+                                {formatPhilippineTimestamp(log.timestamp)} •{" "}
                                 {log.changedBy}
                               </p>
                               <p className="text-sm text-stone-800 mt-1 font-medium bg-stone-50 p-2 rounded border border-stone-100">

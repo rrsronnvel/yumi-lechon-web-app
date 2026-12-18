@@ -35,8 +35,11 @@ import {
   formatManifestFreebiesSummary,
   formatPromoBadge,
   parseFreebiesConfig,
+  resolveDossierPromoPills,
   type PromoPackageLike,
 } from '../../utils/freebiesHelper';
+import { resolveDisplayedBalanceDue } from '../../utils/orderBalance';
+import { formatPhilippineTimestamp } from '../../utils/philippineTimestamp';
 import { sanitizeMojibake } from '../../utils/sanitizeDisplayText';
 import { describeSupportRider, supportRiderExpenseLabel } from '../../utils/riderAssignment';
 import { getPhilippineDateString } from '../../utils/dateNormalizer';
@@ -229,6 +232,13 @@ export default function OrderDossierModal({
     wholePigCount,
     promosByCode,
   }));
+  const {
+    primaryPromoBadge: displayPromoBadgeText,
+    secondaryFreebiesSummary: displayFreebiesSummary,
+  } = useMemo(
+    () => resolveDossierPromoPills(promoBadgeText, sanitizedFreebiesSummary),
+    [promoBadgeText, sanitizedFreebiesSummary],
+  );
   const isVisible = orderId !== null;
   const contactPhones = (activeOrder?.contactNumber || '')
     .split(',')
@@ -241,12 +251,10 @@ export default function OrderDossierModal({
     activeOrder?.id ||
     orderId;
 
-  const computedBalanceDue = orderDetails
-    ? Number(
-        orderDetails.balanceDue ??
-          Math.max(0, Number(orderDetails.grandTotal || 0) - Number(orderDetails.downpayment || 0))
-      )
-    : Number(fallbackOrder?.balanceDue || 0);
+  const computedBalanceDue = useMemo(
+    () => resolveDisplayedBalanceDue(orderDetails, fallbackOrder),
+    [orderDetails, fallbackOrder],
+  );
 
   const isCancelled = Boolean(orderDetails?.isCancelled ?? fallbackOrder?.isCancelled);
   const isDraft = Boolean(orderDetails?.isDraft ?? fallbackOrder?.isDraft);
@@ -1350,9 +1358,9 @@ export default function OrderDossierModal({
                     <Text style={styles.addOnsValue}>{orderDetails?.addOns}</Text>
                   </View>
                 )}
-                {Boolean(promoBadgeText) && (
+                {Boolean(displayPromoBadgeText) && (
                   <View style={styles.promoPackageBadge}>
-                    <Text style={styles.promoPackageBadgeText}>{promoBadgeText}</Text>
+                    <Text style={styles.promoPackageBadgeText}>{displayPromoBadgeText}</Text>
                   </View>
                 )}
                 {promoSplits.length > 0 && (
@@ -1370,10 +1378,10 @@ export default function OrderDossierModal({
                     ))}
                   </View>
                 )}
-                {Boolean(sanitizedFreebiesSummary) && (
+                {Boolean(displayFreebiesSummary) && (
                   <View style={styles.freebiesBadge}>
                     <Text style={styles.freebiesBadgeText}>
-                      {sanitizedFreebiesSummary}
+                      {displayFreebiesSummary}
                     </Text>
                   </View>
                 )}
@@ -1526,7 +1534,7 @@ export default function OrderDossierModal({
                               payment.isVoided && styles.voidedPaymentText,
                             ]}
                           >
-                            {new Date(payment.createdAt).toLocaleString('en-PH')}
+                            {formatPhilippineTimestamp(payment.createdAt)}
                             {payment.recordedBy ? ` • by @${payment.recordedBy.replace(/^@/, '')}` : ''}
                           </Text>
                           {(payment.referenceNumber || payment.gatewayReferenceId) && (
@@ -1827,7 +1835,7 @@ export default function OrderDossierModal({
                           </Text>
                         </View>
                         <Text style={styles.auditTimestamp}>
-                          {formatFullSchedule(log.timestamp)}
+                          {formatPhilippineTimestamp(log.timestamp, { includeWeekday: true })}
                         </Text>
                       </View>
                       <Text style={styles.auditDescription}>

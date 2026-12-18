@@ -27,6 +27,7 @@ builder.Services.AddDbContext<LechonDbContext>(options =>
 
 builder.Services.AddScoped<IOrderService, OrderService>();
 builder.Services.AddScoped<ISchedulingService, SchedulingService>();
+builder.Services.AddScoped<ILiveFloorService, LiveFloorService>();
 builder.Services.AddScoped<SplitRiderService>();
 builder.Services.AddScoped<KitchenCapacityService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
@@ -171,6 +172,7 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
     await KitchenCapacitySchema.InitializeAsync(context);
     await SplitRiderSchema.InitializeAsync(context);
     await PiggybackSchema.InitializeAsync(context);
+    await LiveFloorSchema.InitializeAsync(context);
 
     // Additive expense-ledger schema. Every guard is idempotent so startup can
     // safely upgrade an existing database without deleting or replacing records.
@@ -675,6 +677,15 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
         WHERE (SettlementCustodyStatus = 'Uncollected' OR SettlementCustodyStatus IS NULL)
           AND (HeldByStaffAmount = 0 OR RiderRemittedAmount = 0);
     ");
+
+    // Non-destructive startup repair: re-open any non-cancelled order stuck in
+    // Settled status after an upgrade raised GrandTotal above verified payments
+    // (preserving genuinely settled COD orders and all existing PaymentLogs).
+    var reopenedSettledCount = await OrderService.ReopenStaleSettledOrdersAsync(context);
+    if (reopenedSettledCount > 0)
+    {
+        Console.WriteLine($"[Self-Heal] Re-opened {reopenedSettledCount} upgraded order(s) stuck in Settled status with unpaid balance.");
+    }
 
     // Non-destructive DP repair: restore advance booking downpayment (₱2,200) for Robin Evangelio #111326-901 if mutated by final pickup settlement
     await context.Database.ExecuteSqlRawAsync(@"

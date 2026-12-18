@@ -192,36 +192,202 @@ namespace LechonSystem.Api.Services
             return (wholePigCount, bellyGrouped.OrderBy(k => k.Key).Select(k => (k.Key, k.Value)).ToList());
         }
 
-        internal static decimal CalculateOperationalBalanceDue(Order order, decimal paidAmount)
+        internal static bool IsHop2SettlementReference(string? gatewayReferenceId)
         {
-            if (string.Equals(order.SettlementCustodyStatus, "Settled", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(gatewayReferenceId)) return false;
+            var reference = gatewayReferenceId.Trim();
+            return reference.StartsWith("OWNER_", StringComparison.OrdinalIgnoreCase) ||
+                   reference.StartsWith("QR_SETTLE_", StringComparison.OrdinalIgnoreCase) ||
+                   reference.StartsWith("SETTLE_", StringComparison.OrdinalIgnoreCase) ||
+                   reference.Contains("_ORDER_", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool HasRiderDoorFeeSettlementEvidence(
+            FulfillmentType fulfillment,
+            decimal deliveryFee,
+            DateTime? ownerApprovedAt,
+            string? ownerApprovedBy,
+            decimal? riderRemittedAmount,
+            string? riderSignedBy,
+            bool hasHop2PaymentLog) =>
+            fulfillment == FulfillmentType.Delivery &&
+            deliveryFee > 0m &&
+            (hasHop2PaymentLog ||
+             ownerApprovedAt.HasValue ||
+             !string.IsNullOrWhiteSpace(ownerApprovedBy) ||
+             riderRemittedAmount.HasValue ||
+             !string.IsNullOrWhiteSpace(riderSignedBy));
+
+        internal static decimal CalculateOperationalBalanceDue(
+            FulfillmentType fulfillment,
+            decimal grandTotal,
+            decimal deliveryFee,
+            string? settlementCustodyStatus,
+            decimal? heldByStaffAmount,
+            decimal? digitalTransferAmount,
+            decimal? riderRemittedAmount,
+            decimal remittanceVariance,
+            DateTime? ownerApprovedAt,
+            string? ownerApprovedBy,
+            string? riderSignedBy,
+            decimal paidAmount,
+            bool hasHop2PaymentLog = false)
+        {
+            var rawBalance = Math.Max(0m, grandTotal - paidAmount);
+            var shortageCredit = remittanceVariance < 0m ? Math.Abs(remittanceVariance) : 0m;
+
+            if (string.Equals(settlementCustodyStatus, "Settled", StringComparison.OrdinalIgnoreCase))
             {
-                return 0;
+                if (rawBalance == 0m)
+                {
+                    return 0m;
+                }
+
+                var settledStoreNetTotal = Math.Max(0m, grandTotal - deliveryFee);
+                var hasRiderDoorSettlement = HasRiderDoorFeeSettlementEvidence(
+                    fulfillment,
+                    deliveryFee,
+                    ownerApprovedAt,
+                    ownerApprovedBy,
+                    riderRemittedAmount,
+                    riderSignedBy,
+                    hasHop2PaymentLog);
+
+                if (hasRiderDoorSettlement)
+                {
+                    return paidAmount + shortageCredit >= settledStoreNetTotal
+                        ? 0m
+                        : Math.Max(0m, settledStoreNetTotal - (paidAmount + shortageCredit));
+                }
+
+                if (paidAmount + shortageCredit >= grandTotal)
+                {
+                    return 0m;
+                }
+
+                return rawBalance;
             }
 
-            var rawBalance = Math.Max(0, order.GrandTotal - paidAmount);
-            if (order.Fulfillment != FulfillmentType.Delivery)
+            if (fulfillment != FulfillmentType.Delivery)
             {
                 return rawBalance;
             }
 
-            var storeNetTotal = Math.Max(0, order.GrandTotal - order.DeliveryFee);
-
-            var expectedOutstandingStoreRemittance = Math.Max(0, storeNetTotal - paidAmount);
+            var storeNetTotal = Math.Max(0m, grandTotal - deliveryFee);
+            var expectedOutstandingStoreRemittance = Math.Max(0m, storeNetTotal - paidAmount);
             var isAwaitingOwnerVerification =
-                string.Equals(order.SettlementCustodyStatus, "InStaffDrawer", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(order.SettlementCustodyStatus, "PendingOwnerVerification", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(order.SettlementCustodyStatus, "AwaitingOwnerDigitalVerification", StringComparison.OrdinalIgnoreCase);
-            var shortageCredit = order.RemittanceVariance < 0m ? Math.Abs(order.RemittanceVariance) : 0m;
+                string.Equals(settlementCustodyStatus, "InStaffDrawer", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(settlementCustodyStatus, "PendingOwnerVerification", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(settlementCustodyStatus, "AwaitingOwnerDigitalVerification", StringComparison.OrdinalIgnoreCase);
             var staffHasFullNetRemittance =
                 isAwaitingOwnerVerification &&
                 (paidAmount >= storeNetTotal ||
-                 (order.RiderRemittedAmount ?? 0) + shortageCredit >= expectedOutstandingStoreRemittance ||
-                 (Math.Max(0, order.HeldByStaffAmount ?? 0) +
-                  Math.Max(0, order.DigitalTransferAmount ?? 0) +
+                 (riderRemittedAmount ?? 0m) + shortageCredit >= expectedOutstandingStoreRemittance ||
+                 (Math.Max(0m, heldByStaffAmount ?? 0m) +
+                  Math.Max(0m, digitalTransferAmount ?? 0m) +
                   shortageCredit) >= expectedOutstandingStoreRemittance);
 
-            return staffHasFullNetRemittance ? 0 : rawBalance;
+            return staffHasFullNetRemittance ? 0m : rawBalance;
+        }
+
+        internal static decimal CalculateOperationalBalanceDue(Order order, decimal paidAmount, bool hasHop2PaymentLog = false) =>
+            CalculateOperationalBalanceDue(
+                order.Fulfillment,
+                order.GrandTotal,
+                order.DeliveryFee,
+                order.SettlementCustodyStatus,
+                order.HeldByStaffAmount,
+                order.DigitalTransferAmount,
+                order.RiderRemittedAmount,
+                order.RemittanceVariance,
+                order.OwnerApprovedAt,
+                order.OwnerApprovedBy,
+                order.RiderSignedBy,
+                paidAmount,
+                hasHop2PaymentLog);
+
+        private static DateTime AsUtc(DateTime value) =>
+            DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+        private static DateTime? AsUtc(DateTime? value) =>
+            value.HasValue ? DateTime.SpecifyKind(value.Value, DateTimeKind.Utc) : null;
+
+        public static async Task<int> ReopenStaleSettledOrdersAsync(LechonDbContext context)
+        {
+            var settledOrders = await context.Orders
+                .Where(o => !o.IsCancelled && o.SettlementCustodyStatus == "Settled")
+                .ToListAsync();
+
+            if (settledOrders.Count == 0) return 0;
+
+            var activePayments = await context.PaymentLogs
+                .AsNoTracking()
+                .Where(p => p.Order != null &&
+                            !p.Order.IsCancelled &&
+                            p.Order.SettlementCustodyStatus == "Settled" &&
+                            p.Status == PaymentStatus.Success &&
+                            !p.IsVoided)
+                .Select(p => new { p.OrderId, p.Amount, p.GatewayReferenceId })
+                .ToListAsync();
+
+            var paymentLookup = activePayments.ToLookup(p => p.OrderId);
+            var repairedCount = 0;
+            var now = DateTime.UtcNow;
+
+            foreach (var order in settledOrders)
+            {
+                var orderPayments = paymentLookup[order.Id].ToList();
+                var ledgerTotal = orderPayments.Sum(p => p.Amount);
+                var hasHop2PaymentLog = orderPayments.Any(p => IsHop2SettlementReference(p.GatewayReferenceId));
+                var effectiveTotalPaid = Math.Max(ledgerTotal, order.Downpayment);
+
+                // Never disturb legacy pre-ledger settled orders that have OwnerApprovedAt
+                // recorded without any payment logs or cached downpayment.
+                if (order.OwnerApprovedAt.HasValue && ledgerTotal == 0m && order.Downpayment == 0m)
+                {
+                    continue;
+                }
+
+                var hasActiveCustody =
+                    (order.HeldByStaffAmount ?? 0m) > 0m || (order.DigitalTransferAmount ?? 0m) > 0m;
+                if (hasActiveCustody)
+                {
+                    continue;
+                }
+
+                var balanceDue = CalculateOperationalBalanceDue(order, effectiveTotalPaid, hasHop2PaymentLog);
+                if (balanceDue <= 0m)
+                {
+                    continue;
+                }
+
+                order.SettlementCustodyStatus = "Uncollected";
+                order.HeldByStaffAmount = null;
+                order.HeldByStaffMethod = null;
+                order.DigitalTransferAmount = null;
+                order.DigitalTransferMethod = null;
+                order.DigitalReferenceNote = null;
+                order.UpdatedAt = now;
+
+                context.OrderAuditLogs.Add(new OrderAuditLog
+                {
+                    OrderId = order.Id,
+                    ActionType = "Balance Reopened (Startup Repair)",
+                    Changes = $"[Startup Repair] Order was stuck in Settled status with Grand Total ₱{order.GrandTotal:N2} exceeding Total Paid ₱{effectiveTotalPaid:N2}. Re-opened settlement custody to Uncollected (Balance Due: ₱{balanceDue:N2}).",
+                    ChangedBy = "System Startup Repair",
+                    Timestamp = now,
+                    CreatedAt = now
+                });
+
+                repairedCount++;
+            }
+
+            if (repairedCount > 0)
+            {
+                await context.SaveChangesAsync();
+            }
+
+            return repairedCount;
         }
 
         private static decimal CalculateRiderFeeSettledAtDoor(Order order, decimal paidAmount, decimal balanceDue)
@@ -859,82 +1025,82 @@ namespace LechonSystem.Api.Services
 
             var recentCutoff = DateTime.UtcNow.AddHours(-48);
 
-            var directory = await query
+            var directoryRows = await query
                 .AsSplitQuery()
-                .Select(o => new OrderDirectoryDto
+                .Select(o => new
                 {
-                    Id = o.Id,
-                    OrderReference = o.OrderReference,
-                    IsDraft = o.IsDraft,
-                    IsTimeTbd = o.IsTimeTbd,
-                    CustomerName = o.CustomerName,
-                    FacebookName = o.FacebookName,
-                    ContactNumber = o.ContactNumber ?? string.Empty,
-                    Source = o.Source ?? string.Empty,
-                    EventType = o.EventType,
-                    DeliveryAddress = o.DeliveryAddress,
-                    Landmark = o.Landmark,
-                    Remarks = o.Remarks,
-                    Fulfillment = (int)o.Fulfillment,
-                    RoutingStatus = o.RoutingStatus.ToString(),
-                    TargetDeliveryTime = o.TargetDeliveryTime,
-                    RiderDepartureTime = o.RiderDepartureTime,
-                    ItemsCount = o.OrderItems.Sum(i => i.Quantity),
-                    HasRoastItems = o.OrderItems.Any(i => i.ItemCategory != null && i.ItemCategory.MinimumWeightKg > 0),
-                    GrandTotal = o.GrandTotal,
-                    Downpayment = o.Downpayment,
-                    DownpaymentMethod = o.DownpaymentMethod,
-                    FreebiesSummary = o.FreebiesSummary,
-                    FreebiesConfigJson = o.FreebiesConfigJson,
-                    PromoPackageCode = o.PromoPackageCode,
-                    PromoPackageLabel = o.PromoPackageLabel,
-                    BalanceDue = o.SettlementCustodyStatus == "Settled"
-                        ? 0
-                        : o.Fulfillment == FulfillmentType.Delivery
-                          && (o.SettlementCustodyStatus == "InStaffDrawer"
-                              || o.SettlementCustodyStatus == "PendingOwnerVerification"
-                              || o.SettlementCustodyStatus == "AwaitingOwnerDigitalVerification")
-                          && (o.Downpayment >= (o.GrandTotal - o.DeliveryFee)
-                              || ((o.RiderRemittedAmount ?? 0) + (o.RemittanceVariance < 0m ? -o.RemittanceVariance : 0m)) >= ((o.GrandTotal - o.DeliveryFee) - o.Downpayment)
-                              || ((o.HeldByStaffAmount ?? 0) + (o.DigitalTransferAmount ?? 0) + (o.RemittanceVariance < 0m ? -o.RemittanceVariance : 0m)) >= ((o.GrandTotal - o.DeliveryFee) - o.Downpayment))
-                            ? 0
-                            : (o.GrandTotal - o.Downpayment) > 0 ? (o.GrandTotal - o.Downpayment) : 0,
-                    IsTrustedCustomer = o.IsTrustedCustomer,
-                    IsCancelled = o.IsCancelled,
-                    CancellationReason = o.CancellationReason,
-                    CreatedBy = o.CreatedBy,
-                    CreatedAt = DateTime.SpecifyKind(o.CreatedAt, DateTimeKind.Utc),
-                    AssistedByAdmin = o.AssistedByAdmin,
-                    UpdatedAt = o.UpdatedAt,
-                    HasRecentEdits = o.UpdatedAt.HasValue && o.UpdatedAt.Value >= recentCutoff,
-                    SettlementCustodyStatus = o.SettlementCustodyStatus ?? "Uncollected",
-                    HeldByStaffAmount = o.HeldByStaffAmount,
-                    HeldPaymentMethod = o.HeldByStaffMethod,
-                    IsRemittedToOwner = o.SettlementCustodyStatus == "Settled",
-                    RiderName = o.DeliveryTrip != null ? o.DeliveryTrip.RiderName : o.RiderSignedBy,
-                    ExpectedNetRemittance = o.Fulfillment != FulfillmentType.Delivery ? 0m
-                        : o.RemittanceVariance != 0m && o.RiderRemittedAmount.HasValue
-                            ? o.RiderRemittedAmount.Value - o.RemittanceVariance
-                            : Math.Max(0m, (o.GrandTotal > 0m ? o.GrandTotal - o.DeliveryFee : o.Price - o.Discount) - o.Downpayment),
-                    RemittanceVariance = o.RemittanceVariance,
-                    RiderShortageCollected = o.RiderShortageCollected,
-                    IsOwnerConfirmed = o.IsOwnerConfirmed,
-                    OwnerConfirmedAt = o.OwnerConfirmedAt,
-                    OwnerConfirmedBy = o.OwnerConfirmedBy,
-                    Items = o.OrderItems.Select(i => new OrderDirectoryItemDto
+                    o.DeliveryFee,
+                    o.OwnerApprovedAt,
+                    o.OwnerApprovedBy,
+                    o.RiderRemittedAmount,
+                    o.RiderSignedBy,
+                    o.DigitalTransferAmount,
+                    Dto = new OrderDirectoryDto
                     {
-                        Quantity = i.Quantity,
-                        CategoryName = i.ItemCategory != null ? i.ItemCategory.Name : string.Empty,
-                        MinimumWeightKg = i.ItemCategory != null ? i.ItemCategory.MinimumWeightKg : 0,
-                        MaximumWeightKg = i.ItemCategory != null ? i.ItemCategory.MaximumWeightKg : 0,
-                        FulfilledCategoryName = i.FulfilledItemCategory != null ? i.FulfilledItemCategory.Name : null,
-                        IsRoastItem = i.ItemCategory != null && i.ItemCategory.MinimumWeightKg > 0,
-                        CustomWeightDisplay = i.OrderItemSchedules.Where(schedule => schedule.UnitIndex == 1)
-                            .Select(schedule => schedule.CustomWeightDisplay).FirstOrDefault()
-                    }).ToList()
+                        Id = o.Id,
+                        OrderReference = o.OrderReference,
+                        IsDraft = o.IsDraft,
+                        IsTimeTbd = o.IsTimeTbd,
+                        CustomerName = o.CustomerName,
+                        FacebookName = o.FacebookName,
+                        ContactNumber = o.ContactNumber ?? string.Empty,
+                        Source = o.Source ?? string.Empty,
+                        EventType = o.EventType,
+                        DeliveryAddress = o.DeliveryAddress,
+                        Landmark = o.Landmark,
+                        Remarks = o.Remarks,
+                        Fulfillment = (int)o.Fulfillment,
+                        RoutingStatus = o.RoutingStatus.ToString(),
+                        TargetDeliveryTime = o.TargetDeliveryTime,
+                        RiderDepartureTime = o.RiderDepartureTime,
+                        ItemsCount = o.OrderItems.Sum(i => i.Quantity),
+                        HasRoastItems = o.OrderItems.Any(i => i.ItemCategory != null && i.ItemCategory.MinimumWeightKg > 0),
+                        GrandTotal = o.GrandTotal,
+                        Downpayment = o.Downpayment,
+                        DownpaymentMethod = o.DownpaymentMethod,
+                        FreebiesSummary = o.FreebiesSummary,
+                        FreebiesConfigJson = o.FreebiesConfigJson,
+                        PromoPackageCode = o.PromoPackageCode,
+                        PromoPackageLabel = o.PromoPackageLabel,
+                        BalanceDue = 0m,
+                        IsTrustedCustomer = o.IsTrustedCustomer,
+                        IsCancelled = o.IsCancelled,
+                        CancellationReason = o.CancellationReason,
+                        CreatedBy = o.CreatedBy,
+                        CreatedAt = DateTime.SpecifyKind(o.CreatedAt, DateTimeKind.Utc),
+                        AssistedByAdmin = o.AssistedByAdmin,
+                        UpdatedAt = o.UpdatedAt.HasValue ? DateTime.SpecifyKind(o.UpdatedAt.Value, DateTimeKind.Utc) : null,
+                        HasRecentEdits = o.UpdatedAt.HasValue && o.UpdatedAt.Value >= recentCutoff,
+                        SettlementCustodyStatus = o.SettlementCustodyStatus ?? "Uncollected",
+                        HeldByStaffAmount = o.HeldByStaffAmount,
+                        HeldPaymentMethod = o.HeldByStaffMethod,
+                        IsRemittedToOwner = o.SettlementCustodyStatus == "Settled",
+                        RiderName = o.DeliveryTrip != null ? o.DeliveryTrip.RiderName : o.RiderSignedBy,
+                        ExpectedNetRemittance = o.Fulfillment != FulfillmentType.Delivery ? 0m
+                            : o.RemittanceVariance != 0m && o.RiderRemittedAmount.HasValue
+                                ? o.RiderRemittedAmount.Value - o.RemittanceVariance
+                                : Math.Max(0m, (o.GrandTotal > 0m ? o.GrandTotal - o.DeliveryFee : o.Price - o.Discount) - o.Downpayment),
+                        RemittanceVariance = o.RemittanceVariance,
+                        RiderShortageCollected = o.RiderShortageCollected,
+                        IsOwnerConfirmed = o.IsOwnerConfirmed,
+                        OwnerConfirmedAt = o.OwnerConfirmedAt.HasValue ? DateTime.SpecifyKind(o.OwnerConfirmedAt.Value, DateTimeKind.Utc) : null,
+                        OwnerConfirmedBy = o.OwnerConfirmedBy,
+                        Items = o.OrderItems.Select(i => new OrderDirectoryItemDto
+                        {
+                            Quantity = i.Quantity,
+                            CategoryName = i.ItemCategory != null ? i.ItemCategory.Name : string.Empty,
+                            MinimumWeightKg = i.ItemCategory != null ? i.ItemCategory.MinimumWeightKg : 0,
+                            MaximumWeightKg = i.ItemCategory != null ? i.ItemCategory.MaximumWeightKg : 0,
+                            FulfilledCategoryName = i.FulfilledItemCategory != null ? i.FulfilledItemCategory.Name : null,
+                            IsRoastItem = i.ItemCategory != null && i.ItemCategory.MinimumWeightKg > 0,
+                            CustomWeightDisplay = i.OrderItemSchedules.Where(schedule => schedule.UnitIndex == 1)
+                                .Select(schedule => schedule.CustomWeightDisplay).FirstOrDefault()
+                        }).ToList()
+                    }
                 })
                 .ToListAsync();
 
+            var directory = directoryRows.Select(r => r.Dto).ToList();
             if (directory.Count == 0) return directory;
 
             var directoryOrderIds = query.Select(o => o.Id);
@@ -943,10 +1109,35 @@ namespace LechonSystem.Api.Services
                 .Where(p => directoryOrderIds.Contains(p.OrderId) &&
                             p.Status == PaymentStatus.Success &&
                             !p.IsVoided)
-                .GroupBy(p => new { p.OrderId, p.PaymentMethod, p.Provider })
-                .Select(g => new { g.Key.OrderId, g.Key.PaymentMethod, g.Key.Provider, Amount = g.Sum(p => p.Amount) })
+                .Select(p => new { p.OrderId, p.PaymentMethod, p.Provider, p.Amount, p.GatewayReferenceId })
                 .ToListAsync();
             var paymentsByOrder = directoryPayments.ToLookup(p => p.OrderId);
+
+            foreach (var row in directoryRows)
+            {
+                var orderLogs = paymentsByOrder[row.Dto.Id].ToList();
+                var ledgerPaid = orderLogs.Sum(p => p.Amount);
+                var hasHop2Payment = orderLogs.Any(p => IsHop2SettlementReference(p.GatewayReferenceId));
+                var effectivePaid = Math.Max(ledgerPaid, row.Dto.Downpayment);
+
+                row.Dto.BalanceDue = CalculateOperationalBalanceDue(
+                    (FulfillmentType)row.Dto.Fulfillment,
+                    row.Dto.GrandTotal,
+                    row.DeliveryFee,
+                    row.Dto.SettlementCustodyStatus,
+                    row.Dto.HeldByStaffAmount,
+                    row.DigitalTransferAmount,
+                    row.RiderRemittedAmount,
+                    row.Dto.RemittanceVariance,
+                    row.OwnerApprovedAt,
+                    row.OwnerApprovedBy,
+                    row.RiderSignedBy,
+                    effectivePaid,
+                    hasHop2Payment);
+                row.Dto.IsRemittedToOwner =
+                    string.Equals(row.Dto.SettlementCustodyStatus, "Settled", StringComparison.OrdinalIgnoreCase) &&
+                    row.Dto.BalanceDue == 0m;
+            }
 
             var promoCodes = directory
                 .SelectMany(o =>
@@ -1717,8 +1908,39 @@ namespace LechonSystem.Api.Services
                     PaymentMethod = order.DownpaymentMethod,
                     Amount = additionalAmount,
                     Status = PaymentStatus.Success,
+                    RecordedBy = CurrentUser,
                     RecordedByRole = CurrentRole
                 });
+            }
+
+            if (!order.IsCancelled &&
+                string.Equals(order.SettlementCustodyStatus, "Settled", StringComparison.OrdinalIgnoreCase))
+            {
+                var existingActivePayments = await _context.PaymentLogs
+                    .AsNoTracking()
+                    .Where(p => p.OrderId == order.Id && p.Status == PaymentStatus.Success && !p.IsVoided)
+                    .Select(p => new { p.Amount, p.GatewayReferenceId })
+                    .ToListAsync();
+                var additionalEditPayment = Math.Max(0m, request.Downpayment - previousDownpayment);
+                var effectiveTotalPaid = Math.Max(
+                    existingActivePayments.Sum(p => p.Amount) + additionalEditPayment,
+                    order.Downpayment);
+                var hasHop2PaymentLog = existingActivePayments.Any(p => IsHop2SettlementReference(p.GatewayReferenceId));
+                var hasActiveDrawerCustody =
+                    (order.HeldByStaffAmount ?? 0m) > 0m || (order.DigitalTransferAmount ?? 0m) > 0m;
+                var reopenedBalance = CalculateOperationalBalanceDue(order, effectiveTotalPaid, hasHop2PaymentLog);
+
+                if (!hasActiveDrawerCustody && reopenedBalance > 0m)
+                {
+                    order.SettlementCustodyStatus = "Uncollected";
+                    order.HeldByStaffAmount = null;
+                    order.HeldByStaffMethod = null;
+                    order.DigitalTransferAmount = null;
+                    order.DigitalTransferMethod = null;
+                    order.DigitalReferenceNote = null;
+                    auditChanges.Add(
+                        $"Unpaid balance re-opened after order edit: Grand Total ₱{order.GrandTotal:N2} exceeds Total Paid ₱{effectiveTotalPaid:N2}. Settlement custody returned from Settled to Uncollected (Balance Due: ₱{reopenedBalance:N2}).");
+                }
             }
 
             var missingSchedules = !order.IsDraft && !isNonLechonOrder && !order.IsTimeTbd &&
@@ -1853,11 +2075,20 @@ namespace LechonSystem.Api.Services
 
         public async Task<List<OrderAuditLog>> GetOrderAuditLogsAsync(int orderId)
         {
-            return await _context.OrderAuditLogs
+            var logs = await _context.OrderAuditLogs
                 .AsNoTracking()
                 .Where(log => log.OrderId == orderId)
                 .OrderByDescending(log => log.Timestamp)
                 .ToListAsync();
+
+            foreach (var log in logs)
+            {
+                log.Timestamp = AsUtc(log.Timestamp);
+                log.CreatedAt = AsUtc(log.CreatedAt);
+                log.UpdatedAt = AsUtc(log.UpdatedAt);
+            }
+
+            return logs;
         }
 
         public async Task<Order?> GetOrderByIdAsync(int orderId)
@@ -1964,8 +2195,8 @@ namespace LechonSystem.Api.Services
                 IsPriceWaived = order.IsPriceWaived,
                 CreatedBy = order.CreatedBy,
                 AssistedByAdmin = order.AssistedByAdmin,
-                CreatedAt = order.CreatedAt,
-                UpdatedAt = order.UpdatedAt,
+                CreatedAt = AsUtc(order.CreatedAt),
+                UpdatedAt = AsUtc(order.UpdatedAt),
                 Fulfillment = (int)order.Fulfillment,
                 RoutingStatus = order.RoutingStatus.ToString(),
                 DeliveryTripId = order.DeliveryTripId,
@@ -1986,10 +2217,10 @@ namespace LechonSystem.Api.Services
                 RemittanceVariance = order.RemittanceVariance,
                 RemittanceVarianceNote = order.RemittanceVarianceNote,
                 RiderShortageCollected = order.RiderShortageCollected,
-                RiderShortageCollectedAt = order.RiderShortageCollectedAt,
+                RiderShortageCollectedAt = AsUtc(order.RiderShortageCollectedAt),
                 RiderShortageCollectedBy = order.RiderShortageCollectedBy,
                 IsOwnerConfirmed = order.IsOwnerConfirmed,
-                OwnerConfirmedAt = order.OwnerConfirmedAt,
+                OwnerConfirmedAt = AsUtc(order.OwnerConfirmedAt),
                 OwnerConfirmedBy = order.OwnerConfirmedBy,
                 OrderItems = order.OrderItems.Select(i => new OrderDetailItemDto
                 {
@@ -2046,6 +2277,8 @@ namespace LechonSystem.Api.Services
             foreach (var payment in dto.PaymentLogs)
             {
                 payment.PaymentMethod = PaymentChannels.Normalize(payment.PaymentMethod);
+                payment.CreatedAt = AsUtc(payment.CreatedAt);
+                payment.VoidedAt = AsUtc(payment.VoidedAt);
             }
 
             var activePayments = dto.PaymentLogs.Where(p => !p.IsVoided && p.Amount > 0).ToList();
@@ -2072,7 +2305,8 @@ namespace LechonSystem.Api.Services
                 }
             }
 
-            dto.BalanceDue = CalculateOperationalBalanceDue(order, dto.Downpayment);
+            var hasHop2PaymentLog = activePayments.Any(p => IsHop2SettlementReference(p.GatewayReferenceId));
+            dto.BalanceDue = CalculateOperationalBalanceDue(order, dto.Downpayment, hasHop2PaymentLog);
             dto.RiderFeeSettledAtDoor = CalculateRiderFeeSettledAtDoor(
                 order,
                 dto.Downpayment,

@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { isPersonalFbOrder } from "@/utils/personalFb";
 import { compareDownpaymentsByEventDate, getDownpaymentEventDate, getDownpaymentPaidAt, isTentativeDownpayment } from "@/utils/downpaymentEvents";
+import { formatPhilippineTimestamp } from "@/utils/philippineTimestamp";
 import { Search } from "lucide-react";
 import { BulkRemitDpModal } from "./BulkRemitDpModal";
 
@@ -101,19 +102,8 @@ const formatDate = (value?: string | null) => {
   });
 };
 
-const formatDateTime = (value?: string | null) => {
-  if (!value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return "";
-  return parsed.toLocaleString("en-PH", {
-    timeZone: "Asia/Manila",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-};
+const formatDateTime = (value?: string | null) =>
+  formatPhilippineTimestamp(value, { assumeUtcIfNoZone: false });
 
 export function DownpaymentTrackerTab({
   items,
@@ -469,7 +459,7 @@ export function DownpaymentTrackerTab({
                             )}
                             {paidAt && (
                               <span className="text-stone-600 font-medium">
-                                • Paid {formatDate(paidAt)}
+                                • Paid {formatPhilippineTimestamp(paidAt, { dateOnly: true, fallback: "Date TBD" })}
                               </span>
                             )}
                             {item.referenceNumber && (
