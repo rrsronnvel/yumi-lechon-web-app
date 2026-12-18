@@ -25,6 +25,11 @@ import { WalkInBadge } from "@/components/WalkInBadge";
 import { PersonalFbBadge } from "@/components/PersonalFbBadge";
 import { isWalkInOrder } from "@/utils/walkIn";
 import { Button } from "@/components/ui/button";
+import {
+  formatPhilippineTimestamp,
+  getPhilippineClockParts,
+  resolvePhilippineTimeInputToUtcMs,
+} from "@/utils/philippineTimestamp";
 
 type StageFilter = "Active" | LiveFloorStage;
 type WaveFilter = "All" | "7AM" | "10AM" | "2PM" | "5PM" | "8PM";
@@ -71,6 +76,23 @@ const PREVIOUS_STAGE: Partial<Record<LiveFloorStage, { stage: LiveFloorStage; la
   Finished: { stage: "Packing", label: "Packing" },
   Out: { stage: "Finished", label: "Finished" },
 };
+
+const SALANG_OFFSET_OPTIONS: ReadonlyArray<{ label: string; offsetMinutes: number }> = [
+  { label: "Now", offsetMinutes: 0 },
+  { label: "-5m", offsetMinutes: -5 },
+  { label: "-10m", offsetMinutes: -10 },
+  { label: "-15m", offsetMinutes: -15 },
+  { label: "-30m", offsetMinutes: -30 },
+];
+
+function formatCookDuration(cookMinutes: number): string {
+  const safe = Math.max(1, Math.round(cookMinutes));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h > 0 && m > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h`;
+  return `${m}m`;
+}
 
 function formatClock(iso?: string | null): string {
   if (!iso) return "--:--";
@@ -151,6 +173,10 @@ export function LiveFloorControllerTab({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [pitPickerItem, setPitPickerItem] = useState<LiveFloorItem | null>(null);
   const [applyToWholePole, setApplyToWholePole] = useState(true);
+  const [salangStartMode, setSalangStartMode] = useState<"offset" | "custom">("offset");
+  const [salangOffsetMinutes, setSalangOffsetMinutes] = useState(0);
+  const [salangCustomTimePh, setSalangCustomTimePh] = useState("");
+  const [salangStartTouched, setSalangStartTouched] = useState(false);
   const [lockDialogMode, setLockDialogMode] = useState<"lock" | "unlock" | null>(null);
 
   const pitDialogRef = useRef<HTMLDialogElement>(null);
@@ -355,7 +381,12 @@ export function LiveFloorControllerTab({
   const handleStageChange = async (
     item: LiveFloorItem,
     nextStage: LiveFloorStage,
-    extra?: { assignedPitNumber?: number | null; isPeakOvenFloor?: boolean; applyToWholePole?: boolean },
+    extra?: {
+      assignedPitNumber?: number | null;
+      isPeakOvenFloor?: boolean;
+      applyToWholePole?: boolean;
+      salangActualStartedAtUtc?: string | null;
+    },
   ) => {
     try {
       await stageMutation.mutateAsync({
@@ -364,6 +395,7 @@ export function LiveFloorControllerTab({
         assignedPitNumber: extra?.assignedPitNumber ?? null,
         isPeakOvenFloor: extra?.isPeakOvenFloor ?? false,
         applyToWholePole: extra?.applyToWholePole ?? false,
+        ...(extra?.salangActualStartedAtUtc ? { salangActualStartedAtUtc: extra.salangActualStartedAtUtc } : {}),
       });
       if (nextStage === "Salang") {
         const dest = extra?.isPeakOvenFloor ? "Peak Oven" : `Pit ${extra?.assignedPitNumber}`;
@@ -378,8 +410,33 @@ export function LiveFloorControllerTab({
   };
 
   const openPitPicker = (item: LiveFloorItem) => {
+    const currentNow = Date.now();
     setApplyToWholePole(Boolean(item.poleGroupKey));
+    setSalangStartMode("offset");
+    setSalangOffsetMinutes(0);
+    setSalangCustomTimePh(getPhilippineClockParts(currentNow).hhmm);
+    setSalangStartTouched(false);
     setPitPickerItem(item);
+  };
+
+  const effectiveSalangStartMs = useMemo(() => {
+    if (salangStartMode === "custom") {
+      const resolved = resolvePhilippineTimeInputToUtcMs(salangCustomTimePh, nowMs);
+      if (resolved != null) return resolved;
+    }
+    return nowMs + salangOffsetMinutes * 60_000;
+  }, [nowMs, salangCustomTimePh, salangOffsetMinutes, salangStartMode]);
+
+  const effectiveSalangInputHhmm =
+    salangStartMode === "custom"
+      ? salangCustomTimePh
+      : getPhilippineClockParts(effectiveSalangStartMs).hhmm;
+
+  const resolveSalangStartUtcPayload = (item: LiveFloorItem): string | undefined => {
+    if (item.floorStage === "Salang" && !salangStartTouched) {
+      return undefined;
+    }
+    return new Date(effectiveSalangStartMs).toISOString();
   };
 
   const handleConfirmLockAction = async () => {
@@ -927,6 +984,75 @@ export function LiveFloorControllerTab({
               </label>
             )}
 
+            {/* Actual Salang Start Time (PH) */}
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="salang-actual-start-time"
+                  className="text-xs font-black uppercase tracking-wide text-amber-950"
+                >
+                  Actual Salang Start Time (PH)
+                </label>
+                <input
+                  id="salang-actual-start-time"
+                  type="time"
+                  aria-label="Actual Salang Start Time (PH)"
+                  value={effectiveSalangInputHhmm}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    if (!nextVal) return;
+                    setSalangStartMode("custom");
+                    setSalangCustomTimePh(nextVal);
+                    setSalangStartTouched(true);
+                  }}
+                  className="h-8 rounded-lg border border-amber-300 bg-white px-2 text-xs font-extrabold text-stone-900 tabular-nums outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SALANG_OFFSET_OPTIONS.map((opt) => {
+                  const selected =
+                    salangStartMode === "offset" && salangOffsetMinutes === opt.offsetMinutes;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => {
+                        setSalangStartMode("offset");
+                        setSalangOffsetMinutes(opt.offsetMinutes);
+                        setSalangStartTouched(true);
+                      }}
+                      className={`h-7 rounded-lg border px-2.5 text-xs font-extrabold transition-colors ${
+                        selected
+                          ? "border-amber-700 bg-amber-600 text-white"
+                          : "border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                data-testid="salang-start-preview"
+                className="rounded-lg bg-white/90 px-2.5 py-1.5 text-xs font-extrabold text-stone-800 border border-amber-200/80 tabular-nums"
+              >
+                Fire Start:{" "}
+                <span className="text-amber-800">
+                  {formatPhilippineTimestamp(effectiveSalangStartMs, { timeOnly: true })}
+                </span>{" "}
+                → Est. Pull:{" "}
+                <span className="text-emerald-800">
+                  {formatPhilippineTimestamp(
+                    effectiveSalangStartMs + pitPickerItem.cookMinutes * 60_000,
+                    { timeOnly: true },
+                  )}
+                </span>{" "}
+                ({formatCookDuration(pitPickerItem.cookMinutes)})
+              </div>
+            </div>
+
             <div className="grid grid-cols-4 gap-2 sm:grid-cols-5">
               {Array.from({ length: pitCount }, (_, idx) => idx + 1).map((pit) => {
                 const occupants = pitOccupants.get(pit) ?? [];
@@ -945,6 +1071,7 @@ export function LiveFloorControllerTab({
                         assignedPitNumber: pit,
                         isPeakOvenFloor: false,
                         applyToWholePole,
+                        salangActualStartedAtUtc: resolveSalangStartUtcPayload(pitPickerItem),
                       })
                     }
                     className={`min-h-16 flex flex-col items-center justify-center rounded-xl border-2 px-2 py-2 text-center transition-all ${
@@ -977,6 +1104,7 @@ export function LiveFloorControllerTab({
                     assignedPitNumber: null,
                     isPeakOvenFloor: true,
                     applyToWholePole: false,
+                    salangActualStartedAtUtc: resolveSalangStartUtcPayload(pitPickerItem),
                   })
                 }
                 className="min-h-12 w-full rounded-xl border-2 border-orange-400 bg-orange-50 px-4 py-2.5 text-sm font-black text-orange-950 hover:bg-orange-100"

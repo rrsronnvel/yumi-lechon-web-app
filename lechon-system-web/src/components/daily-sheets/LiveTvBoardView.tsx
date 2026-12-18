@@ -1,7 +1,67 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Maximize2, Minimize2 } from "lucide-react";
+import { ArrowLeft, Maximize2, Minimize2, Volume2, VolumeX } from "lucide-react";
 import { useLiveFloorDay, type LiveFloorItem } from "@/hooks/useLiveFloor";
+
+const ALARM_STORAGE_KEY = "yumi.tvBoard.alarmEnabled";
+const ALARM_REPEAT_INTERVAL_MS = 30_000;
+
+type AudioContextCtor = typeof AudioContext;
+
+function getAudioContextConstructor(): AudioContextCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as Window & { webkitAudioContext?: AudioContextCtor };
+  return window.AudioContext ?? win.webkitAudioContext ?? null;
+}
+
+function playKitchenChime(
+  audioCtx: AudioContext | null,
+  variant: "alarm" | "confirm",
+): void {
+  if (!audioCtx) return;
+  try {
+    if (audioCtx.state === "suspended") {
+      void audioCtx.resume().catch(() => {});
+    }
+    const baseTime = audioCtx.currentTime + 0.02;
+    const notes =
+      variant === "confirm"
+        ? [
+            { freq: 880, offset: 0, duration: 0.14, gain: 0.22 },
+            { freq: 1318.5, offset: 0.12, duration: 0.2, gain: 0.24 },
+          ]
+        : [
+            { freq: 880, offset: 0, duration: 0.24, gain: 0.36 },
+            { freq: 1174.66, offset: 0.22, duration: 0.24, gain: 0.38 },
+            { freq: 1567.98, offset: 0.44, duration: 0.38, gain: 0.42 },
+          ];
+
+    for (const note of notes) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = variant === "alarm" ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(note.freq, baseTime + note.offset);
+      gain.gain.setValueAtTime(0.0001, baseTime + note.offset);
+      gain.gain.exponentialRampToValueAtTime(note.gain, baseTime + note.offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, baseTime + note.offset + note.duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(baseTime + note.offset);
+      osc.stop(baseTime + note.offset + note.duration + 0.02);
+    }
+  } catch {
+    // Gracefully ignore audio errors on headless/restricted browsers
+  }
+}
+
+function readStoredAlarmEnabled(): boolean {
+  try {
+    if (typeof window === "undefined") return false;
+    return window.localStorage.getItem(ALARM_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
 
 interface LiveTvBoardViewProps {
   selectedDate: string;
@@ -78,6 +138,70 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
   const { data, isLoading, isError } = useLiveFloorDay(selectedDate, branch, true);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [alarmEnabled, setAlarmEnabled] = useState<boolean>(() => readStoredAlarmEnabled());
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const prevOverdueIdsRef = useRef<Set<number>>(new Set());
+  const lastAlarmChimeMsRef = useRef<number>(0);
+
+  const ensureAudioContext = useCallback((): AudioContext | null => {
+    if (audioCtxRef.current) {
+      if (audioCtxRef.current.state === "suspended") {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+      return audioCtxRef.current;
+    }
+    const Ctor = getAudioContextConstructor();
+    if (!Ctor) return null;
+    try {
+      const ctx = new Ctor();
+      audioCtxRef.current = ctx;
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      return ctx;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const toggleAlarm = () => {
+    setAlarmEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(ALARM_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      if (next) {
+        const ctx = ensureAudioContext();
+        playKitchenChime(ctx, "confirm");
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current && typeof audioCtxRef.current.close === "function") {
+        void audioCtxRef.current.close().catch(() => {});
+      }
+      audioCtxRef.current = null;
+    };
+  }, []);
+
+  // Unlock browser autoplay AudioContext on any user gesture when alarm is armed
+  useEffect(() => {
+    if (!alarmEnabled) return;
+    const unlock = () => {
+      ensureAudioContext();
+    };
+    window.addEventListener("pointerdown", unlock, { passive: true });
+    window.addEventListener("keydown", unlock, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, [alarmEnabled, ensureAudioContext]);
 
   // 1-second live clock & countdown ticker
   useEffect(() => {
@@ -210,6 +334,53 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
 
   const occupiedPitCount = pitMap.size;
 
+  const overdueRoasts = useMemo(() => {
+    const overdue: Array<{ item: LiveFloorItem; stationLabel: string }> = [];
+    for (let pit = 1; pit <= pitCount; pit++) {
+      const occupants = pitMap.get(pit) ?? [];
+      for (const item of occupants) {
+        if (getPullCountdown(item.estimatedPullTime, nowMs).tone === "overdue") {
+          overdue.push({ item, stationLabel: `PIT ${pit}` });
+        }
+      }
+    }
+    for (const item of ovenItems) {
+      if (getPullCountdown(item.estimatedPullTime, nowMs).tone === "overdue") {
+        overdue.push({ item, stationLabel: "OVEN" });
+      }
+    }
+    return overdue;
+  }, [nowMs, ovenItems, pitCount, pitMap]);
+
+  // Immediate chime when a roast crosses 0:00 + repeat every 30s while overdue; stops automatically when cleared or muted
+  useEffect(() => {
+    const currentIds = new Set(overdueRoasts.map((entry) => entry.item.scheduleId));
+    if (!alarmEnabled || currentIds.size === 0) {
+      prevOverdueIdsRef.current = currentIds;
+      if (currentIds.size === 0) {
+        lastAlarmChimeMsRef.current = 0;
+      }
+      return;
+    }
+
+    let hasNewlyOverdue = false;
+    for (const id of currentIds) {
+      if (!prevOverdueIdsRef.current.has(id)) {
+        hasNewlyOverdue = true;
+        break;
+      }
+    }
+
+    const elapsedSinceLast = nowMs - lastAlarmChimeMsRef.current;
+    if (hasNewlyOverdue || lastAlarmChimeMsRef.current === 0 || elapsedSinceLast >= ALARM_REPEAT_INTERVAL_MS) {
+      const ctx = ensureAudioContext();
+      playKitchenChime(ctx, "alarm");
+      lastAlarmChimeMsRef.current = nowMs;
+    }
+
+    prevOverdueIdsRef.current = currentIds;
+  }, [alarmEnabled, ensureAudioContext, nowMs, overdueRoasts]);
+
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-950 text-stone-100 select-none">
       {/* Compact Top Header Bar */}
@@ -267,6 +438,20 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
           >
             {formatPhDigitalClock(nowMs)}
           </div>
+          <button
+            type="button"
+            onClick={toggleAlarm}
+            aria-pressed={alarmEnabled}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-extrabold transition-colors ${
+              alarmEnabled
+                ? "border-amber-400 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
+                : "border-stone-700 bg-stone-800 text-stone-300 hover:bg-stone-700"
+            }`}
+            title={alarmEnabled ? "Mute cooked kitchen alarm" : "Enable cooked kitchen audio alarm"}
+          >
+            {alarmEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            <span>{alarmEnabled ? "🔊 Alarm: ON" : "🔇 Alarm: OFF"}</span>
+          </button>
           <button
             type="button"
             onClick={toggleFullscreen}
@@ -444,6 +629,22 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                 </span>
               </div>
 
+              {overdueRoasts.length > 0 && (
+                <div
+                  role="alert"
+                  data-testid="tv-ready-to-pull-strip"
+                  className="mb-2.5 rounded-xl border-2 border-red-400 bg-red-600 px-3 py-2 text-center text-sm font-black tracking-wide text-white shadow-lg animate-pulse"
+                >
+                  🔔 READY TO PULL OFF FIRE:{" "}
+                  {overdueRoasts
+                    .map(
+                      ({ item, stationLabel }) =>
+                        `${stationLabel} (${item.tagCode} · ${item.customerFirstName})`,
+                    )
+                    .join(" · ")}
+                </div>
+              )}
+
               <div
                 data-salang-grid="4x4"
                 className="grid min-h-0 flex-1 grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-rows-4"
@@ -517,12 +718,23 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                       </div>
 
                       <div className="space-y-1">
+                        {hasOverdue && (
+                          <div className="rounded bg-red-600 px-2 py-1 text-center text-[11px] font-black tracking-wide text-white ring-1 ring-red-300 animate-pulse">
+                            🔔{" "}
+                            {occupants.length > 1
+                              ? `${countdowns
+                                  .filter((c) => c.cd.tone === "overdue")
+                                  .map((c) => c.item.tagCode)
+                                  .join(" + ")} COOKED — PULL NOW`
+                              : "COOKED — PULL NOW"}
+                          </div>
+                        )}
                         {countdowns.map(({ item, cd }) => (
                           <div
                             key={item.scheduleId}
                             className={`rounded px-2 py-1 text-center text-xs font-black tabular-nums ${
                               cd.tone === "overdue"
-                                ? "bg-red-600 text-white animate-pulse"
+                                ? "bg-red-700 text-white"
                                 : cd.tone === "soon"
                                   ? "bg-amber-400 text-stone-950"
                                   : "bg-emerald-900/80 text-emerald-200"
@@ -585,7 +797,7 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                                     : "bg-emerald-900/80 text-emerald-200"
                               }`}
                             >
-                              {cd.text}
+                              {cd.tone === "overdue" ? "🔔 COOKED — PULL NOW" : cd.text}
                             </span>
                           </div>
                         );

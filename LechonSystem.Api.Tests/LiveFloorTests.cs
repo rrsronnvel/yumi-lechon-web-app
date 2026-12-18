@@ -390,4 +390,66 @@ public class LiveFloorTests
         Assert.Null(reloaded.AssignedPitNumber);
         Assert.NotNull(reloaded.DispatchedOutAt);
     }
+
+    [Fact]
+    public async Task SalangStage_HonorsExplicitSalangActualStartedAtUtc_IncludingWholePole_AndValidatesWindow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (hostOrder, hostSched) = await fx.SeedRoastOrderAsync("Host Customer", 4, At(11, 30), 180);
+        var (bellyOrder, bellySched) = await fx.SeedRoastOrderAsync("Belly Customer", 11, At(11, 0), 120);
+
+        fx.Context.PiggybackPoleLinks.Add(new PiggybackPoleLink
+        {
+            BranchId = 1,
+            ScheduleDate = DateOnly.FromDateTime(TestDate),
+            HostOrderId = hostOrder.Id,
+            HostHeadIndex = 1,
+            HostOrderItemId = hostSched.OrderItemId,
+            HostScheduleId = hostSched.Id,
+            BellyOrderId = bellyOrder.Id,
+            BellyUnitIndex = 1,
+            BellyOrderItemId = bellySched.OrderItemId,
+            BellyScheduleId = bellySched.Id,
+            PoleLabel = "POLE B",
+            MatchType = "HostExact",
+            SyncedTahiTime = hostSched.TahiStartTime,
+            SyncedSalangTime = hostSched.SalangStartTime,
+            HostShiftMinutes = 0,
+            BellyShiftMinutes = 0,
+            BellyPullOffTime = hostSched.SalangStartTime.AddMinutes(120),
+            CreatedBy = "owner"
+        });
+        await fx.Context.SaveChangesAsync();
+
+        // Put whole POLE B on Pit 4 with a manual start time 15 minutes before scheduled Salang (in UTC)
+        var manualStartUtc = new DateTime(2026, 12, 20, 0, 15, 0, DateTimeKind.Utc);
+        var loaded = await fx.LiveFloor.UpdateStageAsync(hostSched.Id, new UpdateFloorStageRequest
+        {
+            FloorStage = LiveFloorStages.Salang,
+            AssignedPitNumber = 4,
+            ApplyToWholePole = true,
+            SalangActualStartedAtUtc = manualStartUtc
+        }, "owner");
+
+        var hostItem = loaded.Items.Single(i => i.ScheduleId == hostSched.Id);
+        var bellyItem = loaded.Items.Single(i => i.ScheduleId == bellySched.Id);
+
+        Assert.Equal(manualStartUtc, hostItem.SalangActualStartedAt);
+        Assert.Equal(DateTimeKind.Utc, hostItem.SalangActualStartedAt!.Value.Kind);
+        Assert.Equal(manualStartUtc.AddMinutes(180), hostItem.EstimatedPullTime);
+        Assert.Equal(DateTimeKind.Utc, hostItem.EstimatedPullTime!.Value.Kind);
+
+        Assert.Equal(manualStartUtc, bellyItem.SalangActualStartedAt);
+        Assert.Equal(manualStartUtc.AddMinutes(120), bellyItem.EstimatedPullTime);
+        Assert.Equal(DateTimeKind.Utc, bellyItem.EstimatedPullTime!.Value.Kind);
+
+        // Out-of-window timestamp (e.g. 5 days away) must be rejected with ArgumentException
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            fx.LiveFloor.UpdateStageAsync(hostSched.Id, new UpdateFloorStageRequest
+            {
+                FloorStage = LiveFloorStages.Salang,
+                AssignedPitNumber = 4,
+                SalangActualStartedAtUtc = manualStartUtc.AddDays(-5)
+            }, "owner"));
+    }
 }

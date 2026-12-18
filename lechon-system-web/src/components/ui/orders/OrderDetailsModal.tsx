@@ -22,8 +22,11 @@ import {
   formatPromoBadge,
   parsePromoCustomization,
   parsePromoSplits,
+  resolveDossierPromoPills,
   resolveOrderFreebiesSummary,
 } from "@/utils/freebiesHelper";
+import { resolveDisplayedBalanceDue } from "@/utils/orderBalance";
+import { formatPhilippineTimestamp } from "@/utils/philippineTimestamp";
 import { sanitizeMojibake } from "@/utils/sanitizeDisplayText";
 import EditOrderForm from "@/components/ui/orders/EditOrderForm";
 import { RiderAssignmentDialog } from "@/components/ui/orders/RiderAssignmentDialog";
@@ -188,6 +191,18 @@ export default function OrderDetailsModal({
     );
   }, [orderDetails, promoPackage, promos, wholePigCount, bellyItems]);
 
+  const {
+    primaryPromoBadge,
+    secondaryFreebiesSummary,
+  } = useMemo(
+    () => resolveDossierPromoPills(promoBadge, freebiesSummary),
+    [promoBadge, freebiesSummary],
+  );
+  const displayedBalanceDue = useMemo(
+    () => resolveDisplayedBalanceDue(orderDetails),
+    [orderDetails],
+  );
+
   const handleShareDetails = () => {
     if (!orderDetails) return;
     const subtotal = Number(orderDetails.price || 0);
@@ -210,7 +225,7 @@ export default function OrderDetailsModal({
       deliveryFee,
       grandTotal,
       downpayment,
-      balanceDue: Number(orderDetails.balanceDue ?? Math.max(0, grandTotal - downpayment)),
+      balanceDue: displayedBalanceDue,
       remarks: orderDetails.remarks || "",
     };
     const msg = generateBookingConfirmation(bookingData);
@@ -437,12 +452,12 @@ export default function OrderDetailsModal({
                     className="bg-emerald-600 hover:bg-emerald-700 text-white h-8 text-xs font-semibold shadow-2xs cursor-pointer inline-flex items-center gap-1.5"
                     size="sm"
                     onClick={() => {
-                      setPaymentAmount(orderDetails.balanceDue > 0 ? orderDetails.balanceDue : "");
+                      setPaymentAmount(displayedBalanceDue > 0 ? displayedBalanceDue : "");
                       setIsPaymentOpen(true);
                     }}
                   >
                     <CreditCard className="w-3.5 h-3.5" />
-                    <span>Log Payment</span>
+                    <span>{displayedBalanceDue > 0 ? "+ Record Payment" : "Log Payment"}</span>
                   </Button>
                 )}
                 {orderDetails && (
@@ -585,7 +600,7 @@ export default function OrderDetailsModal({
                 </h3>
 
                 <div className="flex flex-wrap gap-1.5">
-                  {promoBadge && (
+                  {primaryPromoBadge && (
                     <Badge
                       variant="outline"
                       className={`h-auto max-w-full whitespace-normal text-xs font-semibold py-1 ${
@@ -596,7 +611,7 @@ export default function OrderDetailsModal({
                             : "bg-emerald-50 text-emerald-800 border-emerald-300"
                       }`}
                     >
-                      {promoBadge}
+                      {primaryPromoBadge}
                     </Badge>
                   )}
                   {promoSplits.map((split, idx) => (
@@ -613,19 +628,19 @@ export default function OrderDetailsModal({
                       {split.rawInnards ? " • 🥩 Raw" : ""}
                     </Badge>
                   ))}
-                  {freebiesSummary && freebiesSummary !== promoBadge && (
+                  {secondaryFreebiesSummary && (
                     <Badge
                       variant="outline"
                       className={`h-auto max-w-full whitespace-normal text-xs font-semibold py-1 ${
-                        freebiesSummary.includes("🚫 No")
+                        secondaryFreebiesSummary.includes("🚫 No")
                           ? "bg-rose-100 text-rose-800 border-rose-300"
-                          : freebiesSummary.includes("Raw Innards") ||
-                              freebiesSummary.includes(":")
+                          : secondaryFreebiesSummary.includes("Raw Innards") ||
+                              secondaryFreebiesSummary.includes(":")
                             ? "bg-amber-100 text-amber-900 border-amber-300"
                             : "bg-emerald-100 text-emerald-800 border-emerald-300"
                       }`}
                     >
-                      {freebiesSummary}
+                      {secondaryFreebiesSummary}
                     </Badge>
                   )}
                 </div>
@@ -758,8 +773,14 @@ export default function OrderDetailsModal({
                   )}
                   <div className="flex justify-between text-base font-black text-stone-900 border-t border-stone-200 pt-1.5">
                     <span>Customer Balance Due:</span>
-                    <span className={`font-mono ${Number(orderDetails.balanceDue || 0) > 0 ? "text-rose-700" : "text-emerald-700"}`}>
-                      ₱{Number(orderDetails.balanceDue || 0).toLocaleString()}
+                    <span className={`font-mono ${displayedBalanceDue > 0 ? "text-rose-700" : "text-emerald-700"}`}>
+                      {hasPhysicalStaffCustody
+                        ? "₱0 (Awaiting Owner Verification)"
+                        : orderDetails.settlementCustodyStatus === "AwaitingOwnerDigitalVerification"
+                          ? "₱0 (Awaiting Owner Digital Check)"
+                          : displayedBalanceDue <= 0
+                            ? "₱0 (Paid in Full)"
+                            : `₱${displayedBalanceDue.toLocaleString()}`}
                     </span>
                   </div>
                 </div>
@@ -782,12 +803,8 @@ export default function OrderDetailsModal({
                               <span className="text-stone-500 text-[11px] block">Ref: {p.referenceNumber}</span>
                             )}
                             <span className="text-stone-400 text-[10px] block">
-                              {new Date(p.createdAt).toLocaleDateString("en-PH", {
-                                month: "short",
-                                day: "numeric",
-                                hour: "numeric",
-                                minute: "2-digit",
-                              })}{p.recordedBy ? ` • by @${String(p.recordedBy).replace(/^@/, "")}` : ""}
+                              {formatPhilippineTimestamp(p.createdAt)}
+                              {p.recordedBy ? ` • by @${String(p.recordedBy).replace(/^@/, "")}` : ""}
                             </span>
                           </div>
                           <div>
@@ -823,8 +840,17 @@ export default function OrderDetailsModal({
                   <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
                     {auditLogs.map((log: any) => (
                       <div key={log.id} className="text-xs border-b border-stone-100 pb-1">
-                        <span className="font-semibold text-stone-900">{log.actionType}</span>
-                        <span className="text-stone-500 text-[11px] ml-1.5">by {log.changedBy || "system"}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="font-semibold text-stone-900">{log.actionType}</span>
+                            <span className="text-stone-500 text-[11px] ml-1.5">by {log.changedBy || "system"}</span>
+                          </div>
+                          {log.timestamp && (
+                            <span className="text-stone-400 text-[10px] shrink-0">
+                              {formatPhilippineTimestamp(log.timestamp)}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-stone-600 text-[11px] font-mono mt-0.5">
                           {log.changeDescription || log.changes || log.details || log.actionType}
                         </p>
@@ -859,7 +885,7 @@ export default function OrderDetailsModal({
             <div className="flex items-center justify-between text-xs">
               <span className="text-stone-500 font-medium">Customer: {orderDetails?.customerName}</span>
               <span className="font-bold text-rose-700 font-mono">
-                Balance: ₱{Number(orderDetails?.balanceDue || 0).toLocaleString()}
+                Balance: ₱{displayedBalanceDue.toLocaleString()}
               </span>
             </div>
 

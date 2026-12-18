@@ -470,9 +470,12 @@ namespace LechonSystem.Api.Services
         public async Task<IEnumerable<DownpaymentTrackerItemDto>> GetDownpaymentsAsync()
         {
             var activeAdvancePayments = ActiveAdvancePayments();
-            // Historical manual remittance stamps are PH wall time. Match the bulk
-            // audit timestamp to identify the UTC stamps written by the bulk action.
-            var bulkAudits = _context.OrderAuditLogs.Where(audit => audit.ActionType == BulkRemitAuditAction);
+            // Historical manual remittance stamps without a matching UTC audit log are PH wall time.
+            // Match UTC remittance audit timestamps (bulk or updated manual actions) to tag UTC kind.
+            var utcRemitAudits = _context.OrderAuditLogs.Where(audit =>
+                audit.ActionType == BulkRemitAuditAction ||
+                audit.ActionType == "DP Installment Verified" ||
+                audit.ActionType == "DP Verified");
             var advanceLogs = await activeAdvancePayments
                 .AsNoTracking()
                 .Where(p => p.Order != null && !p.Order.IsCancelled)
@@ -488,7 +491,7 @@ namespace LechonSystem.Api.Services
                     p.IsRemittedToOwner,
                     p.RemittedAt,
                     p.RemittedBy,
-                    BulkRemitted = bulkAudits.Any(audit => audit.OrderId == p.OrderId
+                    UtcRemitted = utcRemitAudits.Any(audit => audit.OrderId == p.OrderId
                         && audit.Timestamp == p.RemittedAt && audit.ChangedBy == p.RemittedBy),
                     OrderReference = p.Order!.OrderReference,
                     CustomerName = p.Order.CustomerName,
@@ -540,7 +543,7 @@ namespace LechonSystem.Api.Services
                         InstallmentIndex = i + 1,
                         InstallmentCount = totalInstallments,
                         IsDpRemittedToOwner = log.IsRemittedToOwner,
-                        DpRemittedAt = TrackerRemittedAt(log.RemittedAt, log.BulkRemitted),
+                        DpRemittedAt = TrackerRemittedAt(log.RemittedAt, log.UtcRemitted),
                         DpRemittedBy = log.RemittedBy
                     });
                 }
@@ -565,7 +568,7 @@ namespace LechonSystem.Api.Services
                     o.IsDpRemittedToOwner,
                     o.DpRemittedAt,
                     o.DpRemittedBy,
-                    BulkRemitted = bulkAudits.Any(audit => audit.OrderId == o.Id
+                    UtcRemitted = utcRemitAudits.Any(audit => audit.OrderId == o.Id
                         && audit.Timestamp == o.DpRemittedAt && audit.ChangedBy == o.DpRemittedBy)
                 })
                 .ToListAsync();
@@ -591,7 +594,7 @@ namespace LechonSystem.Api.Services
                     InstallmentIndex = 1,
                     InstallmentCount = 1,
                     IsDpRemittedToOwner = order.IsDpRemittedToOwner,
-                    DpRemittedAt = TrackerRemittedAt(order.DpRemittedAt, order.BulkRemitted),
+                    DpRemittedAt = TrackerRemittedAt(order.DpRemittedAt, order.UtcRemitted),
                     DpRemittedBy = order.DpRemittedBy
                 });
             }
@@ -713,10 +716,11 @@ namespace LechonSystem.Api.Services
                 throw new InvalidOperationException($"Payment log #{paymentLogId} is not an active advance payment.");
             }
 
+            var now = DateTime.UtcNow;
             payment.IsRemittedToOwner = !payment.IsRemittedToOwner;
-            payment.RemittedAt = payment.IsRemittedToOwner ? PhilippineTime.Now : null;
+            payment.RemittedAt = payment.IsRemittedToOwner ? now : null;
             payment.RemittedBy = payment.IsRemittedToOwner ? currentUser : null;
-            payment.UpdatedAt = DateTime.UtcNow;
+            payment.UpdatedAt = now;
 
             var order = payment.Order;
             var orderId = order.Id;
@@ -730,9 +734,9 @@ namespace LechonSystem.Api.Services
 
             var allRemitted = allAdvanceLogs.Count > 0 && allAdvanceLogs.All(p => p.Id == payment.Id ? payment.IsRemittedToOwner : p.IsRemittedToOwner);
             order.IsDpRemittedToOwner = allRemitted;
-            order.DpRemittedAt = allRemitted ? PhilippineTime.Now : null;
+            order.DpRemittedAt = allRemitted ? now : null;
             order.DpRemittedBy = allRemitted ? currentUser : null;
-            order.UpdatedAt = DateTime.UtcNow;
+            order.UpdatedAt = now;
 
             var action = payment.IsRemittedToOwner ? "DP Installment Verified" : "DP Installment Unverified";
             var changes = payment.IsRemittedToOwner
@@ -745,7 +749,7 @@ namespace LechonSystem.Api.Services
                 ActionType = action,
                 Changes = changes,
                 ChangedBy = currentUser,
-                Timestamp = PhilippineTime.Now
+                Timestamp = now
             });
 
             await _context.SaveChangesAsync();
@@ -772,7 +776,7 @@ namespace LechonSystem.Api.Services
                 InstallmentIndex = index > 0 ? index : 1,
                 InstallmentCount = allAdvanceLogs.Count > 0 ? allAdvanceLogs.Count : 1,
                 IsDpRemittedToOwner = payment.IsRemittedToOwner,
-                DpRemittedAt = payment.RemittedAt,
+                DpRemittedAt = payment.RemittedAt.HasValue ? DateTime.SpecifyKind(payment.RemittedAt.Value, DateTimeKind.Utc) : null,
                 DpRemittedBy = payment.RemittedBy
             };
         }
@@ -790,10 +794,11 @@ namespace LechonSystem.Api.Services
                 throw new InvalidOperationException($"Order #{orderId} does not have a downpayment to remit.");
             }
 
+            var now = DateTime.UtcNow;
             order.IsDpRemittedToOwner = !order.IsDpRemittedToOwner;
-            order.DpRemittedAt = order.IsDpRemittedToOwner ? PhilippineTime.Now : null;
+            order.DpRemittedAt = order.IsDpRemittedToOwner ? now : null;
             order.DpRemittedBy = order.IsDpRemittedToOwner ? currentUser : null;
-            order.UpdatedAt = DateTime.UtcNow;
+            order.UpdatedAt = now;
 
             // Synchronize all advance payment logs
             var advanceLogs = await ActiveAdvancePayments()
@@ -805,7 +810,7 @@ namespace LechonSystem.Api.Services
                 log.IsRemittedToOwner = order.IsDpRemittedToOwner;
                 log.RemittedAt = order.DpRemittedAt;
                 log.RemittedBy = order.DpRemittedBy;
-                log.UpdatedAt = DateTime.UtcNow;
+                log.UpdatedAt = now;
             }
 
             var firstPaymentMethod = advanceLogs
@@ -823,7 +828,7 @@ namespace LechonSystem.Api.Services
                     ? $"[DP Verified] Downpayment of ₱{order.Downpayment:N2} ({method}) marked as remitted/verified by Owner."
                     : $"[DP Verification Reverted] Downpayment of ₱{order.Downpayment:N2} ({method}) returned to Unremitted by Owner.",
                 ChangedBy = currentUser,
-                Timestamp = PhilippineTime.Now
+                Timestamp = now
             });
 
             await _context.SaveChangesAsync();
@@ -848,7 +853,7 @@ namespace LechonSystem.Api.Services
                 InstallmentIndex = 1,
                 InstallmentCount = advanceLogs.Count > 0 ? advanceLogs.Count : 1,
                 IsDpRemittedToOwner = order.IsDpRemittedToOwner,
-                DpRemittedAt = order.DpRemittedAt,
+                DpRemittedAt = order.DpRemittedAt.HasValue ? DateTime.SpecifyKind(order.DpRemittedAt.Value, DateTimeKind.Utc) : null,
                 DpRemittedBy = order.DpRemittedBy
             };
         }
@@ -2030,7 +2035,7 @@ namespace LechonSystem.Api.Services
                     TargetDeliveryTime = o.TargetDeliveryTime,
                     CustodyStatus = string.IsNullOrEmpty(o.SettlementCustodyStatus) ? "Uncollected" : o.SettlementCustodyStatus,
                     StaffValidatedBy = o.StaffValidatedBy,
-                    StaffValidatedAt = o.StaffValidatedAt
+                    StaffValidatedAt = o.StaffValidatedAt.HasValue ? DateTime.SpecifyKind(o.StaffValidatedAt.Value, DateTimeKind.Utc) : null
                 })
                 .ToListAsync();
         }
@@ -2131,12 +2136,12 @@ namespace LechonSystem.Api.Services
                 Status = session.Status,
                 RiderSignedBy = session.RiderSignedBy,
                 RiderRemittedAmount = session.RiderRemittedAmount,
-                RiderSignedAt = session.RiderSignedAt,
+                RiderSignedAt = session.RiderSignedAt.HasValue ? DateTime.SpecifyKind(session.RiderSignedAt.Value, DateTimeKind.Utc) : null,
                 StaffValidatedBy = session.StaffValidatedBy,
-                StaffValidatedAt = session.StaffValidatedAt,
+                StaffValidatedAt = session.StaffValidatedAt.HasValue ? DateTime.SpecifyKind(session.StaffValidatedAt.Value, DateTimeKind.Utc) : null,
                 OwnerApprovedBy = session.OwnerApprovedBy,
-                OwnerApprovedAt = session.OwnerApprovedAt,
-                ExpiresAt = session.ExpiresAt,
+                OwnerApprovedAt = session.OwnerApprovedAt.HasValue ? DateTime.SpecifyKind(session.OwnerApprovedAt.Value, DateTimeKind.Utc) : null,
+                ExpiresAt = DateTime.SpecifyKind(session.ExpiresAt, DateTimeKind.Utc),
                 IsUsed = session.IsUsed,
                 WasRejected = false
             };

@@ -128,4 +128,5 @@ public class UpdateFloorStageRequest
     public int? AssignedPitNumber { get; set; }
     public bool? IsPeakOvenFloor { get; set; }
     public bool ApplyToWholePole { get; set; }
+    public DateTime? SalangActualStartedAtUtc { get; set; }
 }

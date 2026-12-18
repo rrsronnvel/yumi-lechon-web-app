@@ -87,6 +87,7 @@ export interface UpdateFloorStagePayload {
   assignedPitNumber?: number | null;
   isPeakOvenFloor?: boolean;
   applyToWholePole?: boolean;
+  salangActualStartedAtUtc?: string | null;
 }
 
 export const liveFloorQueryKey = (date: string, branch?: string) =>

@@ -678,6 +678,15 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
           AND (HeldByStaffAmount = 0 OR RiderRemittedAmount = 0);
     ");
 
+    // Non-destructive startup repair: re-open any non-cancelled order stuck in
+    // Settled status after an upgrade raised GrandTotal above verified payments
+    // (preserving genuinely settled COD orders and all existing PaymentLogs).
+    var reopenedSettledCount = await OrderService.ReopenStaleSettledOrdersAsync(context);
+    if (reopenedSettledCount > 0)
+    {
+        Console.WriteLine($"[Self-Heal] Re-opened {reopenedSettledCount} upgraded order(s) stuck in Settled status with unpaid balance.");
+    }
+
     // Non-destructive DP repair: restore advance booking downpayment (₱2,200) for Robin Evangelio #111326-901 if mutated by final pickup settlement
     await context.Database.ExecuteSqlRawAsync(@"
         UPDATE Orders

@@ -383,7 +383,7 @@ public class FinanceOperationsTests
         PaymentMethod = "Cash", Quantity = 4.97m, Unit = "kg"
     };
 
-    private sealed class TestApi(WebApplication app, SqliteConnection connection, SymmetricSecurityKey key) : IAsyncDisposable
+    internal sealed class TestApi(WebApplication app, SqliteConnection connection, SymmetricSecurityKey key) : IAsyncDisposable
     {
         public HttpClient Client { get; } = new() { BaseAddress = new Uri(app.Urls.Single()) };
         public LechonDbContext OpenDb() => new ZeroPitBellyMaximizerTests.TestSqliteDbContext(

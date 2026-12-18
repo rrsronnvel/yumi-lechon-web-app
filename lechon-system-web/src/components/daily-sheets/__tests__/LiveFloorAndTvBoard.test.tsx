@@ -583,4 +583,164 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     expect(findButton(/Pull to Packing/i)).toBeUndefined();
     expect(findButton(/Mark Out/i)).toBeUndefined();
   });
+
+  it("Pit Picker supports manual Salang start time offsets (-5m/-10m/-15m/-30m), custom PH input, preview line, and submits salangActualStartedAtUtc", async () => {
+    const patchSpy = vi.spyOn(apiClient, "patch").mockResolvedValue({ data: sampleResponse });
+    await mount(<LiveFloorControllerTab selectedDate="2026-12-20" branch="CARMONA" isOwnerOrAdmin />);
+
+    const putOnFireBtn = findButton(/Put on Fire/i);
+    expect(putOnFireBtn).toBeTruthy();
+    await act(async () => {
+      putOnFireBtn!.click();
+    });
+    await flush();
+
+    // Verify Actual Salang Start Time section, offset chips, time input, and live preview
+    expect(container.textContent).toContain("Actual Salang Start Time (PH)");
+    expect(findButton(/^Now$/)).toBeTruthy();
+    expect(findButton(/^-5m$/)).toBeTruthy();
+    expect(findButton(/^-10m$/)).toBeTruthy();
+    expect(findButton(/^-15m$/)).toBeTruthy();
+    expect(findButton(/^-30m$/)).toBeTruthy();
+    const preview = container.querySelector('[data-testid="salang-start-preview"]');
+    expect(preview?.textContent).toContain("Fire Start:");
+    expect(preview?.textContent).toContain("Est. Pull:");
+
+    // Select -15m chip
+    const minus15Btn = findButton(/^-15m$/);
+    const beforeClickMs = Date.now();
+    await act(async () => {
+      minus15Btn!.click();
+    });
+    await flush();
+
+    // Confirm Pit 2 inside modal
+    const pit2Btn = Array.from(container.querySelectorAll("dialog button")).find((b) =>
+      /Pit 2/i.test(b.textContent ?? ""),
+    ) as HTMLButtonElement | undefined;
+    expect(pit2Btn).toBeTruthy();
+    await act(async () => {
+      pit2Btn!.click();
+    });
+    await flush();
+
+    const salangCall = patchSpy.mock.calls.find((call) => String(call[0]).includes("/stage"));
+    expect(salangCall).toBeTruthy();
+    const payload = salangCall?.[1] as {
+      floorStage: string;
+      assignedPitNumber: number;
+      salangActualStartedAtUtc?: string;
+    };
+    expect(payload.floorStage).toBe("Salang");
+    expect(payload.assignedPitNumber).toBe(2);
+    expect(payload.salangActualStartedAtUtc).toMatch(/Z$/);
+    const sentMs = Date.parse(payload.salangActualStartedAtUtc!);
+    expect(Math.abs(beforeClickMs - 15 * 60_000 - sentMs)).toBeLessThan(5_000);
+  });
+
+  it("LiveTvBoardView displays COOKED — PULL NOW banner + shared pole tag alert and toggles Web Audio Alarm ON/OFF", async () => {
+    window.localStorage.removeItem("yumi.tvBoard.alarmEnabled");
+    const overdueResponse: LiveFloorDayResponse = {
+      ...sampleResponse,
+      items: [
+        {
+          ...sampleResponse.items[3],
+          scheduleId: 301,
+          tagCode: "P8",
+          customerName: "Shiela Cruz",
+          customerFirstName: "Shiela",
+          poleLabel: "POLE B",
+          poleGroupKey: "piggyback:9",
+          isBelly: true,
+          sizeName: "Belly 3kg",
+          floorStage: "Salang",
+          assignedPitNumber: 1,
+          isPeakOvenFloor: false,
+          estimatedPullTime: new Date(Date.now() - 90_000).toISOString(),
+        },
+        {
+          ...sampleResponse.items[3],
+          scheduleId: 302,
+          tagCode: "P7",
+          customerName: "Host Reyes",
+          customerFirstName: "Host",
+          poleLabel: "POLE B",
+          poleGroupKey: "piggyback:9",
+          isBelly: false,
+          sizeName: "M",
+          floorStage: "Salang",
+          assignedPitNumber: 1,
+          isPeakOvenFloor: false,
+          estimatedPullTime: new Date(Date.now() + 45 * 60_000).toISOString(),
+        },
+      ],
+    };
+
+    const startSpy = vi.fn();
+    class MockAudioContext {
+      state = "running";
+      currentTime = 0;
+      destination = {};
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = vi.fn().mockResolvedValue(undefined);
+      createOscillator = vi.fn(() => ({
+        type: "sine",
+        frequency: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        start: startSpy,
+        stop: vi.fn(),
+      }));
+      createGain = vi.fn(() => ({
+        gain: {
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+      }));
+    }
+    vi.stubGlobal("AudioContext", MockAudioContext);
+    vi.spyOn(apiClient, "get").mockResolvedValue({ data: overdueResponse });
+
+    await mount(<LiveTvBoardView selectedDate="2026-12-20" branch="CARMONA" />);
+
+    const strip = container.querySelector('[data-testid="tv-ready-to-pull-strip"]');
+    expect(strip?.textContent).toContain("READY TO PULL OFF FIRE");
+    expect(strip?.textContent).toContain("PIT 1 (P8 · Shiela)");
+    expect(container.textContent).toContain("P8 COOKED — PULL NOW");
+
+    // Toggle Alarm OFF -> ON (unlocks AudioContext and triggers confirmation + overdue chime)
+    const alarmBtn = findButton(/Alarm: OFF/i);
+    expect(alarmBtn).toBeTruthy();
+    await act(async () => {
+      alarmBtn!.click();
+    });
+    await flush();
+
+    expect(findButton(/Alarm: ON/i)).toBeTruthy();
+    expect(window.localStorage.getItem("yumi.tvBoard.alarmEnabled")).toBe("true");
+    expect(startSpy).toHaveBeenCalled();
+
+    // Toggle back OFF
+    const alarmOnBtn = findButton(/Alarm: ON/i);
+    await act(async () => {
+      alarmOnBtn!.click();
+    });
+    await flush();
+    expect(findButton(/Alarm: OFF/i)).toBeTruthy();
+    expect(window.localStorage.getItem("yumi.tvBoard.alarmEnabled")).toBe("false");
+
+    vi.unstubAllGlobals();
+  });
+
+  it("DailySheetsPage wraps the Yumi's Lechon header logo in a link back to Dashboard (/)", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../../../pages/DailySheetsPage.tsx"),
+      "utf8",
+    );
+    expect(source).toContain('to="/"');
+    expect(source).toContain('title="Back to Dashboard"');
+    expect(source).toContain('alt="Yumi\'s Lechon Logo"');
+  });
 });

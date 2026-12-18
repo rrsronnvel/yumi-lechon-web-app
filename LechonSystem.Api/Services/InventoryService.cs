@@ -344,7 +344,7 @@ namespace LechonSystem.Api.Services
                     ActionType = "Inventory StockOut",
                     Changes = $"Completed-order freezer StockOut posted idempotently by {actor}.",
                     ChangedBy = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim(),
-                    Timestamp = PhilippineTime.Now
+                    Timestamp = DateTime.UtcNow
                 });
                 await _context.SaveChangesAsync();
             }

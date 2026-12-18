@@ -123,11 +123,13 @@ public class LiveFloorService : ILiveFloorService
             DateTime? estimatedPullUtc = null;
             if (salangActualUtc.HasValue)
             {
-                estimatedPullUtc = salangActualUtc.Value.AddMinutes(cookMinutes);
+                estimatedPullUtc = DateTime.SpecifyKind(salangActualUtc.Value.AddMinutes(cookMinutes), DateTimeKind.Utc);
             }
             else if (scheduledSalang.HasValue)
             {
-                estimatedPullUtc = PhilippineTime.WallClockToUtc(scheduledSalang.Value).AddMinutes(cookMinutes);
+                estimatedPullUtc = DateTime.SpecifyKind(
+                    PhilippineTime.WallClockToUtc(scheduledSalang.Value).AddMinutes(cookMinutes),
+                    DateTimeKind.Utc);
             }
 
             var fulfillmentMethod = ((FulfillmentType)row.Fulfillment) switch
@@ -359,6 +361,32 @@ public class LiveFloorService : ILiveFloorService
 
         if (targetStage == LiveFloorStages.Salang)
         {
+            DateTime? explicitSalangStartUtc = null;
+            if (request.SalangActualStartedAtUtc.HasValue)
+            {
+                var rawStart = request.SalangActualStartedAtUtc.Value;
+                var normalizedStartUtc = rawStart.Kind switch
+                {
+                    DateTimeKind.Local => rawStart.ToUniversalTime(),
+                    DateTimeKind.Unspecified => DateTime.SpecifyKind(rawStart, DateTimeKind.Utc),
+                    _ => rawStart
+                };
+
+                var withinNowWindow = Math.Abs((normalizedStartUtc - now).TotalHours) <= 18d;
+                var scheduleDayStartUtc = PhilippineTime.DayStartUtc(scheduleDate);
+                var scheduleDayEndUtc = PhilippineTime.DayStartUtc(scheduleDate.AddDays(1));
+                var withinScheduleWindow =
+                    normalizedStartUtc >= scheduleDayStartUtc.AddHours(-18) &&
+                    normalizedStartUtc <= scheduleDayEndUtc.AddHours(18);
+
+                if (!withinNowWindow && !withinScheduleWindow)
+                {
+                    throw new ArgumentException("Actual Salang start time must be within 18 hours of the current time or schedule date.");
+                }
+
+                explicitSalangStartUtc = normalizedStartUtc;
+            }
+
             var isPeakOven = request.IsPeakOvenFloor == true;
             int? pitNumber = isPeakOven ? null : request.AssignedPitNumber;
 
@@ -419,7 +447,11 @@ public class LiveFloorService : ILiveFloorService
                 sched.FloorStage = LiveFloorStages.Salang;
                 sched.AssignedPitNumber = pitNumber;
                 sched.IsPeakOvenFloor = isPeakOven;
-                if (!alreadyOnFire || !sched.SalangActualStartedAt.HasValue)
+                if (explicitSalangStartUtc.HasValue)
+                {
+                    sched.SalangActualStartedAt = explicitSalangStartUtc.Value;
+                }
+                else if (!alreadyOnFire || !sched.SalangActualStartedAt.HasValue)
                 {
                     sched.SalangActualStartedAt = now;
                 }

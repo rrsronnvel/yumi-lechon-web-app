@@ -2,7 +2,7 @@ import { hasRole, roleAccess } from "@/utils/roles";
 import { getPhilippineDateString } from "@/utils/dateNormalizer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { toPng } from "html-to-image";
 import { toast } from "sonner";
 import PrintLayout from "@/components/daily-sheets/PrintLayout";
@@ -495,11 +495,18 @@ export default function DailySheetsPage() {
         <div className="flex flex-col items-stretch justify-between gap-3 md:flex-row md:items-center">
           {mode === "edit" ? (
             <div className="flex min-w-0 items-center gap-3">
-              <img
-                src="/yumi-logo.png"
-                alt="Yumi's Lechon Logo"
-                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
-              />
+              <Link
+                to="/"
+                title="Back to Dashboard"
+                aria-label="Back to Dashboard"
+                className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                <img
+                  src="/yumi-logo.png"
+                  alt="Yumi's Lechon Logo"
+                  className="h-9 w-9 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
+                />
+              </Link>
               <div className="min-w-0">
                 <h1 className="flex items-center gap-2 text-lg font-bold tracking-tight text-stone-900 sm:text-2xl">
                   <Sparkles className="h-5 w-5 text-amber-600" /> Daily Dispatch Planner
@@ -511,11 +518,18 @@ export default function DailySheetsPage() {
             </div>
           ) : mode === "live" ? (
             <div className="flex flex-wrap items-center gap-2.5">
-              <img
-                src="/yumi-logo.png"
-                alt="Yumi's Lechon Logo"
-                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
-              />
+              <Link
+                to="/"
+                title="Back to Dashboard"
+                aria-label="Back to Dashboard"
+                className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                <img
+                  src="/yumi-logo.png"
+                  alt="Yumi's Lechon Logo"
+                  className="h-9 w-9 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
+                />
+              </Link>
               <span className="inline-flex items-center gap-1.5 rounded bg-amber-600 px-2.5 py-1 text-xs font-black uppercase tracking-wider text-white">
                 <Flame className="h-3.5 w-3.5" /> Live Kitchen Floor
               </span>
@@ -525,11 +539,18 @@ export default function DailySheetsPage() {
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2.5">
-              <img
-                src="/yumi-logo.png"
-                alt="Yumi's Lechon Logo"
-                className="h-9 w-9 shrink-0 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
-              />
+              <Link
+                to="/"
+                title="Back to Dashboard"
+                aria-label="Back to Dashboard"
+                className="shrink-0 rounded-full cursor-pointer transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                <img
+                  src="/yumi-logo.png"
+                  alt="Yumi's Lechon Logo"
+                  className="h-9 w-9 rounded-full object-cover shadow-sm ring-2 ring-amber-400/80"
+                />
+              </Link>
               <span className="inline-flex items-center gap-1.5 rounded bg-[#181312] px-2.5 py-1 text-xs font-black uppercase tracking-wider text-white">
                 <Camera className="h-3.5 w-3.5 text-amber-400" /> Clean Screenshot View
               </span>
