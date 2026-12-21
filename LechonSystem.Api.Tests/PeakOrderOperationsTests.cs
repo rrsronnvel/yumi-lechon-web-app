@@ -28,6 +28,185 @@ namespace LechonSystem.Api.Tests;
 public class PeakOrderOperationsTests
 {
     [Fact]
+    public async Task DefrostRosterIncludesDraftsAndNoDepositUsingTheFulfilledCategory()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var tomorrow = PhilippineTime.Tomorrow;
+        var timed = PrepareOrder("TIMED", isDraft: true);
+        var noDeposit = PrepareOrder("NO-DP", isDraft: false);
+        var cancelled = PrepareOrder("CANCELLED", isDraft: true);
+        cancelled.IsCancelled = true;
+        var tbd = new Order
+        {
+            OrderReference = "TBD", IsDraft = true, IsTimeTbd = true, TargetDeliveryTime = tomorrow.AddHours(12),
+            OrderItems = [new() { ItemCategoryId = 11, Quantity = 2 }]
+        };
+        timed.OrderItems.Single().FulfilledItemCategoryId = 11;
+        timed.OrderItems.Single().OrderItemSchedules.Single().CustomWeightDisplay = "3.25";
+        fixture.Db.Orders.AddRange(timed, noDeposit, cancelled, tbd);
+        await fixture.Db.SaveChangesAsync();
+
+        var rows = await new DashboardService(fixture.Db, fixture.Capacity).GetDefrostingRosterAsync();
+        Assert.Equal(3, rows.Count);
+        var draftRow = Assert.Single(rows, row => row.OrderId == timed.Id);
+        Assert.True(draftRow.IsDraft);
+        Assert.True(draftRow.HasNoDownpayment);
+        Assert.True(draftRow.HasScheduledTahi);
+        Assert.Equal(11, draftRow.ItemCategoryId);
+        Assert.Contains("Belly", draftRow.CategoryName);
+        Assert.Equal("3.25", draftRow.WeightRange);
+        Assert.Equal("3.25", draftRow.CustomWeightDisplay);
+        var confirmed = Assert.Single(rows, row => row.OrderId == noDeposit.Id);
+        Assert.False(confirmed.IsDraft);
+        Assert.True(confirmed.HasNoDownpayment);
+        var unscheduled = Assert.Single(rows, row => row.OrderId == tbd.Id);
+        Assert.True(unscheduled.IsDraft);
+        Assert.True(unscheduled.IsTimeTbd);
+        Assert.False(unscheduled.HasScheduledTahi);
+        Assert.Equal(2, unscheduled.Quantity);
+
+        Order PrepareOrder(string reference, bool isDraft) => new()
+        {
+            OrderReference = reference, IsDraft = isDraft, TargetDeliveryTime = tomorrow.AddHours(12),
+            OrderItems = [new() { ItemCategoryId = 4, Quantity = 1, OrderItemSchedules = [new()
+            {
+                TahiStartTime = tomorrow.AddHours(8), SalangStartTime = tomorrow.AddHours(9),
+                PackagingStartTime = tomorrow.AddHours(11.5), TargetDeliveryTime = tomorrow.AddHours(12),
+                UnitIndex = 1, UnitTotal = 1
+            }] }]
+        };
+    }
+
+    [Fact]
+    public async Task TimedDraftSchedulesReservePitsAndAppearInPlanningOnly()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var date = new DateOnly(2099, 12, 24);
+        var firstTarget = date.ToDateTime(new TimeOnly(10, 30));
+        var branch = await fixture.Db.KitchenBranches.SingleAsync();
+        branch.PeakOvenEnabled = true;
+        branch.PeakOvenBellyCapacity = 10;
+        await fixture.Db.SaveChangesAsync();
+        var draft = await fixture.Orders.CreateOrderAsync(new CreateOrderRequest
+        {
+            CustomerName = "Timed draft", TargetDeliveryTime = firstTarget, Fulfillment = FulfillmentType.Pickup,
+            IsDraft = true, Price = 12000m, GrandTotal = 12000m,
+            Items = [new() { ItemCategoryId = 4, Quantity = 1, Price = 12000m }]
+        });
+        var item = Assert.Single(draft.OrderItems);
+        var schedule = Assert.Single(item.OrderItemSchedules);
+        Assert.True(schedule.TahiStartTime < schedule.SalangStartTime);
+        Assert.True(schedule.SalangStartTime < schedule.PackagingStartTime);
+        Assert.True(schedule.PackagingStartTime < firstTarget);
+        Assert.Equal(firstTarget, schedule.TargetDeliveryTime);
+        Assert.False(await fixture.Db.InventoryReservations.AnyAsync(row => row.OrderId == draft.Id));
+
+        var tbd = new Order
+        {
+            OrderReference = "TIME-TBD", TargetDeliveryTime = firstTarget.Date.AddHours(12), IsDraft = true, IsTimeTbd = true,
+            OrderItems = [new() { ItemCategoryId = 11, Quantity = 2 }]
+        };
+        fixture.Db.Orders.Add(tbd);
+        await fixture.Db.SaveChangesAsync();
+        var dashboard = new DashboardService(fixture.Db, fixture.Capacity);
+        var calendar = await dashboard.GetOrderCalendarAsync(new DateOnly(date.Year, 12, 1), default);
+        var day = Assert.Single(calendar.Days, entry => entry.Date == date);
+        Assert.Equal(1, day.WholeHeadsCount);
+        Assert.Equal(2, day.BellyCount);
+        Assert.Equal(2, day.DraftCount);
+        Assert.Equal(1, day.TimeTbdCount);
+        Assert.Equal(2, day.OrderCount);
+        Assert.Equal(1, Assert.Single(day.WholeSizeBreakdown!).Count);
+        Assert.Equal(2, Assert.Single(day.BellySizeBreakdown!).Count);
+        Assert.Equal(5, day.SlotStatuses.Count);
+        Assert.All(day.SlotStatuses, slot =>
+        {
+            Assert.Equal(Math.Max(0, slot.TotalPits - slot.UsedPits), slot.RemainingPits);
+            Assert.Equal(Math.Max(0, slot.OvenTotal!.Value - slot.OvenUsed!.Value), slot.OvenRemaining);
+        });
+        var loaded = Assert.Single(day.SlotStatuses, slot => slot.UsedPits > 0);
+        Assert.Equal("10 AM", loaded.Label);
+        Assert.Equal(13, loaded.RemainingPits);
+        var capacity = await fixture.Capacity.GetDayAsync(date, branch.Code, default);
+        Assert.Equal(1, capacity.Batches.Sum(batch => batch.UsedPits));
+        Assert.Contains(capacity.HourlyLoads, hour => hour.PeakPitsUsed == 1);
+
+        var sheets = await fixture.Scheduling.GetDailySheetsAsync(firstTarget.Date);
+        var planned = Assert.Single(sheets.Items);
+        Assert.True(planned.IsDraft);
+        Assert.True(planned.NeedsDownpayment);
+        Assert.Equal(schedule.Id, planned.Id);
+        Assert.Equal(tbd.Id, Assert.Single(sheets.NeedsAttentionDrafts).OrderId);
+        var floor = new LiveFloorService(fixture.Db, fixture.Scheduling);
+        Assert.Empty((await floor.GetDayAsync(firstTarget.Date)).Items);
+        Assert.Empty((await floor.LockTagsAsync(date, branch.Code, "tester")).Items);
+        Assert.Null(schedule.FloorTagCode);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() =>
+            floor.UpdateStageAsync(schedule.Id, new UpdateFloorStageRequest { FloorStage = "Tahi" }, "tester"));
+
+        var edit = new UpdateOrderDto
+        {
+            CustomerName = draft.CustomerName, Fulfillment = FulfillmentType.Pickup,
+            IsDraft = true, TargetDeliveryTime = firstTarget.Date.AddHours(14.5), Price = draft.Price,
+            RiderDepartureTime = firstTarget.Date.AddHours(14.5),
+            GrandTotal = draft.GrandTotal, Items = [new() { Id = item.Id, ItemCategoryId = 4, Quantity = 2 }]
+        };
+        fixture.Db.ChangeTracker.Clear();
+        await fixture.Orders.UpdateOrderAsync(draft.Id, edit);
+        var changed = await fixture.Db.OrderItemSchedules.AsNoTracking().Where(row => row.OrderItemId == item.Id).ToListAsync();
+        Assert.Equal(2, changed.Count);
+        Assert.All(changed, row => Assert.Equal(edit.TargetDeliveryTime, row.TargetDeliveryTime));
+        var changedLoad = await fixture.Capacity.GetDayAsync(date, branch.Code, default);
+        Assert.Equal(0, changedLoad.Batches[1].UsedPits);
+        Assert.Equal(2, changedLoad.Batches[2].UsedPits);
+
+        edit.IsTimeTbd = true;
+        fixture.Db.ChangeTracker.Clear();
+        await fixture.Orders.UpdateOrderAsync(draft.Id, edit);
+        Assert.False(await fixture.Db.OrderItemSchedules.AnyAsync(row => row.OrderItemId == item.Id));
+        Assert.Equal(0, (await fixture.Capacity.GetDayAsync(date, branch.Code, default)).Batches.Sum(batch => batch.UsedPits));
+        Assert.Equal(2, (await fixture.Scheduling.GetDailySheetsAsync(firstTarget.Date)).NeedsAttentionDrafts.Count);
+    }
+
+    [Fact]
+    public async Task StartupScheduleRepairBackfillsOnlyDatedTimedDraftsAndIsIdempotent()
+    {
+        await using var fixture = await TestDatabase.OpenAsync();
+        var target = new DateTime(2099, 12, 31, 20, 30, 0);
+        var timed = NewDraft("TIMED", target);
+        var cancelled = NewDraft("CANCELLED", target);
+        cancelled.IsCancelled = true;
+        var tbd = NewDraft("TIME-TBD", target);
+        tbd.IsTimeTbd = true;
+        var dateless = NewDraft("DATELESS", null);
+        fixture.Db.Orders.AddRange(timed, cancelled, tbd, dateless);
+        await fixture.Db.SaveChangesAsync();
+
+        await OrderScheduleStartupRepair.BackfillWholeHeadsAsync(fixture.Db, fixture.Scheduling);
+        await OrderScheduleStartupRepair.BackfillWholeHeadsAsync(fixture.Db, fixture.Scheduling);
+        var schedules = await fixture.Db.OrderItemSchedules.OrderBy(row => row.UnitIndex).ToListAsync();
+        Assert.Equal(new[] { 1, 2 }, schedules.Select(row => row.UnitIndex));
+        Assert.All(schedules, row =>
+        {
+            Assert.Equal(timed.OrderItems.Single().Id, row.OrderItemId);
+            Assert.Equal(2, row.UnitTotal);
+            Assert.True(row.TahiStartTime < target);
+        });
+        var roster = await fixture.Scheduling.GetDailySheetsAsync(target.Date);
+        Assert.Equal(2, roster.Items.Count);
+        Assert.All(roster.Items, row => Assert.True(row.IsDraft));
+        Assert.Equal(tbd.Id, Assert.Single(roster.NeedsAttentionDrafts).OrderId);
+        var load = await fixture.Capacity.GetDayAsync(DateOnly.FromDateTime(target), "CARMONA", default);
+        Assert.Equal(2, load.Batches.Last().UsedPits);
+
+        static Order NewDraft(string reference, DateTime? date) => new()
+        {
+            OrderReference = reference, TargetDeliveryTime = date, Fulfillment = FulfillmentType.Pickup, IsDraft = true,
+            OrderItems = [new() { ItemCategoryId = 4, Quantity = 2 }]
+        };
+    }
+
+    [Fact]
     public async Task PrepAttentionAndShortageRowsExposeTheBookingSource()
     {
         await using var fixture = await TestDatabase.OpenAsync();
@@ -714,8 +893,9 @@ public class PeakOrderOperationsTests
         var summary = await fixture.Capacity.GetDayAsync(DateOnly.FromDateTime(date), "CARMONA", default);
         Assert.Equal(waveCount, summary.Batches.Count);
         Assert.Equal(14, summary.Batches[0].UsedPits);
-        Assert.Equal(14, summary.Batches[1].UsedPits);
-        Assert.Equal(28, summary.PeakConcurrentPits);
+        Assert.Equal(19, summary.Batches[1].UsedPits);
+        Assert.Equal(0, summary.Batches[1].RemainingPits);
+        Assert.Equal(33, summary.PeakConcurrentPits);
         Assert.All(summary.Batches, wave => Assert.Equal(14, wave.MaxPits));
     }
 
@@ -793,7 +973,7 @@ public class PeakOrderOperationsTests
         builder.Services.AddSingleton<ISchedulingService>(fixture.Scheduling);
         builder.Services.AddSingleton(new SplitRiderService(fixture.Db));
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestRoleAuthentication>("Test", _ => { });
-        builder.Services.AddAuthorization();
+        builder.Services.AddStaffAuthorization();
         builder.Services.AddControllers().AddApplicationPart(typeof(KitchenCapacityController).Assembly);
         await using var app = builder.Build();
         app.UseAuthentication();
@@ -1213,7 +1393,7 @@ public class PeakOrderOperationsTests
         builder.Services.AddSingleton<LechonSystem.Api.Interfaces.INotificationSender, SmsNotificationService>();
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddAuthentication("Test").AddScheme<AuthenticationSchemeOptions, TestRoleAuthentication>("Test", _ => { });
-        builder.Services.AddAuthorization();
+        builder.Services.AddStaffAuthorization();
         builder.Services.AddControllers().AddApplicationPart(typeof(UsersController).Assembly);
         await using var app = builder.Build();
         app.UseAuthentication();

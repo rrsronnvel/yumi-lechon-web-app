@@ -17,11 +17,15 @@ public sealed class KitchenCapacityController(KitchenCapacityService capacity, L
 {
     [HttpGet("day")]
     public async Task<ActionResult<KitchenCapacityDay>> Day(
-        [FromQuery] DateOnly date, [FromQuery] string? branch, CancellationToken cancellationToken)
+        [FromQuery] DateOnly date, [FromQuery] string? branch, CancellationToken cancellationToken,
+        [FromQuery] bool availabilityOnly = false)
     {
         try
         {
-            return Ok(await capacity.GetDayAsync(date, branch, cancellationToken));
+            var day = await capacity.GetDayAsync(date, branch, cancellationToken);
+            if (availabilityOnly)
+                return Ok(KitchenAvailabilityDay.FromCapacity(day));
+            return Ok(day);
         }
         catch (ArgumentException ex)
         {

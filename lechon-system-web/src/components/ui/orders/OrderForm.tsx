@@ -62,6 +62,8 @@ import {
 import FreebiesSelector from "./FreebiesSelector";
 import PromoPackageSelector from "./PromoPackageSelector";
 import { KitchenCapacityGuard } from "./KitchenCapacityGuard";
+import { ScheduleGuardWarning } from "./ScheduleGuardWarning";
+import { getScheduleWarning } from "@/utils/scheduleGuardHelper";
 import type { PromoPackage } from "@/hooks/usePromos";
 import PaymentChannelPills, {
   PaymentChannel,
@@ -291,6 +293,12 @@ export default function OrderForm({
   const watchedDeliveryAddress = form.watch("address");
   const watchedPromoPackageCode = form.watch("promoPackageCode");
   const watchedDepartureTime = form.watch("riderDepartureTime");
+  const scheduleWarning = getScheduleWarning({
+    targetDeliveryTime: watchedTargetTime,
+    riderDepartureTime: isNonLechonMode ? null : getCapacityDepartureTime(watchedTargetTime ?? "", watchedDepartureTime, Number(watchedFulfillment)),
+    isTimeTbd: watchedIsTimeTbd,
+    fulfillment: watchedFulfillment,
+  });
   const capacityItems = (watchedItems ?? []).flatMap((item) => {
     const itemCategoryId = Number(item.itemCategoryId);
     const quantity = Number(item.quantity);
@@ -1204,6 +1212,8 @@ export default function OrderForm({
       data.isTimeTbd || isNonLechonMode
         ? null
         : getCapacityDepartureTime(data.targetDeliveryTime ?? "", data.riderDepartureTime, fulfillmentNum) || null;
+    const scheduleCheck = getScheduleWarning({ ...data, riderDepartureTime: effectiveRiderDeparture });
+    if (scheduleCheck.hasWarning && !window.confirm(scheduleCheck.confirmation)) return;
 
     const primaryPhone = (data.customerPhone || "").split(",")[0].trim();
     const secondaryPhone =
@@ -2192,12 +2202,7 @@ export default function OrderForm({
                           field.onChange(`${rawValue}T12:00`);
                           return;
                         }
-                        const dateObj = new Date(rawValue);
-                        const ms = 1000 * 60 * 15;
-                        const snappedDate = new Date(
-                          Math.round(dateObj.getTime() / ms) * ms,
-                        );
-                        field.onChange(formatLocalDateTimeInput(snappedDate));
+                        field.onChange(rawValue);
                       }}
                     />
                   </FormControl>
@@ -2352,6 +2357,8 @@ export default function OrderForm({
             )}
           />}
 
+          <ScheduleGuardWarning warning={scheduleWarning} onSwitch={(fix) =>
+            applyCapacitySlot(fix.targetDeliveryTime, isNonLechonMode ? "" : fix.riderDepartureTime)} />
           <KitchenCapacityGuard capacity={capacity} onScheduleChange={applyCapacitySlot} />
 
           {/* Delivery Address & Landmark */}

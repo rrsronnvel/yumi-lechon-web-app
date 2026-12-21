@@ -76,6 +76,37 @@ public sealed record KitchenCapacityDay(
     IReadOnlyList<ZeroPitBellyOpening>? ZeroPitBellyOpenings = null,
     int TotalZeroPitBellySlots = 0, bool IsPeakWaveMode = false);
 
+public sealed record KitchenAvailabilityDay(
+    DateOnly Date, bool IsPeakWaveMode, IReadOnlyList<KitchenAvailabilitySlot> Batches,
+    IReadOnlyList<KitchenAvailabilityHour> HourlyLoads)
+{
+    public static KitchenAvailabilityDay FromCapacity(KitchenCapacityDay day)
+    {
+        var openingsByBatch = (day.ZeroPitBellyOpenings ?? [])
+            .ToLookup(opening => opening.WaveBatchCode ?? (day.IsPeakWaveMode ? null
+                : day.Batches.MinBy(batch => (batch.AnchorTime - opening.DepartureStart2To4Kg.TimeOfDay).Duration())?.BatchCode));
+        var slots = day.Batches.Select(batch => new KitchenAvailabilitySlot(
+            batch.BatchCode, batch.Label, batch.AnchorTime, batch.DepartureRangeLabel,
+            batch.PeakPitsDuringSlot, batch.MaxPits, batch.BookingStatus, batch.FittingSizes,
+            batch.PeakOvenEnabled ? batch.OvenRemainingBellies : null,
+            Math.Max(batch.ZeroPitBellySlots, openingsByBatch[batch.BatchCode].Sum(opening => opening.AvailableCount))))
+            .ToList();
+        var hours = day.HourlyLoads.Select(hour => new KitchenAvailabilityHour(hour.Hour, hour.Label,
+            hour.PeakPitsUsed, hour.MaxPits)).ToList();
+        return new(day.Date, day.IsPeakWaveMode, slots, hours);
+    }
+}
+
+public sealed record KitchenAvailabilitySlot(
+    string BatchCode, string Label, TimeSpan AnchorTime, string? DepartureRangeLabel,
+    long UsedPits, int TotalPits, string Status, IReadOnlyList<string> FittingSizes,
+    int? OvenRemaining, int ZeroPitBellySlots)
+{
+    public long RemainingPits => Math.Max(0, TotalPits - UsedPits);
+}
+
+public sealed record KitchenAvailabilityHour(int Hour, string Label, long UsedPits, int TotalPits);
+
 public sealed record ZeroPitBellyOpening(
     string SourceType,
     int AvailableCount,

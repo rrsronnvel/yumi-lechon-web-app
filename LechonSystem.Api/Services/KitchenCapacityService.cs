@@ -348,9 +348,9 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     internal sealed record PeakOvenRow(string WaveCode, DateTime Tahi, DateTime Salang, DateTime CookFinish, DateTime Departure);
 
     internal async Task<PeakKitchenRoster> GetPeakKitchenRosterAsync(KitchenBranch branch, DateTime from, DateTime through,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool includeDrafts = true)
     {
-        var workload = await LoadWorkloadAsync(branch, from, through, null, cancellationToken);
+        var workload = await LoadWorkloadAsync(branch, from, through, null, cancellationToken, includeDrafts);
         var poles = workload.Pairing.BellyPoles.Where(pole => pole.GroupKey != null)
             .Select(pole => new KitchenPiggybackMatcher.PeakPole(pole.GroupKey!, pole.Members[0].KitchenDate,
                 pole.SyncedSalangTime, pole.SyncedTahiTime, pole.Members.Select(member => member.ScheduleId).ToList(), pole.PoleLabel))
@@ -389,7 +389,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     {
         var day = ValidateDate(date);
         var filteredOrders = orders
-            .Where(order => !order.IsDraft && !order.IsTimeTbd && !order.IsCancelled
+            .Where(order => !order.IsTimeTbd && !order.IsCancelled
                             && string.Equals(order.KitchenBranch, branch.Code, StringComparison.OrdinalIgnoreCase)
                             && order.TargetDeliveryTime.HasValue)
             .ToList();
@@ -452,7 +452,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     internal async Task AddPiggybackSuggestionsAsync(DateTime targetDate, IReadOnlyList<DailySheetItemDto> rows,
         CancellationToken cancellationToken)
     {
-        var activeRows = rows.Where(row => row.EffectiveCookingStation != "Oven" && !row.IsNonLechon && !row.IsTimeTbd && row.SalangStartTime.HasValue && row.TahiStartTime.HasValue)
+        var activeRows = rows.Where(row => row.EffectiveCookingStation != "Oven" && !row.IsDraft && !row.IsNonLechon && !row.IsTimeTbd && row.SalangStartTime.HasValue && row.TahiStartTime.HasValue)
             .ToLookup(row => row.KitchenBranch ?? "CARMONA", StringComparer.OrdinalIgnoreCase);
         if (activeRows.Count == 0)
             return;
@@ -769,14 +769,14 @@ public sealed class KitchenCapacityService(LechonDbContext context)
     }
 
     private async Task<KitchenWorkload> LoadWorkloadAsync(KitchenBranch branch, DateTime from, DateTime through,
-        int? excludeOrderId, CancellationToken cancellationToken)
+        int? excludeOrderId, CancellationToken cancellationToken, bool includeDrafts = true)
     {
-        var data = await LoadWorkloadDataAsync(branch, from, through, excludeOrderId, cancellationToken);
+        var data = await LoadWorkloadDataAsync(branch, from, through, excludeOrderId, cancellationToken, includeDrafts);
         return data.Project(branch, from, through);
     }
 
     private async Task<WorkloadData> LoadWorkloadDataAsync(KitchenBranch branch, DateTime from, DateTime through,
-        int? excludeOrderId, CancellationToken cancellationToken)
+        int? excludeOrderId, CancellationToken cancellationToken, bool includeDrafts = true)
     {
         var lower = from.AddDays(-2);
         var upper = through.AddDays(3);
@@ -784,7 +784,7 @@ public sealed class KitchenCapacityService(LechonDbContext context)
         var upperDate = DateOnly.FromDateTime(upper.Date);
 
         var orders = await WithSchedules(context.Orders.AsNoTracking())
-            .Where(order => !order.IsDraft && !order.IsTimeTbd && !order.IsCancelled && order.Id != excludeOrderId
+            .Where(order => (includeDrafts || !order.IsDraft) && !order.IsTimeTbd && !order.IsCancelled && order.Id != excludeOrderId
                             && order.KitchenBranch == branch.Code && order.TargetDeliveryTime.HasValue
                             && ((order.TargetDeliveryTime >= lower && order.TargetDeliveryTime < upper)
                                 || (order.RiderDepartureTime >= lower && order.RiderDepartureTime < upper)))

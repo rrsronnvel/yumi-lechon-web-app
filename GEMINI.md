@@ -6,6 +6,18 @@
 
 ---
 
+## December 21, 2026 Shift sign-in and schedule checks
+
+- Web checks elapsed local shift time before protected routes mount. Fresh logins derive the lifetime from JWT timestamps and store the device sign-in time synchronously. Older tokens qualify for silent cleanup after a 24-hour grace period.
+- Web and Mobile POS and Edit flag 11:00 PM through 4:59 AM and earlier-day Delivery departures. The 10 PM hour and Time TBD stay quiet. The AM/PM action preserves the date and departure gap. Staff can confirm and save unusual schedules.
+
+## December 21, 2026 Draft-aware planning and rider assignment
+
+- Defrost includes dated drafts and zero-deposit bookings. Web and Mobile display **DRAFT** and mark the copied Messenger lines. The calendar counts both timed and Time TBD drafts in day totals. Only timed drafts reserve capacity and receive backward roast schedules.
+- The guarded startup repair backfills timed draft schedules. Daily Sheets highlights timed drafts in the main tables, and the confirmed-only projection feeds Live Floor and `/daily-sheets/tv`. Time TBD drafts appear in the Attention panel.
+- Web `/slots` shares the Order Calendar and requests `availabilityOnly=true` from the day capacity endpoint. Mobile and Web show exact pit and Peak Oven openings. The Dec 24 and Dec 31 schedules include 8 PM, and Dec 25 uses its configured half-day waves.
+- CMS staff management adds **Assign Riders (Daily Sheets & Logistics)** for Cashier accounts. Owner and Admin use `PATCH /api/users/{id}/permissions`. Enabled Cashiers can access Daily Sheets and Live Operations with rider assignment, Clean View, Print/PDF and PNG export. Production editing and approval endpoints enforce their existing roles.
+
 ## December 18, 2026 Paid-in-Full Upgrade Re-Open, PH Audit Timestamps & Live Floor / TV Polish
 
 - **Paid-in-Full Upgrade Lockout & Promo Pill:** `OrderService.UpdateOrderAsync`, `CalculateOperationalBalanceDue`, `GetOrderDetailsAsync`, `GetOrderDirectoryAsync`, and startup `ReopenStaleSettledOrdersAsync` re-open stale `"Settled"` orders when `GrandTotal > effectiveTotalPaid` (preserving genuinely settled Hop 2 COD Delivery orders and all prior `PaymentLogs`/`IsDpRemittedToOwner` flags); Web (`OrderDetailsModal.tsx`, `OrdersPage.tsx`) and Mobile (`OrderDossierModal.tsx`) use `resolveDisplayedBalanceDue` and `resolveDossierPromoPills` so `+ Record Payment` stays visible and single-option `Option 3` pills never duplicate.
@@ -74,7 +86,7 @@
 - **Continuous pit release** Standard and Weekend POS evaluations and the physical fire timeline use `[Salang, CookFinish)`. `SchedulingService` still allows 30 minutes for packaging before departure. A locked whole-and-belly pole clears at the host's CookFinish. A belly-only pole clears at its longest cook time from synced Salang.
 - **Dispatch Planner** The fire strip defaults to `1h` and offers `30m` checkpoints. Busy-hour pills show the drop when pits reopen. The popover starts with clearing times and cook-profile-based departure guidance. Limited and full anchors show the next usable Salang wave when available.
 - **Peak freebies** December 24, 25, and 31 share the `DecemberPeak` promo dates. Explicit Owner opt-ins apply across all three days. Dec 25 keeps the half-day kitchen notice and four standard anchors. Saved order promo and freebies snapshots are preserved until edited.
-- **Order Calendar** The Owner and Cashier dashboard opens the calendar from its header. The monthly API (`GET /api/dashboard/order-calendar`) counts committed roast demand by Philippine delivery date, includes `wholeSizeBreakdown` (descending `S. Jumbo → XXS` with `isHeavyweight`) and `bellySizeBreakdown` (ascending `2kg → 5kg`) using effective fulfilled categories (`FulfilledItemCategoryId ?? ItemCategoryId`), and shows dated drafts separately. Clicking a date selects it in place to display its Whole Lechon & Belly size breakdown card with an explicit **`Open Daily Sheets →`** link to `/daily-sheets?date=YYYY-MM-DD`.
+- The Order Calendar shows Philippine delivery-date demand by effective fulfilled category. Dated drafts contribute to Whole Lechon and Belly size totals. The selected day shows remaining slot capacity and offers **Open Daily Sheets** when the session has rider assignment access.
 - **Local mirror** `C:\temp\yumi_live_dec09.bak` is for `localhost\SQLEXPRESS` development smoke checks with `SeedQaFixtures: false`.
 
 ### Web Dispatch Capacity Popovers

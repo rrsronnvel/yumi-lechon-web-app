@@ -119,6 +119,34 @@ public class UsersController : ControllerBase
         }
     }
 
+    [HttpPatch("{id:int}/permissions")]
+    public async Task<IActionResult> UpdatePermissions(int id, [FromBody] UpdateUserPermissionsRequest request)
+    {
+        if (request.CanAssignRiders is not bool canAssignRiders)
+            return BadRequest(new { message = "CanAssignRiders must be true or false." });
+
+        try
+        {
+            return Ok(await _userService.UpdatePermissionsAsync(id, canAssignRiders, User.IsInRole(AppRoles.Owner)));
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { message = ex.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new { message = "The account changed. Reload Staff Accounts and try again." });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+    }
+
     [HttpPatch("{id}/status")]
     public async Task<IActionResult> ToggleStatus(int id, [FromBody] UpdateUserStatusRequest request)
     {

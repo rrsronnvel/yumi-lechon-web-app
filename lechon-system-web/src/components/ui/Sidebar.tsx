@@ -1,9 +1,10 @@
-import { hasRole, roleAccess, roleBadge } from "@/utils/roles";
+import { canUseRiderAssignment, hasRole, roleAccess, roleBadge } from "@/utils/roles";
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   Boxes,
   BarChart3,
+  CalendarDays,
   ClipboardList,
   FileSpreadsheet,
   LayoutDashboard,
@@ -33,13 +34,16 @@ export default function Sidebar() {
   const navigation = [
     { name: "Dashboard", href: "/", icon: LayoutDashboard, roles: roleAccess.operations },
     { name: "Orders", href: "/orders", icon: ClipboardList, roles: roleAccess.operations },
-    { name: "Logistics", href: "/logistics", icon: Truck, roles: roleAccess.dispatch },
+    { name: "Slots", href: "/slots", icon: CalendarDays, roles: roleAccess.operations },
+    { name: "Daily Dispatch Planner", href: "/daily-sheets", icon: ClipboardList, roles: roleAccess.operations, riderAssignment: true },
+    { name: "Live Operations", href: "/logistics", icon: Truck, roles: roleAccess.operations, riderAssignment: true },
     { name: "Manifest", href: "/manifest", icon: FileSpreadsheet, roles: roleAccess.operations },
     { name: "Inventory", href: "/inventory", icon: Boxes, roles: roleAccess.dispatch },
     { name: "Expenses Ledger", href: "/expenses", icon: ReceiptText, roles: roleAccess.expenses },
     { name: "Reports", href: "/reports", icon: BarChart3, roles: roleAccess.owner },
     { name: "Settings", href: "/cms", icon: Settings, roles: roleAccess.settings },
-  ].filter(({ roles }) => hasRole(user?.role, roles));
+  ].filter(({ roles, riderAssignment }) =>
+    hasRole(user?.role, roles) && (!riderAssignment || canUseRiderAssignment(user)));
   const badge = user ? roleBadge(user.role) : null;
 
   useEffect(() => {

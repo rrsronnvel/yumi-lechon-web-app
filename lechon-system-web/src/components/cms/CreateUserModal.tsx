@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { useCreateUserMutation } from "@/hooks/useUsers";
+import { Switch } from "@/components/ui/switch";
 import { Eye, EyeOff, UserPlus, Loader2 } from "lucide-react";
 
 interface CreateUserModalProps {
@@ -26,6 +27,7 @@ export function CreateUserModal({ open, onOpenChange }: CreateUserModalProps) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<AppRole>("Cashier");
+  const [canAssignRiders, setCanAssignRiders] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const createUserMutation = useCreateUserMutation();
@@ -37,6 +39,7 @@ export function CreateUserModal({ open, onOpenChange }: CreateUserModalProps) {
       setPassword("");
       setShowPassword(false);
       setRole("Cashier");
+      setCanAssignRiders(false);
       setValidationError(null);
     }
     onOpenChange(newOpen);
@@ -70,6 +73,7 @@ export function CreateUserModal({ open, onOpenChange }: CreateUserModalProps) {
         username: normalizedUsername,
         password,
         role,
+        canAssignRiders: role === "Cashier" && canAssignRiders,
       },
       {
         onSuccess: () => {
@@ -175,6 +179,17 @@ export function CreateUserModal({ open, onOpenChange }: CreateUserModalProps) {
 
           {/* Role Selector */}
           <StaffRoleSelector role={role} onChange={setRole} />
+
+          {role === "Cashier" && (
+            <fieldset className="rounded-md border border-stone-200 px-3 py-2">
+              <legend className="px-1 text-xs font-bold text-stone-700">Additional Access</legend>
+              <label className="flex items-center justify-between gap-3 text-sm font-medium">
+                Assign Riders (Daily Sheets &amp; Logistics)
+                <Switch aria-label="Assign Riders (Daily Sheets & Logistics)" checked={canAssignRiders}
+                  onCheckedChange={setCanAssignRiders} disabled={createUserMutation.isPending} />
+              </label>
+            </fieldset>
+          )}
 
           <DialogFooter className="pt-2 gap-2 sm:gap-0">
             <Button

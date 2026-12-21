@@ -1,4 +1,4 @@
-import { hasRole, isAppRole, roleHome, type AppRole } from "@/utils/roles";
+import { canUseRiderAssignment, hasRole, isAppRole, roleHome, type AppRole } from "@/utils/roles";
 import React, { useEffect, useRef } from "react";
 import { Navigate, useLocation, Outlet } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
@@ -7,18 +7,21 @@ import { toast } from "sonner";
 interface ProtectedRouteProps {
   children?: React.ReactNode;
   allowedRoles?: readonly AppRole[];
+  requiresRiderAssignment?: boolean;
 }
 
 export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
   children,
   allowedRoles,
+  requiresRiderAssignment = false,
 }) => {
   const { isAuthenticated, user } = useAuth();
   const location = useLocation();
   const hasAlertedRef = useRef(false);
 
   const isRoleAllowed =
-    allowedRoles ? hasRole(user?.role, allowedRoles) : isAppRole(user?.role);
+    (allowedRoles ? hasRole(user?.role, allowedRoles) : isAppRole(user?.role)) &&
+    (!requiresRiderAssignment || canUseRiderAssignment(user));
   const isAccountantLockedOut =
     isAuthenticated && user?.role === "Accountant" && location.pathname !== roleHome(user?.role);
 

@@ -31,6 +31,7 @@ interface RiderViewTabProps {
   selectedDate?: string;
   canEdit?: boolean;
   canAssignRiders?: boolean;
+  riderOnly?: boolean;
   rowStart?: number | null;
   rowEnd?: number | null;
   showFooter?: boolean;
@@ -83,6 +84,7 @@ export function RiderViewTab({
   selectedDate,
   canEdit = true,
   canAssignRiders = canEdit,
+  riderOnly = false,
   rowStart,
   rowEnd,
   showFooter = true,
@@ -260,7 +262,7 @@ export function RiderViewTab({
               const backupLabel = backupRiderLabel(item);
               const orderId = item.orderId;
               const reference = item.orderReference || String(orderId ?? item.id);
-              const canEditAssignment = !isCleanView && canAssignRiders && !isStorePickup && !isLalamove;
+              const canEditAssignment = !isCleanView && canAssignRiders && !item.isDraft && !isStorePickup && !isLalamove;
               const openOrderRiders = () => setRiderOrderId(orderId ?? null);
 
               const locationDisplay = formatDispatchLocation(item.location, isStorePickup, "Store Pickup");
@@ -269,11 +271,13 @@ export function RiderViewTab({
                 <tr
                   key={item.orderId ?? item.orderReference ?? item.id}
                   data-export-row-index={globalRowIndex}
-                  className={`${needsDpConfirmation ? "bg-amber-50 border-l-4 border-l-amber-500" : isWalkIn && isEdit ? "bg-indigo-50/40" : "even:bg-slate-50 odd:bg-white"} text-slate-900 hover:bg-amber-50/40`}
+                  className={`${item.isDraft ? "bg-amber-50/90 border-l-4 border-amber-500" : needsDpConfirmation ? "bg-amber-50 border-l-4 border-l-amber-500" : isWalkIn && isEdit ? "bg-indigo-50/40" : "even:bg-slate-50 odd:bg-white"} text-slate-900 hover:bg-amber-50/40`}
                 >
                   {/* 1. No. */}
                   <td className="px-2 py-2 text-center text-slate-800 border-r border-slate-300 text-xs min-w-[120px] whitespace-nowrap font-mono font-bold">
-                    #{item.orderReference || item.orderId || item.id}
+                    {item.isDraft && orderId && !isCleanView && !riderOnly ? (
+                      <a href={`/orders?openOrderId=${orderId}`} className="text-amber-900 underline">#{reference}</a>
+                    ) : `#${reference}`}
                   </td>
 
                   {/* 2. Size */}
@@ -317,6 +321,7 @@ export function RiderViewTab({
                   <td className="px-1.5 py-2 font-bold text-slate-900 border-r border-slate-300 break-words leading-tight">
                     <div className="flex flex-wrap items-center gap-1">
                       <span>{item.customerName || "-"}</span>
+                      {item.isDraft && <span className="rounded border border-amber-500 bg-amber-200 px-1.5 py-0.5 text-[9px] font-black text-amber-950">DRAFT</span>}
                       <WalkInBadge
                         source={item.source}
                         customerName={item.customerName}
@@ -326,7 +331,7 @@ export function RiderViewTab({
                       <PersonalFbBadge source={item.source} clean={isCleanView} />
                       {needsDpConfirmation && (
                         <span className="rounded border border-amber-500 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-950">
-                          [⚠️ NO DP - CONFIRM FIRST]
+                          {item.isDraft ? "NO DP" : "[⚠️ NO DP - CONFIRM FIRST]"}
                         </span>
                       )}
                     </div>
@@ -360,22 +365,22 @@ export function RiderViewTab({
                         <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-bold text-amber-900">🏪 Store Pickup</span>
                       ) : isLalamove ? (
                         <span className="rounded border border-orange-300 bg-orange-50 px-1.5 py-0.5 font-bold text-orange-900">📦 Lalamove</span>
-                      ) : canEditAssignment && orderId && !backupLabel ? (
+                      ) : canEditAssignment && orderId && (!backupLabel || riderOnly) ? (
                         <InlineRiderSelect
                           label={`Assign or change rider for order ${reference}`}
                           current={lead}
                           options={registeredOptions}
                           disabled={updateOrderRiders.isPending && updateOrderRiders.variables?.orderId === orderId}
                           editLabel="⚙️ Split / Custom Rider..."
-                          onEditOrder={openOrderRiders}
+                          onEditOrder={riderOnly ? undefined : openOrderRiders}
                           onSelect={(name) => updateOrderRiders.mutateAsync({ orderId, riderName: name })}
                         />
                       ) : <span className={lead ? "break-words" : "font-normal italic text-slate-500"}>{lead || "Unassigned"}{backupLabel && lead ? " · Lead" : ""}</span>}
                       {backupLabel && !isStorePickup && !isLalamove && <span className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[10px] leading-tight text-amber-950">{backupLabel}</span>}
-                      {canEditAssignment && orderId && (backupLabel || canSplitMoto(item.wholeLechonQty)) && (
+                      {canEditAssignment && !riderOnly && orderId && (backupLabel || canSplitMoto(item.wholeLechonQty)) && (
                         <SplitRiderButton hasSupport={Boolean(backupLabel)} reference={reference} onClick={openOrderRiders} />
                       )}
-                      {!isCleanView && (lead || isStorePickup || isLalamove) && (
+                      {!isCleanView && !item.isDraft && (lead || isStorePickup || isLalamove) && (
                         <button type="button" className="inline-flex items-center gap-0.5 rounded border border-blue-200 bg-blue-50 px-1 py-0.5 text-[9px] font-semibold text-blue-700 hover:bg-blue-100 print:hidden" title="Copy Messenger Alert" onClick={() => handleCopyDispatch(item)}>
                           <Copy className="h-2.5 w-2.5" />
                           {isStorePickup ? "Pickup Alert" : isLalamove ? "Lalamove Alert" : "Dispatch Alert"}
@@ -458,7 +463,7 @@ export function RiderViewTab({
           </tbody>
 
           {/* Clean High-Contrast Footer Summary (Grand cash total intentionally omitted on Rider View) */}
-          {showFooter && (
+          {showFooter && !riderOnly && (
             <tfoot data-export-tfoot="true" className="bg-slate-100 border-t-2 border-black font-semibold text-slate-900 text-[11px]">
               <tr>
                 <td colSpan={6} className="px-3 py-2.5 text-left font-black uppercase tracking-wider border-r border-slate-300">

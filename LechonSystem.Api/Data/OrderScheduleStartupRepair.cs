@@ -17,7 +17,8 @@ internal static class OrderScheduleStartupRepair
             .Include(item => item.ItemCategory)
             .Include(item => item.FulfilledItemCategory)
             .Include(item => item.OrderItemSchedules)
-            .Where(item => item.Quantity > 0 && item.Order != null && !item.Order.IsCancelled && !item.Order.IsDraft
+            .Where(item => item.Quantity > 0 && item.Order != null && !item.Order.IsCancelled && !item.Order.IsTimeTbd
+                && item.Order.TargetDeliveryTime > DateTime.MinValue
                 && item.ItemCategory != null
                 && (item.FulfilledItemCategory != null ? item.FulfilledItemCategory.MinimumWeightKg : item.ItemCategory.MinimumWeightKg) > 0
                 && (item.Quantity > item.OrderItemSchedules.Count

@@ -10,14 +10,14 @@ import CmsPage from "@/pages/CmsPage";
 import ManifestPage from "@/pages/ManifestPage";
 import apiClient from "@/services/apiClient";
 import { saveAuthSession } from "@/services/authSession";
-import { type AppRole, roleAccess } from "@/utils/roles";
+import type { AppRole } from "@/utils/roles";
 
-async function withRole(role: AppRole, content: ReactNode, check: (container: HTMLDivElement) => Promise<void>, path = "/") {
+async function withRole(role: AppRole, content: ReactNode, check: (container: HTMLDivElement) => Promise<void>, path = "/", canAssignRiders = false) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   notifyManager.setScheduler(queueMicrotask);
   localStorage.clear();
   const token = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).replace(/=+$/, "");
-  saveAuthSession("eyJhbGciOiJIUzI1NiJ9." + token + ".dGVzdA", { username: "viewer", fullName: "Viewer", role });
+  saveAuthSession("eyJhbGciOiJIUzI1NiJ9." + token + ".dGVzdA", { username: "viewer", fullName: "Viewer", role, canAssignRiders });
   const rootElement = document.body.appendChild(document.createElement("div"));
   const root = createRoot(rootElement);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -30,7 +30,8 @@ async function withRole(role: AppRole, content: ReactNode, check: (container: HT
     ] : config.url === "/logistics/downpayments" ? [
       { orderId: 1, orderReference: "Test-001", customerName: "First Pickup", amount: 1337, paymentMethod: "Cash", receivedAtStore: true },
       { orderId: 2, orderReference: "Test-002", customerName: "Second Pickup", amount: 2663, paymentMethod: "Cash", receivedAtStore: true },
-    ] : config.url === "/cms/delivery-pricing"
+    ] : config.url === "/auth/me" ? { username: "viewer", fullName: "Viewer", role, canAssignRiders }
+      : config.url === "/cms/delivery-pricing"
       ? { baseFare: 100, ratePerKm: 15, noFreebiesDiscountPerPig: 1750 }
       : [],
   });
@@ -57,16 +58,16 @@ function Location() {
 }
 
 it.each([
-  ["Owner", ["/", "/orders", "/logistics", "/manifest", "/inventory", "/expenses", "/reports", "/cms"], "/daily-sheets"],
-  ["Admin", ["/", "/orders", "/logistics", "/manifest", "/inventory", "/cms"], "/daily-sheets"],
-  ["Manager", ["/", "/orders", "/logistics", "/manifest", "/inventory"], "/daily-sheets"],
-  ["Cashier", ["/", "/orders", "/manifest"], "/"],
+  ["Owner", ["/", "/orders", "/slots", "/daily-sheets", "/logistics", "/manifest", "/inventory", "/expenses", "/reports", "/cms"], "/daily-sheets"],
+  ["Admin", ["/", "/orders", "/slots", "/daily-sheets", "/logistics", "/manifest", "/inventory", "/cms"], "/daily-sheets"],
+  ["Manager", ["/", "/orders", "/slots", "/daily-sheets", "/logistics", "/manifest", "/inventory"], "/daily-sheets"],
+  ["Cashier", ["/", "/orders", "/slots", "/manifest"], "/"],
   ["Accountant", ["/expenses"], "/expenses"],
 ] as const)("%s sees its modules and has the correct direct-route outcome", async (role, links, expected) => {
   await withRole(role, <>
     <Sidebar />
     <Routes>
-      <Route path="/daily-sheets" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><Location /></ProtectedRoute>} />
+      <Route path="/daily-sheets" element={<ProtectedRoute requiresRiderAssignment><Location /></ProtectedRoute>} />
       <Route path="/" element={<Location />} />
       <Route path="/expenses" element={<Location />} />
     </Routes>
@@ -75,6 +76,13 @@ it.each([
     expect([...container.querySelectorAll("nav a")].map((anchor) => anchor.getAttribute("href"))).toEqual(links);
     expect(container.textContent).toContain(role);
   }, "/daily-sheets");
+});
+
+it("adds Daily Dispatch Planner and Live Operations to the sidebar for an enabled Cashier", async () => {
+  await withRole("Cashier", <Sidebar />, async (container) => {
+    expect([...container.querySelectorAll("nav a")].map((anchor) => anchor.getAttribute("href")))
+      .toEqual(["/", "/orders", "/slots", "/daily-sheets", "/logistics", "/manifest"]);
+  }, "/", true);
 });
 
 it.each([

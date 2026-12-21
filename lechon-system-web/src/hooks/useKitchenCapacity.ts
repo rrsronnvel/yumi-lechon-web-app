@@ -344,6 +344,34 @@ export interface CapacityEvaluation {
 
 const capacityKey = ["kitchen-capacity"] as const;
 
+export interface KitchenAvailabilityDay {
+  date: string;
+  isPeakWaveMode: boolean;
+  batches: {
+    batchCode: string;
+    label: string;
+    anchorTime: string;
+    departureRangeLabel?: string | null;
+    usedPits: number;
+    totalPits: number;
+    remainingPits: number;
+    status: string;
+    fittingSizes: string[];
+    ovenRemaining: number | null;
+    zeroPitBellySlots: number;
+  }[];
+  hourlyLoads: { hour: number; label: string; usedPits: number; totalPits: number }[];
+}
+
+export function useKitchenAvailability(date: string) {
+  return useQuery({
+    queryKey: [...capacityKey, "day", date, "availability"],
+    queryFn: async ({ signal }) => (await apiClient.get<KitchenAvailabilityDay>("/kitchen-capacity/day", {
+      params: { date, availabilityOnly: true }, signal,
+    })).data,
+  });
+}
+
 export function useKitchenCapacityDay(date?: string, branch?: string, enabled = true) {
   const { isAuthenticated } = useAuth();
   const client = useQueryClient();

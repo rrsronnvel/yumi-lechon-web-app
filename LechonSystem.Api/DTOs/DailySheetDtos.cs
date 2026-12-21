@@ -52,6 +52,7 @@ public class DailySheetItemDto
     public DateTime? CookFinishTime { get; set; }
     public DateTime? CookingDepartureTime { get; set; }
     public bool IsNonLechon { get; set; }
+    public bool IsDraft { get; set; }
     public int BookedItemCategoryId { get; set; }
     public int? FulfilledItemCategoryId { get; set; }
     public string OrderReference { get; set; } = string.Empty;

@@ -3,7 +3,7 @@ import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import type { RoastingScheduleItem } from "@/hooks/useSchedules";
 import type { KitchenCapacityDay } from "@/hooks/useKitchenCapacity";
@@ -15,6 +15,7 @@ import { RiderViewTab } from "../RiderViewTab";
 import { FreebiesPrepViewTab } from "../FreebiesPrepViewTab";
 import EditOrderForm from "@/components/ui/orders/EditOrderForm";
 import DailySheetsPage from "@/pages/DailySheetsPage";
+import ProtectedRoute from "@/components/auth/ProtectedRoute";
 
 vi.mock("@/hooks/useKitchenCapacityBooking", () => ({
   useKitchenCapacityBooking: () => ({ blocked: false, enabled: false, orderFields: {} }),
@@ -197,6 +198,98 @@ describe("Dispatch Ops Polish (Dec 06) — UI Verification", () => {
       check();
     });
   }
+
+  it.each([["Kitchen View", KitchenViewTab], ["Rider View", RiderViewTab]] as const)(
+    "highlights timed drafts and marks their missing deposit in %s", async (_name, Tab) => {
+    const adapter = apiClient.defaults.adapter as AxiosAdapter;
+    apiClient.defaults.adapter = async (config) => config.url === "/schedules/daily-sheets"
+      ? {
+        data: { targetDate: "2026-12-05", items: [sampleOrderA, {
+          ...sampleOrderB, isDraft: true, needsDownpayment: true,
+        }] },
+        status: 200, statusText: "OK", headers: {}, config,
+      }
+      : adapter(config);
+    await act(async () => root.render(
+      <AuthProvider><QueryClientProvider client={queryClient}>
+        <Tab selectedDate="2026-12-05" canEdit={false} />
+      </QueryClientProvider></AuthProvider>,
+    ));
+    await waitFor(() => {
+      const draft = Array.from(container.querySelectorAll("tr")).find((row) => row.textContent?.includes(sampleOrderB.customerName!));
+      const confirmed = Array.from(container.querySelectorAll("tr")).find((row) => row.textContent?.includes(sampleOrderA.customerName!));
+      expect(draft?.classList.contains("bg-amber-50/90")).toBe(true);
+      expect(draft?.classList.contains("border-l-4")).toBe(true);
+      expect(draft?.classList.contains("border-amber-500")).toBe(true);
+      expect(draft?.textContent).toContain("DRAFT");
+      expect(draft?.textContent).toContain("NO DP");
+      expect(confirmed?.textContent).not.toContain("DRAFT");
+    });
+    },
+  );
+
+  it.each([false, true])("scopes Daily Sheets for a Cashier with rider access set to %s", async (permitted) => {
+    const cashier = { username: "cashier", fullName: "Cashier", role: "Cashier", canAssignRiders: permitted };
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(cashier));
+    const adapter = apiClient.defaults.adapter as AxiosAdapter;
+    const assignRider = vi.fn();
+    apiClient.defaults.adapter = async (config) => {
+      if (config.url === "/auth/me") {
+        return { data: cashier, status: 200, statusText: "OK", headers: {}, config };
+      }
+      if (config.url === "/kitchen-capacity/day") {
+        return { data: {
+          date: "2026-12-05", mode: "Standard", branch: { code: "CARMONA", name: "Carmona", totalPits: 14 },
+          activeBranches: [], batches: [], timeBlocks: [], hourlyLoads: [], halfHourLoads: [],
+          peakConcurrentPits: 0, jumboCount: 0, superJumboCount: 0,
+        }, status: 200, statusText: "OK", headers: {}, config };
+      }
+      if (config.url === "/riders") {
+        return { data: [{ id: 1, fullName: "Adrianne", isActive: true }, { id: 2, fullName: "Other Rider", isActive: true }],
+          status: 200, statusText: "OK", headers: {}, config };
+      }
+      if (config.url === "/orders/1205/riders" && config.method === "put") assignRider(JSON.parse(config.data));
+      return adapter(config);
+    };
+    await act(async () => root.render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <MemoryRouter initialEntries={["/daily-sheets?date=2026-12-05"]}>
+            <Routes>
+              <Route path="/" element={<p>Dashboard route</p>} />
+              <Route path="/daily-sheets" element={<ProtectedRoute requiresRiderAssignment><DailySheetsPage /></ProtectedRoute>} />
+            </Routes>
+          </MemoryRouter>
+        </AuthProvider>
+      </QueryClientProvider>,
+    ));
+    if (!permitted) {
+      expect(container.textContent).toContain("Dashboard route");
+      expect(container.querySelector('select[aria-label^="Assign rider"]')).toBeNull();
+      return;
+    }
+
+    const picker = () => container.querySelector<HTMLSelectElement>('select[aria-label="Assign rider for order 120526-012, head 1"]');
+    await waitFor(() => expect(picker()).not.toBeNull());
+    expect(container.textContent).toContain("Clean View");
+    expect(container.textContent).toContain("Print / PDF");
+    expect(container.textContent).toContain("Save as Image");
+    expect(container.textContent).not.toMatch(/Live View|TV Board|Freebies & Prep Sheet|Reset to Auto Clock|Edit Split/);
+    expect(picker()?.textContent).not.toContain("Custom Rider");
+    const row = picker()?.closest("tr");
+    await act(async () => { row?.cells[1].click(); });
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => {
+      const select = picker()!;
+      select.value = "rider:Other Rider";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await waitFor(() => expect(assignRider).toHaveBeenCalledWith({ riderName: "Other Rider" }));
+    const riderTab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      .find((button) => button.textContent?.includes("Rider View"));
+    await act(async () => riderTab?.click());
+    expect(container.textContent).not.toContain("Total Deliveries:");
+  });
 
   it.each(["Kitchen", "Rider View (Cash Splits)"])("shows the Personal FB source on %s screen, Clean View and Print/PDF", async (label) => {
     const adapter = apiClient.defaults.adapter as AxiosAdapter;

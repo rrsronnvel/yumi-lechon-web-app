@@ -12,6 +12,7 @@ import {
   clearAuthSession,
   readAuthSession,
   saveAuthSession,
+  updateAuthSessionUser,
 } from "@/services/authSession";
 
 const { loadProtectedLayout, loadDashboard } = vi.hoisted(() => ({
@@ -36,9 +37,9 @@ vi.mock("@/pages/DashboardPage", async () => {
   };
 });
 
-const jwt = (exp: number, id = "test") => {
+const jwt = (exp: number, id = "test", iat?: number) => {
   const encode = (content: string) => btoa(content).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
-  return [encode('{"alg":"HS256"}'), encode(JSON.stringify({ exp, jti: id })), encode(`signature ${id}`)].join(".");
+  return [encode('{"alg":"HS256"}'), encode(JSON.stringify({ exp, iat, jti: id })), encode(`signature ${id}`)].join(".");
 };
 
 const staff = { username: "staff", fullName: "Staff", role: "Cashier" };
@@ -134,6 +135,40 @@ describe("Web auth bootstrap", () => {
     expect(adapter).toHaveBeenCalledTimes(3);
   });
 
+  it("redirects a locally expired shift before Dashboard and strips the authored session silently", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const iat = Math.floor(start / 1000);
+    const token = jwt(iat + 3600, "elapsed", iat);
+    saveAuthSession(token, staff);
+    clock.mockReturnValue(start + 25 * 60_000);
+    updateAuthSessionUser(token, { ...staff, canAssignRiders: true });
+    expect(readAuthSession()).toMatchObject({ signedInAtLocalMs: start, ttlMs: 3_600_000 });
+    const signature = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+    clock.mockReturnValue(start + 3_600_000 - 30_000);
+
+    await render();
+
+    expect(window.location.pathname).toBe("/login");
+    expect(container.querySelector('[data-testid="app-shell"]')).toBeNull();
+    expect(container.textContent).toContain("Shift Sign-In");
+    expect(container.textContent).not.toContain("(401)");
+    expect(loadDashboard).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
+    expect(localStorage.getItem(`${ACTIVE_SESSION_STORAGE_KEY}:${signature}`)).toBeNull();
+  });
+
+  it("silently removes legacy credentials more than a day past the token expiry", async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, jwt(Math.floor(Date.now() / 1000) - 25 * 3600));
+    await render();
+    expect(window.location.pathname).toBe("/login");
+    expect(container.textContent).not.toContain("(401)");
+    expect(loadDashboard).not.toHaveBeenCalled();
+    expect(adapter).not.toHaveBeenCalled();
+    expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(USER_STORAGE_KEY)).toBeNull();
+  });
+
   it("loads the authenticated dashboard with an unexpired shift session", async () => {
     localStorage.setItem(TOKEN_STORAGE_KEY, jwt(Math.floor(Date.now() / 1000) + 3600));
     await Promise.all([import("@/components/ui/RootLayout"), import("@/pages/DashboardPage")]);
@@ -157,7 +192,7 @@ describe("Web auth bootstrap", () => {
     await submitLogin();
 
     expect(window.location.pathname).toBe("/");
-    expect(readAuthSession()).toEqual({ token, user: owner });
+    expect(readAuthSession()).toMatchObject({ token, user: owner, ttlMs: 43_200_000 });
     expect(adapter.mock.calls.map(([config]) => config.url)).toEqual(["/auth/login", pendingUrl]);
     expect(adapter.mock.calls[1][0].headers.get("Authorization")).toBe(`Bearer ${token}`);
   });
@@ -191,7 +226,7 @@ describe("Web auth bootstrap", () => {
 
     expect(window.location.pathname).toBe("/");
     expect(container.textContent).toContain("Authenticated Dashboard");
-    expect(readAuthSession()).toEqual({ token, user: owner });
+    expect(readAuthSession()).toMatchObject({ token, user: owner });
     await expect(apiClient.get(pendingUrl)).resolves.toMatchObject({ status: 200 });
     expect(adapter.mock.calls.at(-1)?.[0].headers.get("Authorization")).toBe(`Bearer ${token}`);
   });

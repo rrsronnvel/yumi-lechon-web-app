@@ -1,4 +1,5 @@
 using LechonSystem.Api.Common;
+using System.ComponentModel.DataAnnotations;
 namespace LechonSystem.Api.DTOs;
 
 public class UserListItemDto
@@ -8,6 +9,7 @@ public class UserListItemDto
     public string FullName { get; set; } = string.Empty;
     public string Role { get; set; } = string.Empty;
     public bool IsActive { get; set; }
+    public bool CanAssignRiders { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 
@@ -17,6 +19,13 @@ public class CreateUserRequest
     public string Password { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public string Role { get; set; } = AppRoles.Cashier;
+    public bool CanAssignRiders { get; set; }
+}
+
+public class UpdateUserPermissionsRequest
+{
+    [Required]
+    public bool? CanAssignRiders { get; set; }
 }
 
 public class UpdateUserRequest

@@ -561,6 +561,7 @@ export default function FloorActionView({
                   <View style={styles.categoryBadge}>
                     <Text style={styles.categoryBadgeText}>
                       {item.quantity}x {item.weightCategory || item.categoryName || 'Lechon'}
+                      {item.customWeightDisplay ? ` · ${item.customWeightDisplay}` : ''}
                     </Text>
                   </View>
 
@@ -577,6 +578,9 @@ export default function FloorActionView({
                 <View style={styles.rosterMiddleRow}>
                   <View style={styles.rosterCustomerLine}>
                     <Text style={styles.rosterCustomerName}>{item.customerName}</Text>
+                    {item.isDraft && (
+                      <View style={styles.draftBadge}><Text style={styles.draftBadgeText}>DRAFT</Text></View>
+                    )}
                     <WalkInBadge source={item.source} customerName={item.customerName} facebookName={item.facebookName} />
                     <PersonalFbBadge source={item.source} />
                     {item.isTrustedCustomer && (
@@ -593,14 +597,14 @@ export default function FloorActionView({
                   </Text>
 
                   <Text style={styles.rosterDeliveryTime}>
-                    Target Handover: {formatTimeOnly(item.targetDeliveryTime)}
+                    Target Handover: {item.isTimeTbd ? 'Time TBD' : formatTimeOnly(item.targetDeliveryTime)}
                   </Text>
                 </View>
 
                 {/* Bottom Highlight Bar: Bold Tabular Monospace Prep Deadline */}
                 <View style={styles.prepDeadlineBar}>
                   <Text style={styles.prepDeadlineText}>
-                    🔪 Prep / Tahi Deadline: {formatTimeOnly(item.tahiStartTime)}
+                    🔪 Prep / Tahi Deadline: {item.hasScheduledTahi === false ? 'Time TBD' : formatTimeOnly(item.tahiStartTime)}
                   </Text>
                 </View>
               </Pressable>
@@ -1101,6 +1105,15 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#1C1917',
   },
+  draftBadge: {
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#D97706',
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+  },
+  draftBadgeText: { color: '#78350F', fontSize: 10, fontWeight: '900' },
   vipBadge: {
     backgroundColor: '#FEF3C7',
     paddingHorizontal: 6,

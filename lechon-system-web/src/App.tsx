@@ -9,6 +9,7 @@ import ProtectedRoute from "./components/auth/ProtectedRoute";
 const RootLayout = lazy(() => import("./components/ui/RootLayout"));
 const DashboardPage = lazy(() => import("./pages/DashboardPage"));
 const OrdersPage = lazy(() => import("./pages/OrdersPage"));
+const SlotsPage = lazy(() => import("./pages/SlotsPage"));
 const KitchenPage = lazy(() => import("./pages/KitchenPage"));
 const LogisticsPage = lazy(() => import("./pages/LogisticsPage"));
 const InventoryPage = lazy(() => import("./pages/InventoryPage"));
@@ -42,8 +43,9 @@ export default function App() {
             >
               <Route index element={<ProtectedRoute allowedRoles={roleAccess.operations}><DashboardPage /></ProtectedRoute>} />
               <Route path="orders" element={<ProtectedRoute allowedRoles={roleAccess.operations}><OrdersPage /></ProtectedRoute>} />
+              <Route path="slots" element={<ProtectedRoute allowedRoles={roleAccess.operations}><SlotsPage /></ProtectedRoute>} />
               <Route path="kitchen" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><KitchenPage /></ProtectedRoute>} />
-              <Route path="logistics" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><LogisticsPage /></ProtectedRoute>} />
+              <Route path="logistics" element={<ProtectedRoute requiresRiderAssignment><LogisticsPage /></ProtectedRoute>} />
               <Route path="inventory" element={<ProtectedRoute allowedRoles={roleAccess.dispatch}><InventoryPage /></ProtectedRoute>} />
               <Route path="manifest" element={<ProtectedRoute allowedRoles={roleAccess.operations}><ManifestPage /></ProtectedRoute>} />
               <Route path="analytics" element={<ProtectedRoute allowedRoles={roleAccess.owner}><AnalyticsPage /></ProtectedRoute>} />
@@ -89,7 +91,7 @@ export default function App() {
             <Route
               path="/daily-sheets"
               element={
-                <ProtectedRoute allowedRoles={roleAccess.dispatch}>
+                <ProtectedRoute requiresRiderAssignment>
                   <DailySheetsPage />
                 </ProtectedRoute>
               }

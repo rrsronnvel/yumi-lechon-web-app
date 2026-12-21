@@ -11,8 +11,8 @@ interface InlineRiderSelectProps {
   current: string;
   options: { name: string; label?: string }[];
   disabled?: boolean;
-  editLabel: string;
-  onEditOrder: () => void;
+  editLabel?: string;
+  onEditOrder?: () => void;
   onSelect: (name: string) => Promise<unknown>;
 }
 
@@ -22,7 +22,7 @@ export function InlineRiderSelect({ label, current, options, disabled, editLabel
 
   const selectRider = async (event: ChangeEvent<HTMLSelectElement>) => {
     if (event.target.value === editOrder) {
-      onEditOrder();
+      onEditOrder?.();
       return;
     }
 
@@ -56,7 +56,7 @@ export function InlineRiderSelect({ label, current, options, disabled, editLabel
       {options.map(({ name, label: optionLabel }) => (
         <option key={name} value={riderValue(name)}>{optionLabel || name}</option>
       ))}
-      <option value={editOrder}>{editLabel}</option>
+      {onEditOrder && <option value={editOrder}>{editLabel}</option>}
     </select>
   );
 }

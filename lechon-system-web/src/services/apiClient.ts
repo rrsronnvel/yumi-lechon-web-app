@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { ParsedOrderDraftDto } from '@/schemas/orderSchema';
-import { AUTH_SESSION_CHANGED_EVENT, clearAuthSession, readAuthSession, rejectAuthSession } from './authSession';
+import { AUTH_SESSION_CHANGED_EVENT, clearAuthSession, readAuthState, rejectAuthSession } from './authSession';
 export { TOKEN_STORAGE_KEY, USER_STORAGE_KEY } from './authSession';
 
 export type ApiEnvironment = 'cloud' | 'local';
@@ -55,7 +55,8 @@ apiClient.interceptors.request.use((config) => {
   if (config.url?.startsWith('/api/')) {
     config.url = config.url.replace(/^\/api/, '');
   }
-  const session = readAuthSession();
+  const { session, expiredLocally } = readAuthState();
+  if (expiredLocally) window.dispatchEvent(new Event(AUTH_SESSION_CHANGED_EVENT));
   if (session) {
     config.headers.Authorization = `Bearer ${session.token}`;
   } else if (!isPublicAuthRoute(config.method, config.url)) {

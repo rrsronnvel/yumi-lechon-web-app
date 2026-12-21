@@ -37,7 +37,7 @@ public class LiveFloorService : ILiveFloorService
         var scheduleDate = DateOnly.FromDateTime(targetDate);
 
         var branch = await ResolveBranchAsync(branchCode);
-        var dailySheets = await _schedulingService.GetDailySheetsAsync(targetDate);
+        var dailySheets = await _schedulingService.GetDailySheetsAsync(targetDate, includeDrafts: false);
         var orderedRoasts = SortLikeKitchenRoster(dailySheets.Items, branch.Code);
 
         var scheduleIds = orderedRoasts.Select(r => r.Id).Distinct().ToList();
@@ -232,7 +232,7 @@ public class LiveFloorService : ILiveFloorService
             return await GetDayAsync(targetDate, branch.Code);
         }
 
-        var dailySheets = await _schedulingService.GetDailySheetsAsync(targetDate);
+        var dailySheets = await _schedulingService.GetDailySheetsAsync(targetDate, includeDrafts: false);
         var orderedRoasts = SortLikeKitchenRoster(dailySheets.Items, branch.Code);
         var scheduleIds = orderedRoasts.Select(r => r.Id).Distinct().ToList();
         var schedulesById = scheduleIds.Count == 0
@@ -287,7 +287,7 @@ public class LiveFloorService : ILiveFloorService
         var branch = await ResolveBranchAsync(branchCode);
         var targetDate = scheduleDate.ToDateTime(TimeOnly.MinValue);
 
-        var dailySheets = await _schedulingService.GetDailySheetsAsync(targetDate);
+        var dailySheets = await _schedulingService.GetDailySheetsAsync(targetDate, includeDrafts: false);
         var orderedRoasts = SortLikeKitchenRoster(dailySheets.Items, branch.Code);
         var scheduleIds = orderedRoasts.Select(r => r.Id).Distinct().ToList();
 
@@ -337,7 +337,7 @@ public class LiveFloorService : ILiveFloorService
                 .ThenInclude(oi => oi!.Order)
             .FirstOrDefaultAsync(s => s.Id == scheduleId);
 
-        if (schedule == null || schedule.OrderItem?.Order == null)
+        if (schedule?.OrderItem?.Order is not { IsDraft: false })
         {
             throw new KeyNotFoundException($"Roast schedule #{scheduleId} was not found.");
         }
@@ -574,6 +574,7 @@ public class LiveFloorService : ILiveFloorService
     {
         var roastRows = allItems
             .Where(item => !item.IsNonLechon
+                           && !item.IsDraft
                            && !item.IsTimeTbd
                            && item.TahiStartTime.HasValue
                            && string.Equals(

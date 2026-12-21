@@ -26,6 +26,11 @@ export interface DefrostRosterItemDto {
   fulfillment: number; // 0 = Pickup, 1 = Delivery, 2 = Lalamove
   isTrustedCustomer: boolean;
   isRushDefrost: boolean;
+  isDraft?: boolean;
+  hasNoDownpayment?: boolean;
+  hasScheduledTahi?: boolean;
+  isTimeTbd?: boolean;
+  customWeightDisplay?: string | null;
   grandTotal: number;
   downpayment: number;
   balanceDue: number;

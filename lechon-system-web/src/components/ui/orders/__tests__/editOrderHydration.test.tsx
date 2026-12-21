@@ -36,6 +36,41 @@ const order = {
   orderItems: [{ id: 8, itemCategoryId: 1, quantity: 1, itemCategory: category }],
 };
 
+it.each([true, false])("saves an overnight edit after flipping=%s or explicit confirmation", async (flip) => {
+  const ctx = await mountEditor({
+    ...order, targetDeliveryTime: "2099-12-05T00:00:00", riderDepartureTime: "2099-12-04T23:30:00",
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    await ctx.resolvePromos();
+    const departure = ctx.field("riderDepartureTime");
+    expect(departure.value).toBe("2099-12-04T23:30");
+    expect(ctx.container.textContent).toContain("previous day (Dec 4, 11:30 PM");
+    if (flip) {
+      const button = [...ctx.container.querySelectorAll("button")]
+        .find((candidate) => candidate.textContent?.includes("Switch to 12:00 PM (Noon)"))!;
+      await act(async () => button.click());
+      expect(ctx.container.querySelector<HTMLInputElement>('input[type="datetime-local"]')?.value).toBe("2099-12-05T12:00");
+      expect(departure.value).toBe("2099-12-05T11:30");
+    } else {
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        setValue.call(departure, "2099-12-04T23:15");
+        departure.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    await act(async () => ctx.container.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+    await act(async () => vi.waitFor(() => expect(ctx.put).toHaveBeenCalledWith(expect.objectContaining({
+      riderDepartureTime: flip ? "2099-12-05T11:30" : "2099-12-04T23:15",
+    }))));
+    if (flip) expect(confirm).not.toHaveBeenCalled();
+    else expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Dec 4, 11:15 PM"));
+  } finally {
+    confirm.mockRestore();
+    await ctx.cleanup();
+  }
+});
+
 it("keeps a saved courtesy discount, fee, departure and raw freebies through late promo hydration and save", async () => {
   const ctx = await mountEditor();
   try {

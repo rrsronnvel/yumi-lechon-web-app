@@ -1,4 +1,4 @@
-import { hasRole, roleAccess } from "@/utils/roles";
+import { canUseRiderAssignment, hasRole, roleAccess } from "@/utils/roles";
 import { getPhilippineDateString } from "@/utils/dateNormalizer";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -153,7 +153,8 @@ export default function DailySheetsPage() {
   const { user } = useAuth();
   const isOwner = hasRole(user?.role, roleAccess.owner);
   const canEditSchedule = hasRole(user?.role, roleAccess.settings);
-  const canAssignRiders = hasRole(user?.role, roleAccess.dispatch);
+  const canAssignRiders = canUseRiderAssignment(user);
+  const riderOnly = user?.role === "Cashier";
   const canUseLiveFloor = hasRole(user?.role, roleAccess.dispatch);
   const [mode, setMode] = useState<"edit" | "clean" | "live">("edit");
   const [activeTab, setActiveTab] = useState<string>("kitchen");
@@ -189,7 +190,7 @@ export default function DailySheetsPage() {
   const branchCapacity = useKitchenCapacityDay(selectedDate, alternateBranch, (showCapacity || peakDate) && Boolean(alternateBranch));
   const capacity = alternateBranch ? branchCapacity : defaultCapacity;
   const hasOvercap = capacity.data?.hourlyLoads?.some((load) => load.peakPitsUsed > load.maxPits) ?? false;
-  const { data: cookingProfiles } = useMenuCategories(mode === "edit" && hasOvercap);
+  const { data: cookingProfiles } = useMenuCategories(mode === "edit" && hasOvercap && !riderOnly);
   const kitchenBranch = alternateBranch ?? defaultCapacity.data?.branch.code;
   const ovenRows = useMemo(() => dailySheets?.targetDate === selectedDate
     ? (dailySheets.ovenItems ?? dailySheets.items).filter((row) =>
@@ -589,7 +590,7 @@ export default function DailySheetsPage() {
                 >
                   <Truck className="h-3.5 w-3.5" /> Rider Sheet
                 </button>
-                <button
+                {!riderOnly && <button
                   type="button"
                   onClick={() => setActiveTab("freebies")}
                   className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-bold transition-all ${
@@ -599,7 +600,7 @@ export default function DailySheetsPage() {
                   }`}
                 >
                   <Gift className="h-3.5 w-3.5" /> Freebies Sheet
-                </button>
+                </button>}
               </div>
             )}
 
@@ -648,7 +649,7 @@ export default function DailySheetsPage() {
             )}
 
             <div className="inline-flex rounded-lg border border-stone-300 bg-stone-100 p-0.5 shadow-xs">
-              {canEditSchedule && <Button
+              {canAssignRiders && <Button
                 type="button"
                 size="sm"
                 variant={mode === "edit" ? "default" : "ghost"}
@@ -659,7 +660,7 @@ export default function DailySheetsPage() {
                     : "text-stone-600 hover:bg-stone-200/60 hover:text-stone-900"
                 }`}
               >
-                <Pencil className="mr-1 h-3.5 w-3.5" /> Edit Mode
+                <Pencil className="mr-1 h-3.5 w-3.5" /> {canEditSchedule ? "Edit Mode" : "Assign Riders"}
               </Button>}
               <Button
                 type="button"
@@ -798,7 +799,7 @@ export default function DailySheetsPage() {
         ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           {mode === "edit" && (
-            <TabsList className={`mx-auto mb-4 grid w-full min-w-0 max-w-4xl items-stretch ${showOven ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"} gap-1 rounded-xl bg-stone-200/60 p-2 sm:gap-2`}>
+            <TabsList className={`mx-auto mb-4 grid w-full min-w-0 max-w-4xl items-stretch ${showOven && !riderOnly ? "grid-cols-2 sm:grid-cols-4" : showOven || !riderOnly ? "grid-cols-3" : "grid-cols-2"} gap-1 rounded-xl bg-stone-200/60 p-2 sm:gap-2`}>
               <TabsTrigger value="kitchen" className={dispatchTabClass}>
                 <UtensilsCrossed className="h-3.5 w-3.5" /> <span className="min-w-0">Kitchen View (Timings)</span>
               </TabsTrigger>
@@ -810,9 +811,9 @@ export default function DailySheetsPage() {
               <TabsTrigger value="rider" className={dispatchTabClass}>
                 <Truck className="h-3.5 w-3.5" /> <span className="min-w-0">Rider View (Cash Splits)</span>
               </TabsTrigger>
-              <TabsTrigger value="freebies" className={dispatchTabClass}>
+              {!riderOnly && <TabsTrigger value="freebies" className={dispatchTabClass}>
                 <Gift className="h-3.5 w-3.5" /> <span className="min-w-0">🎁 Freebies & Prep Sheet</span>
-              </TabsTrigger>
+              </TabsTrigger>}
             </TabsList>
           )}
 
@@ -832,35 +833,35 @@ export default function DailySheetsPage() {
             />
           )}
           <TabsContent ref={kitchenPanelRef} value="kitchen" className="mt-0 focus-visible:outline-none">
-            <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={canEditSchedule} isOwner={isOwner} canAssignRiders={canAssignRiders} branch={kitchenBranch}
+            <KitchenViewTab mode={mode} selectedDate={selectedDate} canEdit={canEditSchedule} isOwner={isOwner} canAssignRiders={canAssignRiders} riderOnly={riderOnly} branch={kitchenBranch}
               ovenWaves={ovenWaves} jumpTargets={mode === "edit"} spotlightRows={activeJump?.target.rowKeys} onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
           </TabsContent>
 
           {showOven && (
             <TabsContent ref={ovenPanelRef} value="oven" className="mt-0 focus-visible:outline-none">
-              <OvenViewTab {...ovenProps} mode={mode} canEdit={canEditSchedule} canAssignRiders={canAssignRiders} spotlightId={activeOvenJump?.id}
+              <OvenViewTab {...ovenProps} mode={mode} canEdit={canEditSchedule} canAssignRiders={canAssignRiders} riderOnly={riderOnly} spotlightId={activeOvenJump?.id}
                 onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
             </TabsContent>
           )}
 
           <TabsContent value="rider" className="mt-0 focus-visible:outline-none">
-            <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={canEditSchedule} canAssignRiders={canAssignRiders} onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
+            <RiderViewTab mode={mode} selectedDate={selectedDate} canEdit={canEditSchedule} canAssignRiders={canAssignRiders} riderOnly={riderOnly} onPushUndo={mode === "edit" && canEditSchedule ? pushUndoEntry : undefined} />
           </TabsContent>
 
-          <TabsContent value="freebies" className="mt-0 focus-visible:outline-none">
+          {!riderOnly && <TabsContent value="freebies" className="mt-0 focus-visible:outline-none">
             <FreebiesPrepViewTab
               mode={mode}
               selectedDate={selectedDate}
               canEdit={canEditSchedule}
               onAddStorePaluto={() => setIsStorePalutoOpen(true)}
             />
-          </TabsContent>
+          </TabsContent>}
         </Tabs>
         )}
       </div>
 
       {attentionDrafts.length > 0 && (
-        <DispatchAttentionPanel key={selectedDate} drafts={attentionDrafts} dateLabel={formattedDate} />
+        <DispatchAttentionPanel key={selectedDate} drafts={attentionDrafts} dateLabel={formattedDate} canEditOrders={!riderOnly} />
       )}
 
       {/* Offscreen Full Sheet (Used for Height Measurement, Single-Page PNG, Archive Long PNG, and Print/PDF) */}
@@ -901,7 +902,7 @@ export default function DailySheetsPage() {
             ) : activeTab === "oven" ? (
               <OvenViewTab {...ovenProps} />
             ) : activeTab === "rider" ? (
-              <RiderViewTab mode="clean" selectedDate={selectedDate} canEdit={false} />
+              <RiderViewTab mode="clean" selectedDate={selectedDate} canEdit={false} riderOnly={riderOnly} />
             ) : (
               <FreebiesPrepViewTab mode="clean" selectedDate={selectedDate} canEdit={false} />
             )}
@@ -965,6 +966,7 @@ export default function DailySheetsPage() {
                 mode="clean"
                 selectedDate={selectedDate}
                 canEdit={false}
+                riderOnly={riderOnly}
                 rowStart={activeExportPage.rowStart}
                 rowEnd={activeExportPage.rowEnd}
                 showFooter={activeExportPage.includeFooter}

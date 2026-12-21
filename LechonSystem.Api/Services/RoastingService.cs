@@ -23,7 +23,8 @@ public class RoastingService : IRoastingService
    // Change the interface return type from Task<bool> to Task<string>
 public async Task<string> UpdateProductionStatusAsync(int scheduleId, ProductionStatus nextStatus)
 {
-    var schedule = await _context.OrderItemSchedules.FirstOrDefaultAsync(s => s.Id == scheduleId);
+    var schedule = await _context.OrderItemSchedules.FirstOrDefaultAsync(s =>
+        s.Id == scheduleId && s.OrderItem != null && s.OrderItem.Order != null && !s.OrderItem.Order.IsDraft);
     if (schedule == null) return "NOT_FOUND";
 
     // 1. Idempotency Check: If already matches, exit with a specific keyword

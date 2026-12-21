@@ -93,26 +93,11 @@ builder.Services.AddAuthentication(options =>
     };
     options.Events = new JwtBearerEvents
     {
-        OnTokenValidated = async context =>
-        {
-            var principal = context.Principal;
-            var claimedRole = principal?.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
-            if (!int.TryParse(principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value, out var id))
-            {
-                context.Fail("The session does not identify a staff account.");
-                return;
-            }
-
-            var db = context.HttpContext.RequestServices.GetRequiredService<LechonDbContext>();
-            var currentRole = await db.Users.AsNoTracking().Where(user => user.Id == id && user.IsActive)
-                .Select(user => user.Role).SingleOrDefaultAsync(context.HttpContext.RequestAborted);
-            if (currentRole == null || currentRole != claimedRole)
-                context.Fail("The staff account changed. Sign in again.");
-        }
+        OnTokenValidated = StaffAuthorization.ValidateSessionAsync
     };
 
 });
-builder.Services.AddAuthorization();
+builder.Services.AddStaffAuthorization();
 
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
@@ -152,6 +137,10 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
     using var scope = app.Services.CreateScope();
     var context = scope.ServiceProvider.GetRequiredService<LechonDbContext>();
     await context.Database.ExecuteSqlRawAsync(@"
+        IF COL_LENGTH('Users', 'CanAssignRiders') IS NULL
+            ALTER TABLE Users ADD CanAssignRiders BIT NOT NULL
+                CONSTRAINT DF_Users_CanAssignRiders DEFAULT (0);
+
         IF COL_LENGTH('Orders', 'RemittanceVariance') IS NULL
             ALTER TABLE Orders ADD RemittanceVariance decimal(18,2) NOT NULL
                 CONSTRAINT DF_Orders_RemittanceVariance DEFAULT (0) WITH VALUES;
@@ -895,6 +884,7 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
         await context.SaveChangesAsync();
     }
 
+    // Repair missing roast units for confirmed bookings and timed drafts.
     await OrderScheduleStartupRepair.BackfillWholeHeadsAsync(context, scope.ServiceProvider.GetRequiredService<ISchedulingService>());
 
     // Retroactively create missing StockOut ledger entries for completed orders.

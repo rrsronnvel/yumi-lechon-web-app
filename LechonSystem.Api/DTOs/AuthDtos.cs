@@ -13,6 +13,7 @@ public class AuthResponseDto
     public string FullName { get; set; } = string.Empty;
     public string Role { get; set; } = string.Empty;
     public DateTime ExpiresAt { get; set; }
+    public bool CanAssignRiders { get; set; }
     public int ExpiresInSeconds { get; set; }
 }
 
@@ -22,4 +23,5 @@ public class UserDto
     public string Username { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public string Role { get; set; } = string.Empty;
+    public bool CanAssignRiders { get; set; }
 }

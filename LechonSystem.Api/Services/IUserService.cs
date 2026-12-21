@@ -11,4 +11,5 @@ public interface IUserService
     Task<UserListItemDto> UpdateUserAsync(int userId, UpdateUserRequest request, string currentUsername, bool actorIsOwner);
     Task UpdatePasswordAsync(int userId, string newPassword, bool actorIsOwner);
     Task<UserListItemDto> ToggleUserStatusAsync(int userId, bool isActive, string currentUsername, bool actorIsOwner);
+    Task<UserListItemDto> UpdatePermissionsAsync(int userId, bool canAssignRiders, bool actorIsOwner);
 }
