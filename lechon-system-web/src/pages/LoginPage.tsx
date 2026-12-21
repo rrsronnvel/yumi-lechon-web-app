@@ -13,6 +13,7 @@ interface LoginResponse {
   username: string;
   fullName: string;
   role: string;
+  canAssignRiders?: boolean;
 }
 
 export default function LoginPage() {
@@ -78,6 +79,7 @@ export default function LoginPage() {
         username: data.username,
         fullName: data.fullName,
         role: data.role,
+        canAssignRiders: data.canAssignRiders,
       });
 
       toast.success(`Welcome back, ${data.fullName}!`, {

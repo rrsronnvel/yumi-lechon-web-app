@@ -14,6 +14,8 @@ import {
   formatHourPillLabel,
   formatSlotsHeaderDate,
   getBatchZeroPitBellySlots,
+  getCalendarSlotAvailability,
+  getDaySlotPitAvailability,
   getNextOpenHint,
   getQuickDateChips,
   getVisibleHourlyLoads,
@@ -321,6 +323,28 @@ describe('Mobile SlotsScreen Month Calendar & read-only guarantees', () => {
     assert.match(slotsScreenSource, /\+ Book/);
     assert.match(slotsScreenSource, /FULL/);
     assert.match(slotsScreenSource, /RefreshControl/);
+  });
+
+  it('shows exact pits and separate oven openings in both Slots views', () => {
+    const slot = {
+      label: '7 AM', status: 'open' as const, usedPits: 5, totalPits: 14, remainingPits: 9,
+      peakOvenEnabled: true, ovenUsedBellies: 4, ovenCapacityBellies: 10, ovenRemaining: 6,
+    };
+    assert.deepEqual(getCalendarSlotAvailability(slot), {
+      label: '7 AM · 9 left', status: 'open', ovenLabel: '♨️ Oven · 6 left',
+    });
+    assert.equal(getCalendarSlotAvailability({ ...slot, label: '10 AM', usedPits: 15, remainingPits: 0 }).label,
+      '10 AM · FULL (0 left)');
+    assert.equal(getCalendarSlotAvailability({ ...slot, remainingPits: 2 }).status, 'limited');
+    const batch = peakDayFixture.batches[0];
+    assert.deepEqual(getDaySlotPitAvailability({ ...batch, usedPits: 2, peakPitsDuringSlot: 5, maxPits: 14 }), {
+      remaining: 9, label: '9 pits left', bookedLabel: '5/14 pits booked',
+    });
+    assert.equal(getDaySlotPitAvailability({ ...batch, peakPitsDuringSlot: 15, maxPits: 14 }).label, 'FULL (0 left)');
+    const screen = readFileSync(new URL('../../screens/SlotsScreen.tsx', import.meta.url), 'utf8');
+    assert.match(screen, /getDaySlotPitAvailability\(batch\)/);
+    assert.match(screen, /getCalendarSlotAvailability\(slot\)/);
+    assert.match(screen, /Time TBD draft/);
   });
 
   it('keeps all new and modified mobile files in strict UTF-8 without BOM or mojibake', () => {

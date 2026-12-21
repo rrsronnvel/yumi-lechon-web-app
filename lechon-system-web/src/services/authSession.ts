@@ -11,6 +11,7 @@ export interface UserProfile {
   username: string;
   fullName: string;
   role: string;
+  canAssignRiders?: boolean;
 }
 
 interface AuthSession {

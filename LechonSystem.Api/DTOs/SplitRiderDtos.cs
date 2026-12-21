@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace LechonSystem.Api.DTOs;
@@ -36,10 +37,27 @@ public sealed class AssignOrderRidersRequest
     public bool RiderNameSpecified { get; private set; }
     [JsonIgnore]
     public bool SupportRiderNameSpecified { get; private set; }
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }
 
 public sealed class AssignScheduleRiderRequest
 {
-    [JsonRequired, MaxLength(150)]
-    public string? AssignedRiderName { get; set; }
+    private string? _assignedRiderName;
+
+    [MaxLength(150)]
+    public string? AssignedRiderName
+    {
+        get => _assignedRiderName;
+        set
+        {
+            _assignedRiderName = value;
+            AssignedRiderNameSpecified = true;
+        }
+    }
+
+    [JsonIgnore]
+    public bool AssignedRiderNameSpecified { get; private set; }
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalFields { get; set; }
 }

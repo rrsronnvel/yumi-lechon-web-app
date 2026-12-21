@@ -313,6 +313,7 @@ Maraming salamat po sa pagtitiwala sa Yumi's Lechon!`;
 
 export interface DefrostRosterItem {
   customerName: string;
+  isDraft?: boolean;
   quantity?: number;
   categoryName?: string;
   weightCategory?: string;
@@ -385,6 +386,9 @@ const extractWholeWeightRange = (item: DefrostRosterItem): string => {
 };
 
 const extractBellySizeLabel = (item: DefrostRosterItem): string => {
+  const custom = item.customWeightDisplay?.trim();
+  if (custom) return /^\d+(?:\.\d+)?$/.test(custom) ? `${custom}kg` : custom;
+
   const rawSource = [
     item.categoryName,
     item.weightCategory,
@@ -457,7 +461,7 @@ export const generateDefrostRosterMessage = (
       ""
     ).toLowerCase();
     const isBelly = nameLabel.includes("belly");
-    const customer = (item.customerName || "Customer").trim();
+    const customer = (item.customerName || "Customer").trim() + (item.isDraft ? " (Draft)" : "");
 
     if (isBelly) {
       const sizeLabel = extractBellySizeLabel(item);

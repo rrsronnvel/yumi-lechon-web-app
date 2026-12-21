@@ -12,6 +12,11 @@ public static class AppRoles
     public const string Dispatch = Owner + "," + Admin + "," + Manager;
     public const string Settings = Owner + "," + Admin;
     public const string Expenses = Owner + "," + Accountant;
+    public const string RiderAssignmentPolicy = "RiderAssignment";
+    public const string RiderAssignmentClaim = "can_assign_riders";
+
+    public static bool CanAssignRiders(string? role, bool granted) =>
+        role is Owner or Admin or Manager || (role == Cashier && granted);
 
     public static string Normalize(string? role)
     {

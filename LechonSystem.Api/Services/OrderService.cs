@@ -725,7 +725,7 @@ namespace LechonSystem.Api.Services
                 });
             }
 
-            if (!order.IsDraft && !order.IsTimeTbd && order.TargetDeliveryTime.HasValue)
+            if (!order.IsTimeTbd && order.TargetDeliveryTime.HasValue)
             {
                 foreach (var savedItem in order.OrderItems)
                 {
@@ -735,6 +735,8 @@ namespace LechonSystem.Api.Services
                     }
 
                     await _schedulingService.SynchronizeItemSchedulesAsync(savedItem, order, cat);
+
+                    if (order.IsDraft) continue;
 
                     await _inventoryService.CreatePendingReservationAsync(
                         order.Id,
@@ -1665,16 +1667,9 @@ namespace LechonSystem.Api.Services
             }
             SplitRiderService.ReconcileHeadAssignments(order, order.DeliveryTrip?.RiderName);
 
-            bool requiresRescheduling = false;
-            if (!order.IsDraft && !isFinalizing)
-            {
-                if (order.TargetDeliveryTime != effectiveTargetDeliveryTime ||
-                    order.RiderDepartureTime != effectiveRiderDepartureTime ||
-                    order.IsTimeTbd != request.IsTimeTbd)
-                {
-                    requiresRescheduling = true;
-                }
-            }
+            var requiresRescheduling = order.TargetDeliveryTime != effectiveTargetDeliveryTime ||
+                order.RiderDepartureTime != effectiveRiderDepartureTime ||
+                order.IsTimeTbd != request.IsTimeTbd;
 
             // Overwrite Master Order details
             order.CustomerName = request.CustomerName;
@@ -1762,7 +1757,7 @@ namespace LechonSystem.Api.Services
                         existingItem.Quantity != requestedItem.Quantity ||
                         effectiveCategoryChanged)
                     {
-                        if (!order.IsDraft) requiresRescheduling = true;
+                        requiresRescheduling = true;
 
                         var newCat = requestedCategories[requestedItem.ItemCategoryId];
                         requestedCategories.TryGetValue(newEffectiveCategoryId, out var fulfilledCat);
@@ -1871,7 +1866,7 @@ namespace LechonSystem.Api.Services
 
             if (itemsToRemove.Any())
             {
-                if (!order.IsDraft) requiresRescheduling = true;
+                requiresRescheduling = true;
 
                 foreach (var removedItem in itemsToRemove)
                 {
@@ -1888,7 +1883,9 @@ namespace LechonSystem.Api.Services
 
             await _context.SaveChangesAsync();
 
-            if (order.IsDraft || order.IsTimeTbd || isNonLechonOrder)
+            var hasRoastSchedule = !order.IsCancelled && !order.IsTimeTbd && !isNonLechonOrder &&
+                order.TargetDeliveryTime.HasValue;
+            if (order.IsTimeTbd || !order.TargetDeliveryTime.HasValue || isNonLechonOrder)
             {
                 var orderItemIds = order.OrderItems.Select(item => item.Id).ToList();
                 var obsoleteSchedules = await _context.OrderItemSchedules
@@ -1943,10 +1940,10 @@ namespace LechonSystem.Api.Services
                 }
             }
 
-            var missingSchedules = !order.IsDraft && !isNonLechonOrder && !order.IsTimeTbd &&
+            var missingSchedules = hasRoastSchedule &&
                 order.OrderItems.Any(item => requestedCategories.GetValueOrDefault(item.FulfilledItemCategoryId ??
                     item.ItemCategoryId)?.MinimumWeightKg > 0 && item.OrderItemSchedules.Count != item.Quantity);
-            if (!order.IsDraft && !isNonLechonOrder && !order.IsTimeTbd && order.TargetDeliveryTime.HasValue &&
+            if (hasRoastSchedule &&
                 (isFinalizing || requiresRescheduling || missingSchedules))
             {
                 await _schedulingService.PrepareOrderSchedulesForRescheduleAsync(order);
@@ -1979,7 +1976,7 @@ namespace LechonSystem.Api.Services
             }
 
             await _context.SaveChangesAsync();
-            if (!order.IsDraft && !order.IsTimeTbd && order.TargetDeliveryTime.HasValue)
+            if (!order.IsTimeTbd && order.TargetDeliveryTime.HasValue)
             {
                 await _schedulingService.RealignOrderScheduleDatesAsync(order.Id);
             }

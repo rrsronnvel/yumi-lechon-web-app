@@ -61,6 +61,18 @@ it("copies Defrost totals as unit counts in the two section headers", () => {
   ].join("\n"));
 });
 
+it("adds the draft marker to Whole Lechon and Belly defrost lines only for drafts", () => {
+  const text = generateDefrostRosterMessage([
+    { customerName: "Juan Dela Cruz", categoryName: "S", isDraft: true },
+    { customerName: "Ana Reyes", categoryName: "S", isDraft: false },
+    { customerName: "Rina Santos", categoryName: "Belly 3kg", isDraft: true },
+  ], "2026-12-24");
+  assert.ok(text.split("\n").includes("20-21 - Juan Dela Cruz (Draft)"));
+  assert.ok(text.split("\n").includes("20-21 - Ana Reyes"));
+  assert.ok(text.split("\n").includes("3kg - Rina Santos (Draft)"));
+  assert.doesNotMatch(text, /Ana Reyes \(Draft\)/);
+});
+
 it("copies a downpayment follow-up without any internal notes", () => {
   const entry = { ...approvedOrder, ...privateDetails, attentionFlags: ["No DP", "No Location"] };
   const text = generateDownpaymentFollowUp(entry, "Dec 14 · 10:00 AM");

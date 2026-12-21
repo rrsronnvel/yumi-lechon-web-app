@@ -17,9 +17,10 @@ const reasonLabels: Record<string, string> = {
 
 const peso = new Intl.NumberFormat("en-PH", { style: "currency", currency: "PHP" });
 
-export function DispatchAttentionPanel({ drafts, dateLabel }: {
+export function DispatchAttentionPanel({ drafts, dateLabel, canEditOrders = true }: {
   drafts: DailySheetAttentionDraft[];
   dateLabel: string;
+  canEditOrders?: boolean;
 }) {
   const [expanded, setExpanded] = useState(true);
   const [editOrderId, setEditOrderId] = useState<number | null>(null);
@@ -47,7 +48,7 @@ export function DispatchAttentionPanel({ drafts, dateLabel }: {
               <th scope="col" className="px-3 py-2">Items / Sizes</th>
               <th scope="col" className="px-3 py-2">Missing Info</th>
               <th scope="col" className="px-3 py-2 text-right">Est. Total</th>
-              <th scope="col" className="px-3 py-2">Action</th>
+              {canEditOrders && <th scope="col" className="px-3 py-2">Action</th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-stone-200">
@@ -86,17 +87,17 @@ export function DispatchAttentionPanel({ drafts, dateLabel }: {
                   </div>
                 </td>
                 <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums">{peso.format(draft.estimatedTotal)}</td>
-                <td className="px-3 py-2">
+                {canEditOrders && <td className="px-3 py-2">
                   <Button type="button" size="sm" variant="outline" className="h-8 whitespace-nowrap text-xs" onClick={() => setEditOrderId(draft.orderId)}>
                     <Pencil className="h-3 w-3" /> Edit / Complete
                   </Button>
-                </td>
+                </td>}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      {editOrderId !== null && (
+      {canEditOrders && editOrderId !== null && (
         <OrderDetailsModal orderId={editOrderId} isOpen initiallyEditing onClose={() => setEditOrderId(null)} />
       )}
     </section>

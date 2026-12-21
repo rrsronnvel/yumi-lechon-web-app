@@ -40,41 +40,15 @@ const slotColors = {
 
 export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: () => void; canOpenDailySheets: boolean }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const breakdownRef = useRef<HTMLElement>(null);
   const pressedOutside = useRef(false);
   const titleId = useId();
-  const today = getPhilippineDateString();
-  const [monthStart, setMonthStart] = useState(() => `${today.slice(0, 7)}-01`);
-  const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const first = calendarDate(monthStart);
-  const year = first.getUTCFullYear();
-  const month = first.getUTCMonth() + 1;
-  const { data, isPending, isError, refetch } = useOrderCalendar(year, month);
-  const selectedDay = selectedDate ? data?.days.find((day) => day.date === selectedDate) ?? null : null;
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (dialog && !dialog.open) dialog.showModal();
   }, []);
 
-  useEffect(() => {
-    if (selectedDate && typeof breakdownRef.current?.scrollIntoView === "function") {
-      breakdownRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    }
-  }, [selectedDate]);
-
   const dismiss = () => dialogRef.current?.close();
-  const changeMonth = (offset: number) => {
-    const next = calendarDate(monthStart);
-    next.setUTCMonth(next.getUTCMonth() + offset);
-    setMonthStart(next.toISOString().slice(0, 10));
-    setSelectedDate(null);
-  };
-  const jumpToToday = () => {
-    const phToday = getPhilippineDateString();
-    setMonthStart(`${phToday.slice(0, 7)}-01`);
-    setSelectedDate(phToday);
-  };
   const isOutside = (event: React.PointerEvent<HTMLDialogElement>) => {
     if ("closedBy" in HTMLDialogElement.prototype || event.target !== event.currentTarget) return false;
     const rect = event.currentTarget.getBoundingClientRect();
@@ -96,13 +70,63 @@ export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: (
       onPointerCancel={() => { pressedOutside.current = false; }}
       className="m-auto w-[min(860px,calc(100vw-24px))] overflow-hidden rounded-xl border border-stone-300 bg-white p-0 text-stone-900 shadow-2xl backdrop:bg-black/55 backdrop:backdrop-blur-[1px]"
     >
-      <div className="flex max-h-[90dvh] flex-col">
+      <OrderCalendar canOpenDailySheets={canOpenDailySheets} titleId={titleId} onDismiss={dismiss} />
+    </dialog>
+  );
+}
+
+interface OrderCalendarProps {
+  canOpenDailySheets: boolean;
+  initialDate?: string;
+  titleId?: string;
+  onDismiss?: () => void;
+  onSelectDate?: (date: string) => void;
+  onViewDaySlots?: (date: string) => void;
+}
+
+export function OrderCalendar({ canOpenDailySheets, initialDate, titleId, onDismiss, onSelectDate, onViewDaySlots }: OrderCalendarProps) {
+  const breakdownRef = useRef<HTMLElement>(null);
+  const today = getPhilippineDateString();
+  const [monthStart, setMonthStart] = useState(() => `${(initialDate ?? today).slice(0, 7)}-01`);
+  const [selectedDate, setSelectedDate] = useState<string | null>(initialDate ?? null);
+  const first = calendarDate(monthStart);
+  const year = first.getUTCFullYear();
+  const month = first.getUTCMonth() + 1;
+  const { data, isPending, isError, refetch } = useOrderCalendar(year, month);
+  const selectedDay = selectedDate ? data?.days.find((day) => day.date === selectedDate) ?? null : null;
+  const timeTbdCount = selectedDay?.timeTbdCount ?? 0;
+  const scrollOnSelect = Boolean(onDismiss);
+
+  useEffect(() => {
+    if (scrollOnSelect && selectedDate && typeof breakdownRef.current?.scrollIntoView === "function") {
+      breakdownRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [selectedDate, scrollOnSelect]);
+
+  const chooseDate = (date: string) => {
+    setSelectedDate(date);
+    onSelectDate?.(date);
+  };
+  const changeMonth = (offset: number) => {
+    const next = calendarDate(monthStart);
+    next.setUTCMonth(next.getUTCMonth() + offset);
+    setMonthStart(next.toISOString().slice(0, 10));
+    setSelectedDate(null);
+  };
+  const jumpToToday = () => {
+    setMonthStart(`${today.slice(0, 7)}-01`);
+    chooseDate(today);
+  };
+  const dayLinkClass = "inline-flex items-center justify-center rounded-md bg-stone-900 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700";
+
+  return (
+      <div className={cn("flex flex-col", onDismiss && "max-h-[90dvh]")}>
         <header className="shrink-0 space-y-3 border-b border-stone-200 px-3 py-3 sm:px-5 sm:py-4">
           <div className="flex items-center justify-between">
             <h2 id={titleId} className="text-base font-black">Order Calendar</h2>
-            <Button type="button" variant="ghost" size="icon" aria-label="Close order calendar" onClick={dismiss}>
+            {onDismiss && <Button type="button" variant="ghost" size="icon" aria-label="Close order calendar" onClick={onDismiss}>
               <X className="size-4" aria-hidden />
-            </Button>
+            </Button>}
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-lg font-extrabold tracking-tight" aria-live="polite">{monthFormatter.format(first)}</p>
@@ -158,7 +182,7 @@ export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: (
                     key={day.date}
                     type="button"
                     data-date={day.date}
-                    onClick={() => setSelectedDate(day.date)}
+                    onClick={() => chooseDate(day.date)}
                     aria-label={day.isFullyBooked ? `${description}, fully booked`
                       : day.hasFullSlot ? `${description}, ${day.fullSlotCount} full slots` : description}
                     aria-current={isToday ? "date" : undefined}
@@ -186,7 +210,7 @@ export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: (
                         {day.isFullyBooked ? "FULL" : `${day.fullSlotCount} Full`}
                       </span>
                     ) : null}
-                    {day.draftCount > 0 && <span className="block text-[10px] font-semibold text-stone-600">+{day.draftCount} draft{day.draftCount === 1 ? "" : "s"}</span>}
+                    {day.draftCount > 0 && <span className="block text-[10px] font-semibold text-stone-600">(incl. {day.draftCount} draft{day.draftCount === 1 ? "" : "s"})</span>}
                   </button>
                 );
               })}
@@ -218,8 +242,8 @@ export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: (
                   </div>
                   <p className="text-xs font-semibold tabular-nums text-stone-700">
                     {selectedDay.wholeHeadsCount} Whole · {selectedDay.bellyCount} {selectedDay.bellyCount === 1 ? "Belly" : "Bellies"}
-                    {selectedDay.draftCount > 0 && ` · ${selectedDay.draftCount} ${selectedDay.draftCount === 1 ? "Draft" : "Drafts"}`}
                     {` · ${selectedDay.orderCount} ${selectedDay.orderCount === 1 ? "order" : "orders"}`}
+                    {selectedDay.draftCount > 0 && ` (incl. ${selectedDay.draftCount} draft${selectedDay.draftCount === 1 ? "" : "s"})`}
                   </p>
                 </div>
               </div>
@@ -227,27 +251,43 @@ export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: (
                 <div className="space-y-1">
                   <h4 className="text-[11px] font-black uppercase tracking-wide text-stone-700">Slot Availability</h4>
                   <ul className="flex flex-wrap gap-1.5">
-                    {selectedDay.slotStatuses.map((slot, index) => (
-                      <li key={`${slot.label}-${index}`} className={cn("rounded-md border px-2 py-1 text-xs font-bold", slotColors[slot.status])}>
-                        <span>{slot.label} · {slot.status.toUpperCase()}</span>
-                        {slot.peakOvenEnabled && (
-                          <span className="ml-1.5 whitespace-nowrap text-[10px]">♨️ Oven {slot.ovenUsedBellies}/{slot.ovenCapacityBellies}</span>
-                        )}
-                      </li>
-                    ))}
+                    {selectedDay.slotStatuses.map((slot) => {
+                      const left = slot.remainingPits ?? Math.max(0, slot.totalPits - slot.usedPits);
+                      const status = left === 0 ? "full" : left <= 2 || slot.status !== "open" ? "limited" : "open";
+                      const ovenLeft = slot.ovenRemaining ?? Math.max(0, slot.ovenCapacityBellies - slot.ovenUsedBellies);
+                      return (
+                        <li key={slot.label} className="inline-flex flex-wrap items-center gap-1">
+                          <span className={cn("rounded-md border px-2 py-1 text-xs font-bold", slotColors[status])}>
+                            {slot.label} · {left === 0 ? "FULL (0 left)" : `${left} left`}
+                          </span>
+                          {slot.peakOvenEnabled && (
+                            <span aria-label={`${slot.label} Oven · ${ovenLeft} left`} className="whitespace-nowrap rounded-md border border-orange-200 bg-orange-50 px-2 py-1 text-[10px] font-bold text-orange-950">
+                              ♨️ Oven · {ovenLeft} left
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 </div>
               )}
-                {canOpenDailySheets && <Link
-                  to={`/daily-sheets?date=${selectedDay.date}`}
-                  onClick={dismiss}
-                  className="inline-flex items-center justify-center rounded-md bg-stone-900 px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-stone-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-700"
-                >
+              {timeTbdCount > 0 && (
+                <p className="text-xs font-semibold text-amber-800">
+                  +{timeTbdCount} Time TBD draft{timeTbdCount === 1 ? "" : "s"} counted in day total (no wave assigned yet)
+                </p>
+              )}
+              {canOpenDailySheets ? (
+                <Link to={`/daily-sheets?date=${selectedDay.date}`} onClick={onDismiss} className={dayLinkClass}>
                   Open Daily Sheets →
-                </Link>}
+                </Link>
+              ) : onViewDaySlots ? (
+                <button type="button" onClick={() => onViewDaySlots(selectedDay.date)} className={dayLinkClass}>View Day Slots →</button>
+              ) : (
+                <Link to={`/slots?date=${selectedDay.date}`} onClick={onDismiss} className={dayLinkClass}>View Day Slots →</Link>
+              )}
               {selectedDay.wholeHeadsCount === 0 && selectedDay.bellyCount === 0 ? (
                 <p className="text-xs font-medium text-stone-600">
-                  No committed whole lechon or belly orders on this date.
+                  No whole lechon or belly orders on this date.
                 </p>
               ) : (
                 <div className="space-y-2.5">
@@ -288,15 +328,9 @@ export function OrderCalendarModal({ onClose, canOpenDailySheets }: { onClose: (
                   )}
                 </div>
               )}
-              {selectedDay.draftCount > 0 && (
-                <p className="text-[11px] font-medium text-stone-500">
-                  + {selectedDay.draftCount} tentative {selectedDay.draftCount === 1 ? "draft" : "drafts"} / Time TBD (excluded from committed sizes)
-                </p>
-              )}
             </section>
           )}
         </div>
       </div>
-    </dialog>
   );
 }

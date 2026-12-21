@@ -199,6 +199,9 @@ public class LechonDbContext : DbContext
         modelBuilder.Entity<User>()
             .HasIndex(u => u.Username)
             .IsUnique();
+        modelBuilder.Entity<User>()
+            .Property(u => u.CanAssignRiders)
+            .HasDefaultValue(false);
 
         modelBuilder.Entity<ExpenseRecord>()
             .HasIndex(expense => expense.ExpenseDate);

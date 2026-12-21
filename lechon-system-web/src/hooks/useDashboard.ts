@@ -21,9 +21,13 @@ export interface OrderCalendarSlot {
   status: "open" | "limited" | "full";
   usedPits: number;
   totalPits: number;
+  remainingPits?: number;
   peakOvenEnabled: boolean;
   ovenUsedBellies: number;
   ovenCapacityBellies: number;
+  ovenUsed?: number | null;
+  ovenTotal?: number | null;
+  ovenRemaining?: number | null;
 }
 
 export interface OrderCalendarDay {
@@ -33,6 +37,7 @@ export interface OrderCalendarDay {
   heavyweightCount: number;
   orderCount: number;
   draftCount: number;
+  timeTbdCount?: number;
   isPeakHoliday: boolean;
   fullSlotCount?: number;
   totalSlotCount?: number;
@@ -109,6 +114,10 @@ export interface DefrostRosterDto {
   targetDeliveryTime: string;
   riderDepartureTime?: string | null;
   isTrustedCustomer: boolean;
+  isDraft?: boolean;
+  hasNoDownpayment?: boolean;
+  hasScheduledTahi?: boolean;
+  isTimeTbd?: boolean;
   deliveryAddress: string;
   landmark?: string | null;
   fulfillment?: number;

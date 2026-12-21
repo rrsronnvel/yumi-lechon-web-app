@@ -50,6 +50,7 @@ import SalesAdminsCms from "@/components/cms/SalesAdminsCms";
 import {
   useUsersQuery,
   useToggleUserStatusMutation,
+  useUpdateUserPermissionsMutation,
   UserListItemDto,
 } from "@/hooks/useUsers";
 import {
@@ -81,6 +82,7 @@ export default function CmsPage() {
   const [activeMainTab, setActiveMainTab] = useState<"catalog" | "promos" | "kitchen" | "riders" | "staff" | "sales-admins">("catalog");
   const { data: users = [], isLoading: isLoadingUsers } = useUsersQuery();
   const toggleUserStatusMutation = useToggleUserStatusMutation();
+  const updateUserPermissions = useUpdateUserPermissionsMutation();
   const [isCreateUserModalOpen, setIsCreateUserModalOpen] = useState(false);
   const [selectedResetUser, setSelectedResetUser] = useState<UserListItemDto | null>(null);
   const [isResetPasswordModalOpen, setIsResetPasswordModalOpen] = useState(false);
@@ -945,7 +947,20 @@ export default function CmsPage() {
                             @{u.username}
                           </TableCell>
                           <TableCell className="py-3.5">
-                            <Badge className={roleBadge(u.role).style}>{roleBadge(u.role).label}</Badge>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Badge className={roleBadge(u.role).style}>{roleBadge(u.role).label}</Badge>
+                              {u.canAssignRiders && (
+                                <Badge className="border-teal-200 bg-teal-50 text-teal-900">🛵 Assign Riders</Badge>
+                              )}
+                              {canManage && u.role === "Cashier" && (
+                                <Switch
+                                  aria-label={`Assign Riders for @${u.username}`}
+                                  checked={u.canAssignRiders === true}
+                                  disabled={updateUserPermissions.isPending}
+                                  onCheckedChange={(canAssignRiders) => updateUserPermissions.mutate({ id: u.id, canAssignRiders })}
+                                />
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell className="py-3.5">
                             {u.isActive ? (

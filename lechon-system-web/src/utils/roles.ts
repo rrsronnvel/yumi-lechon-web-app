@@ -22,6 +22,10 @@ export function canViewFinancialTotals(role: string | null | undefined) {
   return hasRole(role, roleAccess.financialTotals);
 }
 
+export function canUseRiderAssignment(user?: { role: string; canAssignRiders?: boolean } | null) {
+  return hasRole(user?.role, roleAccess.dispatch) || (user?.role === "Cashier" && user.canAssignRiders === true);
+}
+
 export function canManageStaffAccount(actor: string | null | undefined, target: string) {
   return hasRole(actor, roleAccess.settings) && (target !== "Owner" || actor === "Owner");
 }

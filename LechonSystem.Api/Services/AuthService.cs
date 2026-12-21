@@ -9,6 +9,7 @@ using Microsoft.IdentityModel.Tokens;
 using LechonSystem.Api.Data;
 using LechonSystem.Api.DTOs;
 using LechonSystem.Api.Models;
+using LechonSystem.Api.Common;
 
 namespace LechonSystem.Api.Services;
 
@@ -61,6 +62,7 @@ public class AuthService : IAuthService
         var tokenHandler = new JwtSecurityTokenHandler();
         var key = Encoding.UTF8.GetBytes(jwtKey);
         var expiresAt = DateTime.UtcNow.AddSeconds(ShiftDurationSeconds);
+        var canAssignRiders = AppRoles.CanAssignRiders(user.Role, user.CanAssignRiders);
 
         var tokenDescriptor = new SecurityTokenDescriptor
         {
@@ -70,7 +72,8 @@ public class AuthService : IAuthService
                 new Claim(ClaimTypes.Name, user.Username),
                 new Claim(ClaimTypes.Role, user.Role),
                 new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
-                new Claim("fullName", user.FullName)
+                new Claim("fullName", user.FullName),
+                new Claim(AppRoles.RiderAssignmentClaim, canAssignRiders ? "true" : "false", ClaimValueTypes.Boolean)
             }),
             Expires = expiresAt,
             Issuer = _configuration["Jwt:Issuer"],
@@ -87,6 +90,7 @@ public class AuthService : IAuthService
             Username = user.Username,
             FullName = user.FullName,
             Role = user.Role,
+            CanAssignRiders = canAssignRiders,
             ExpiresAt = expiresAt,
             ExpiresInSeconds = ShiftDurationSeconds
         };
@@ -109,7 +113,8 @@ public class AuthService : IAuthService
             Id = user.Id,
             Username = user.Username,
             FullName = user.FullName,
-            Role = user.Role
+            Role = user.Role,
+            CanAssignRiders = AppRoles.CanAssignRiders(user.Role, user.CanAssignRiders)
         };
     }
 }

@@ -1,5 +1,12 @@
 # Codebase Architecture Map
 
+### December 21 Draft-aware planning and rider assignment
+
+- `OrderService` and `SchedulingService` synchronize timed draft roast units. `OrderScheduleStartupRepair` backfills missing units under the kitchen lock during database startup. `KitchenCapacityService` includes timed drafts in wave and hourly workloads. The legacy kitchen roster and `LiveFloorService` use the confirmed-only scheduling projection, including confirmed-only Peak Oven and pole allocation.
+- `DashboardService` adds `isDraft` and `hasNoDownpayment` to the defrost roster. Its calendar totals include dated drafts, with `draftCount` and `timeTbdCount` alongside the size breakdowns. Slots expose `usedPits`, `totalPits`, `remainingPits` and the configured Peak Oven counters.
+- `SlotsPage` reuses the Web Order Calendar and consumes `GET /api/kitchen-capacity/day?availabilityOnly=true`. The opt-in response contains aggregate wave, oven, zero-pit belly and hourly metrics. The default response continues to serve the planner and POS. Mobile consumes the shared calendar and day capacity metrics.
+- `Users.CanAssignRiders` defaults to false. `StaffAuthorization` resolves effective access from the role and the persisted Cashier flag on JWT validation. `PATCH /api/users/{id}/permissions` uses staff-account management authorization and Owner protection. The rider assignment policy gates Daily Sheets and Live Operations dispatch. Schedule edits, Live Floor endpoints and Owner approvals use their existing role guards.
+
 ### December 18 Paid-in-Full Upgrade Re-Open, PH Audit Timestamps & Live Floor / TV Polish
 
 - **Backend (`OrderService.cs`, `Program.cs`, `LogisticsService.cs`, `InventoryService.cs`, `LiveFloorDtos.cs`, `LiveFloorService.cs`):** `CalculateOperationalBalanceDue` distinguishes genuine Hop 2 Rider COD settlements (`IsHop2SettlementReference` / `HasRiderDoorFeeSettlementEvidence`) from upgraded advance-paid orders; `UpdateOrderAsync` and idempotent `ReopenStaleSettledOrdersAsync` (run on startup in `Program.cs`) transition stuck `"Settled"` orders with positive unpaid remainder to `"Uncollected"` without mutating `PaymentLogs` or DP remittance flags. All audit/payment/remittance DTOs stamp `DateTime.UtcNow` and `DateTime.SpecifyKind(..., DateTimeKind.Utc)`. `UpdateFloorStageRequest.SalangActualStartedAtUtc` validates within ±18h of now/schedule date, applies across whole poles, and returns UTC `EstimatedPullTime`.
@@ -13,7 +20,7 @@
 ### December 17 Mobile Slots tab
 
 - `lechon-system-mobile/src/components/MainShell.tsx` renders 4 bottom tabs (`Orders`, `Slots`, `New POS`, `Drawer`) for `AppRoles.Operations` (`Owner`, `Admin`, `Manager`, `Cashier`) and manages optional `prefillSlot` (`{ date, time?, key }`) handoffs from `SlotsScreen` to `PosScreen` without resetting unrelated POS drafts.
-- `lechon-system-mobile/src/screens/SlotsScreen.tsx`, `src/hooks/useOrderCalendar.ts`, `src/hooks/useKitchenCapacity.ts` (`useKitchenCapacityDayQuery`), and `src/utils/slotsHelper.ts` consume existing read-only `GET /api/kitchen-capacity/day` and `GET /api/dashboard/order-calendar` endpoints (`[Authorize(Roles = AppRoles.Operations)]`; zero backend changes) for Day Slots, size-fit evaluation (`fittingSizes`, Peak Oven, and `supports5Kg`-aware `zeroPitBellyOpenings`), collapsible 3 AM–8 PM hourly fire load, and Month Calendar views.
+- Mobile Slots consumes the Operations-only `GET /api/kitchen-capacity/day` and `GET /api/dashboard/order-calendar` endpoints. `SlotsScreen` and `slotsHelper` use the capacity and calendar contracts for exact remaining counts, size-fit checks, Peak Oven, zero-pit belly openings and the hourly fire load.
 
 ### December 16 finance operations
 
@@ -429,15 +436,13 @@
 
 #### Authentication & Identity Domain (AuthController.cs)
 
-- POST /api/auth/login | Payload: LoginRequest { Username: string, Password: string } | Returns: AuthResponseDto { Token: string, Username: string, FullName: string, Role: string, ExpiresAt: DateTime } (Blocks deactivated accounts with 401 Unauthorized)
-- GET /api/auth/me | Headers: Authorization: Bearer | Returns: UserDto  
+- `POST /api/auth/login` and `GET /api/auth/me` expose the effective `canAssignRiders` flag. The issued JWT carries the `can_assign_riders` claim.
 
 #### Staff Account Governance Domain (UsersController.cs)
 
-- GET /api/users | [Authorize(Roles = "Owner")] | Returns: UserListItemDto[] (Ordered by Owner first, then by CreatedAt asc)
-- POST /api/users | [Authorize(Roles = "Owner")] | Payload: CreateUserRequest { Username: string, Password: string, FullName: string, Role: string } | Returns: 201 Created (UserListItemDto)
-- PUT /api/users/{id}/password | [Authorize(Roles = "Owner")] | Payload: UpdateUserPasswordRequest { NewPassword: string } | Returns: { message: string }
-- PATCH /api/users/{id}/status | [Authorize(Roles = "Owner")] | Payload: UpdateUserStatusRequest { IsActive: bool } | Returns: UserListItemDto (Enforces Owner self-preservation guard)  
+- Owner and Admin can list, create and manage staff with `/api/users`. Admin is restricted from modifying Owner accounts.
+- `POST /api/users` accepts an optional `canAssignRiders` flag for Cashier accounts. `PATCH /api/users/{id}/permissions` accepts a required boolean `canAssignRiders` and returns the updated staff record.
+- `PUT /api/users/{id}/password` updates the password. `PATCH /api/users/{id}/status` changes active status and applies the Owner self-preservation guard.
 
 #### Finance & Analytics Domain (PaymentWebhookController.cs & AnalyticsController.cs)
 
@@ -1008,7 +1013,7 @@ The insert-only `November25QaDataSeed` runs in Development. Run `dotnet build Le
 | Capacity API | `GET /api/kitchen-capacity/day` supplies `hourlyLoads`, `halfHourLoads`, CookFinish timestamps, open windows, and `batches[].nextOpenWave`. Both the day and evaluate paths resolve grouped pole intervals before sweeping the timeline. `SchedulingService` preserves the 30-minute packaging window. |
 | Capacity UI | `KitchenCapacityMonitor` switches between `1h` and `30m`, shows mid-hour drops, and puts departure guidance above the fire roster. The existing POS controls consume the shared evaluation on Web and Mobile. |
 | Promo dates | `PromoDateRules` supplies one availability predicate for catalog reads and validation of new promo selections. Both clients share a promo-date helper within their app. The December 25 kitchen half-day and standard anchors continue to use the capacity rules. |
-| Order calendar | Owner and Cashier can call `GET /api/dashboard/order-calendar?year=&month=`. `DashboardService` aggregates non-cancelled orders by Philippine delivery date, uses effective roast categories, and counts dated drafts and Time TBD separately. `OrderCalendarModal` loads the requested month on demand and links to the selected date in Daily Sheets. |
+| Order calendar | Operations roles can call `GET /api/dashboard/order-calendar?year=&month=`. `DashboardService` includes dated drafts in Philippine delivery-date totals and returns exact remaining capacity. Web can open the selected day in Daily Sheets or Slots according to rider assignment access. |
 
 ## 22. Dispatch Capacity Popover Polish
 

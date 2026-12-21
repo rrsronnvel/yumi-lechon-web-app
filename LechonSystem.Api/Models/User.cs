@@ -10,6 +10,7 @@ public class User
     public string FullName { get; set; } = string.Empty;
     [ConcurrencyCheck]
     public string Role { get; set; } = AppRoles.Cashier;
+    public bool CanAssignRiders { get; set; } = false;
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

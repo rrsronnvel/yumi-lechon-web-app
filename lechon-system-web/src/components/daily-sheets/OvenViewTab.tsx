@@ -28,6 +28,7 @@ interface OvenViewTabProps {
   mode?: "edit" | "clean";
   canEdit?: boolean;
   canAssignRiders?: boolean;
+  riderOnly?: boolean;
   spotlightId?: number;
   rowStart?: number | null;
   rowEnd?: number | null;
@@ -58,7 +59,7 @@ function OvenTimeCell({ time, className, onEdit, label, children }: {
 }
 
 export function OvenViewTab({
-  rows, waves, date, branch, canEdit = false, canAssignRiders = canEdit, mode = canEdit ? "edit" : "clean",
+  rows, waves, date, branch, canEdit = false, canAssignRiders = canEdit, riderOnly = false, mode = canEdit ? "edit" : "clean",
   spotlightId, rowStart, rowEnd, onPushUndo,
 }: OvenViewTabProps) {
   const [editing, setEditing] = useState<RoastingScheduleItem | null>(null);
@@ -145,7 +146,8 @@ export function OvenViewTab({
                   isSpotlight={item.id === spotlightId}
                   isClean={isClean}
                   canEditSchedule={canEditSchedule}
-                  canEditRiders={canEditRiders}
+                  canEditRiders={canEditRiders && !item.isDraft}
+                  riderOnly={riderOnly}
                   isSavingRider={updateOrderRiders.isPending && updateOrderRiders.variables?.orderId === item.orderId}
                   riderOptions={riderOptions}
                   assignRider={updateOrderRiders.mutateAsync}
@@ -180,6 +182,7 @@ interface OvenRosterRowProps {
   isClean: boolean;
   canEditSchedule: boolean;
   canEditRiders: boolean;
+  riderOnly: boolean;
   isSavingRider: boolean;
   riderOptions: { name: string; label?: string }[];
   assignRider: ReturnType<typeof useUpdateOrderRiders>["mutateAsync"];
@@ -189,7 +192,7 @@ interface OvenRosterRowProps {
 
 const OvenRosterRow = memo(function OvenRosterRow({
   item, index, ovenNumber, waveCode, isFocusable, isSpotlight, isClean, canEditSchedule, canEditRiders,
-  isSavingRider, riderOptions, assignRider, setEditing, setRiderOrderId,
+  isSavingRider, riderOptions, assignRider, setEditing, setRiderOrderId, riderOnly,
 }: OvenRosterRowProps) {
   const departure = item.cookingDepartureTime ?? item.riderDepartureTime ?? item.targetDeliveryTime;
   const longHold = Boolean(item.cookFinishTime && Date.parse(departure) - Date.parse(item.cookFinishTime) > 3_600_000);
@@ -205,7 +208,7 @@ const OvenRosterRow = memo(function OvenRosterRow({
   return (
     <tr key={item.id} data-oven-row={isFocusable ? item.id : undefined} tabIndex={isFocusable ? -1 : undefined}
       data-export-row-index={index} data-export-group-key={waveCode}
-      className={isSpotlight ? "bg-amber-200 outline-2 outline-orange-600" : "bg-white text-slate-900 hover:bg-amber-50/40"}>
+      className={item.isDraft ? "bg-amber-50/90 border-l-4 border-amber-500" : isSpotlight ? "bg-amber-200 outline-2 outline-orange-600" : "bg-white text-slate-900 hover:bg-amber-50/40"}>
       <td className="min-w-[115px] whitespace-nowrap border-r border-slate-300 px-2 py-2 text-center font-mono text-xs font-bold text-slate-800">
         #{reference}
       </td>
@@ -236,6 +239,8 @@ const OvenRosterRow = memo(function OvenRosterRow({
       <td className="break-words border-r border-slate-300 px-1.5 py-2 font-bold leading-tight text-slate-900">
         <div className="flex flex-wrap items-center gap-1">
           <span>{item.customerName || "-"}</span>
+          {item.isDraft && <span className="rounded border border-amber-500 bg-amber-200 px-1.5 py-0.5 text-[9px] font-black text-amber-950">DRAFT</span>}
+          {item.isDraft && item.needsDownpayment && <span className="rounded border border-amber-500 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-950">NO DP</span>}
           <WalkInBadge source={item.source} customerName={item.customerName} facebookName={item.facebookName} clean={isClean} />
           <PersonalFbBadge source={item.source} clean={isClean} />
         </div>
@@ -253,14 +258,14 @@ const OvenRosterRow = memo(function OvenRosterRow({
               <InlineRiderSelect label={`Assign rider for order ${reference}, head ${item.unitIndex ?? 1}`}
                 current={lead} options={riderOptions} editLabel="⚙️ Split / Custom Rider..."
                 disabled={isSavingRider}
-                onEditOrder={openOrderRiders} onSelect={(name) => assignRider({ orderId, riderName: name })} />
+                onEditOrder={riderOnly ? undefined : openOrderRiders} onSelect={(name) => assignRider({ orderId, riderName: name })} />
             ) : (
               <span className={rider.name ? "break-words font-bold text-blue-800" : "font-normal italic text-slate-500"}>
                 {rider.name || "Unassigned"}
               </span>
             )
           )}
-          {canEditRiders && orderId && support && !isStorePickup && !isLalamove && (
+          {canEditRiders && !riderOnly && orderId && support && !isStorePickup && !isLalamove && (
             <SplitRiderButton hasSupport reference={reference} onClick={openOrderRiders} />
           )}
         </div>

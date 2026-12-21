@@ -2,6 +2,7 @@ import type { AppRole } from "@/utils/roles";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '@/services/apiClient';
+import { isAxiosError } from 'axios';
 import { toast } from 'sonner';
 
 export interface UserListItemDto {
@@ -10,6 +11,7 @@ export interface UserListItemDto {
   fullName: string;
   role: 'Owner' | 'Cashier' | string;
   isActive: boolean;
+  canAssignRiders?: boolean;
   createdAt: string;
 }
 
@@ -18,6 +20,7 @@ export interface CreateUserRequest {
   password: string;
   fullName: string;
   role: 'Owner' | 'Cashier' | string;
+  canAssignRiders?: boolean;
 }
 
 export interface UpdateUserPasswordRequest {
@@ -31,6 +34,24 @@ export interface UpdateUserStatusRequest {
 export interface UpdateUserProfileRequest {
   fullName: string;
   role: AppRole;
+}
+
+export function useUpdateUserPermissionsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ id, canAssignRiders }: { id: number; canAssignRiders: boolean }) =>
+      (await apiClient.patch<UserListItemDto>(`/users/${id}/permissions`, { canAssignRiders })).data,
+    onSuccess: (user) => {
+      queryClient.setQueryData<UserListItemDto[]>(['users'], (users) =>
+        users?.map((candidate) => candidate.id === user.id ? user : candidate));
+      void queryClient.invalidateQueries({ queryKey: ['users'] });
+      toast.success(user.canAssignRiders ? "Rider assignment access granted." : "Rider assignment access removed.");
+    },
+    onError: (error) => {
+      const message = isAxiosError<{ message?: string }>(error) ? error.response?.data?.message : undefined;
+      toast.error(message || "Could not update rider assignment access.");
+    },
+  });
 }
 
 export function useUsersQuery() {

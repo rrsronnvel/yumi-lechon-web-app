@@ -1,4 +1,4 @@
-import { hasRole, roleAccess, canViewFinancialTotals } from "@/utils/roles";
+import { canUseRiderAssignment, hasRole, roleAccess, canViewFinancialTotals } from "@/utils/roles";
 import { useState, useMemo, useEffect } from "react";
 import { claimNewStaffDigitalDp } from "@/utils/digitalDpAlert";
 import { Link, useNavigate } from "react-router-dom";
@@ -264,7 +264,7 @@ export default function DashboardPage() {
         }
         rushCutoff.setHours(12, 0, 0, 0);
 
-        const isRush = new Date() >= rushCutoff;
+        const isRush = item.hasScheduledTahi !== false && new Date() >= rushCutoff;
 
         return {
           ...item,
@@ -880,6 +880,7 @@ export default function DashboardPage() {
                           <TableCell>
                             <div className="font-semibold text-stone-900 flex flex-wrap items-center gap-2">
                               {item.customerName}
+                              {item.isDraft && <Badge className="border-amber-400 bg-amber-100 font-black text-amber-950">DRAFT</Badge>}
                               <WalkInBadge
                                 source={item.source}
                                 customerName={item.customerName}
@@ -902,6 +903,7 @@ export default function DashboardPage() {
                           <TableCell>
                             <Badge variant="outline" className="bg-white border-stone-200 text-stone-800">
                               {item.weightCategory}
+                              {item.customWeightDisplay && ` · ${item.customWeightDisplay}`}
                             </Badge>
                             <span className="ml-2 text-sm font-semibold text-stone-700">
                               x{item.quantity}
@@ -912,13 +914,13 @@ export default function DashboardPage() {
                               item.isRush ? "text-rose-600" : "text-amber-800"
                             }`}
                           >
-                            {new Date(item.tahiStartTime).toLocaleTimeString([], {
+                            {item.hasScheduledTahi === false ? "Time TBD" : new Date(item.tahiStartTime).toLocaleTimeString([], {
                               hour: "2-digit",
                               minute: "2-digit",
                             })}
                           </TableCell>
                           <TableCell className="font-mono text-xs sm:text-sm font-medium text-stone-700">
-                            {new Date(item.targetDeliveryTime).toLocaleTimeString([], {
+                            {item.isTimeTbd ? "Time TBD" : new Date(item.targetDeliveryTime).toLocaleTimeString([], {
                               hour: "2-digit",
                               minute: "2-digit",
                             })}
@@ -991,7 +993,7 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
 
-      {isOrderCalendarOpen && <OrderCalendarModal canOpenDailySheets={canDispatch} onClose={() => setIsOrderCalendarOpen(false)} />}
+      {isOrderCalendarOpen && <OrderCalendarModal canOpenDailySheets={canUseRiderAssignment(user)} onClose={() => setIsOrderCalendarOpen(false)} />}
 
       {/* 🚀 New Order POS Terminal Dialog Modal */}
       <Dialog open={isOrderModalOpen} onOpenChange={setIsOrderModalOpen}>

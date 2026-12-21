@@ -18,6 +18,7 @@ export interface UserProfile {
   username: string;
   fullName: string;
   role: string;
+  canAssignRiders?: boolean;
 }
 
 interface LoginResponse {
@@ -25,6 +26,7 @@ interface LoginResponse {
   username: string;
   fullName: string;
   role: string;
+  canAssignRiders?: boolean;
   expiresAt: string;
 }
 
@@ -121,6 +123,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       username: data.username,
       fullName: data.fullName,
       role: data.role,
+      canAssignRiders: data.canAssignRiders,
     };
 
     setActiveToken(data.token);

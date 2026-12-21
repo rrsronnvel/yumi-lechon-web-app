@@ -25,7 +25,7 @@ namespace LechonSystem.Api.Controllers
 
         // 1. GET: api/logistics/unassigned
         [HttpGet("unassigned")]
-        [Authorize(Roles = AppRoles.Dispatch)]
+        [Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
         public async Task<IActionResult> GetUnassignedOrders()
         {
             var unassignedOrders = await _logisticsService.GetUnassignedDeliveryOrdersAsync();
@@ -34,7 +34,7 @@ namespace LechonSystem.Api.Controllers
 
         // 2. POST: api/logistics/assign-rider
         [HttpPost("assign-rider")]
-        [Authorize(Roles = AppRoles.Dispatch)]
+        [Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
         public async Task<IActionResult> AssignRider([FromBody] AssignRiderRequest request)
         {
             try
@@ -63,7 +63,7 @@ namespace LechonSystem.Api.Controllers
 
         // 2b. POST: api/logistics/unassign-rider/{orderId}
         [HttpPost("unassign-rider/{orderId}")]
-        [Authorize(Roles = AppRoles.Dispatch)]
+        [Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
         public async Task<IActionResult> UnassignRider(int orderId)
         {
             try
@@ -83,7 +83,7 @@ namespace LechonSystem.Api.Controllers
 
         // 3. GET: api/logistics/today
         [HttpGet("today")]
-        [Authorize(Roles = AppRoles.Dispatch)]
+        [Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
         public async Task<IActionResult> GetTodayDispatches()
         {
             var todayDispatches = await _logisticsService.GetTodayDispatchesAsync();

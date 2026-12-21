@@ -103,6 +103,7 @@ export interface PiggybackCandidate {
 }
 
 export interface RoastingScheduleItem extends SplitMotoAssignment {
+  isDraft?: boolean;
   id: number;
   orderItemId?: number;
   orderId?: number;

@@ -8,6 +8,14 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 21 Draft-aware planning and rider assignment
+
+- The defrost roster includes dated Whole Lechon and Belly from active drafts and bookings with zero downpayment. The fulfilled category and custom weight take precedence. Scheduled items follow their Philippine Tahi date. Dated orders without a Tahi clock appear on their delivery date with a **Time TBD** prep label. Web and Mobile mark draft rows **DRAFT** and append `(Draft)` in Messenger copy.
+- Timed drafts create backward kitchen schedules and reserve wave and hourly pit capacity. The database startup repair fills missing schedules for existing timed drafts. Daily Sheets shows these orders in amber with **DRAFT** and, when a deposit is due, **NO DP**. Dated Time TBD drafts count toward calendar demand and appear in **Incomplete Drafts & Needs Attention** until they have concrete schedules. Freezer reservations begin at finalization. Live Floor, its tag and stage actions, and the TV Board use confirmed orders.
+- Order Calendar includes dated drafts in Whole, Belly, size and order totals. Selected-day capacity shows exact remaining pits and Peak Oven openings. Time TBD drafts contribute to the day totals without consuming pits. Web and Mobile show the same counts. The 8 PM wave appears on Dec 24 and Dec 31. Dec 25 uses its four configured waves.
+- Web **Slots** at `/slots` gives Owner, Admin, Manager and Cashier accounts a read-only day and month view. The aggregate capacity response omits order identity and financial data. Cashiers without rider assignment access can open **View Day Slots** from the calendar.
+- Owner and Admin can grant a Cashier **Assign Riders (Daily Sheets & Logistics)** in Staff & Terminal Accounts. The API applies grants and revocations to the next request on an existing session. The Web sidebar updates on sign-in or window focus. Enabled Cashiers can select riders and use Clean View, Print/PDF and PNG export. Schedule changes and Live Floor require the existing staff permissions. Manifest financial totals remain restricted to Owner and Admin.
+
 ### December 18 Paid-in-Full Upgrade Re-Open, PH Audit Timestamps & Live Floor / TV Polish
 
 - **Paid-in-Full Upgrade Balance Re-Open & Single Promo Pill:** Upgrading a previously paid-in-full order (`SettlementCustodyStatus == "Settled"`, e.g. `#121626-032`) to a higher `GrandTotal` via `PUT /api/orders/{id}` re-opens `SettlementCustodyStatus` to `"Uncollected"`, logs an audit note, preserves prior `PaymentLogs` and `IsDpRemittedToOwner` flags untouched, and exposes the true `BalanceDue = GrandTotal - EffectiveTotalPaid` across Dossier & Directory so **`+ Record Payment`** remains available. An idempotent startup repair (`OrderService.ReopenStaleSettledOrdersAsync`) heals stuck upgraded orders while leaving genuinely settled COD Delivery orders (where the rider retained `DeliveryFee` at the door) untouched. Web and Mobile dossiers deduplicate identical single-option promo/freebies pills (`Option 3 (Less ₱2k) • 1x Sarsa Only`).
@@ -91,7 +99,7 @@ Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 - On Standard and Weekend days, capacity counts roasts from Salang until CookFinish. The 30-minute packaging allowance before departure stays in scheduling. A whole-and-belly pole clears with the host. A belly-only pole clears when its longest-cooking member finishes.
 - Daily Sheets shows hourly and half-hourly fire load. Busy hours show drops, and each popover leads with pit clearances, two checkpoints, and departures that fit if a new roast starts in the open window. Limited and full booking anchors show the next usable wave. Web and Mobile POS use the same fire intervals.
 - December 25 joins December 24 and 31 for peak freebies and CMS promo opt-ins. December 25 keeps the half-day kitchen notice and four standard anchors.
-- The Dashboard header opens a monthly Order Calendar for Owners and Cashiers. The calendar shows committed whole heads, bellies, Jumbo/S. Jumbo heads, and orders by Philippine delivery date, with additive `wholeSizeBreakdown` (descending `S. Jumbo → XXS`) and `bellySizeBreakdown` (ascending `2kg → 5kg`) attributed to effective fulfilled categories (`FulfilledItemCategoryId ?? ItemCategoryId`). Dated drafts and Time TBD bookings have separate counts and are excluded from committed size breakdowns. Clicking any date selects it in place to show the Whole Lechon & Belly size breakdown card with an explicit **`Open Daily Sheets →`** button to `/daily-sheets?date=YYYY-MM-DD`.
+- The Dashboard header opens the Order Calendar. It shows active orders and dated drafts by Philippine delivery date, with `wholeSizeBreakdown` descending from S. Jumbo to XXS and `bellySizeBreakdown` ascending from 2kg to 5kg. Counts use `FulfilledItemCategoryId ?? ItemCategoryId`. The selected day shows remaining pits and links to Daily Sheets for authorized staff or Day Slots for other Cashiers.
 
 ### Dispatch Capacity Popover Polish
 
@@ -337,8 +345,8 @@ The POS and Logistics engines enforce strict boundary rules across three distinc
   2. `[ 🟡 In Staff Drawer ({count}) ]`: Physical cash held by counter staff awaiting owner Hop 2 reconciliation (`SettlementCustodyStatus == 'InStaffDrawer'`).
   3. `[ 📅 Future Receivables ({count}) ]`: Advance COD bookings (`TargetDeliveryTime > PhilippineTime.Today && BalanceDue > 0`) allowing owner audit of upcoming commitments.
   4. `[ 📋 All Unpaid ({count}) ]`: Master accounts receivable view across all active unpaid orders.
-- **Production quarantine & Time TBD:** Drafts and Time-TBD orders produce zero `OrderItemSchedule` rows and zero active freezer reservations. Dated orders needing follow-up appear in the Dispatch Planner's **Incomplete Drafts & Needs Attention** panel with their missing information and a direct edit action.
-- **Finalization:** Turning Draft off validates the target time, item list, and delivery address where required; then it creates carcass reservations/schedules, records the audit transition, and exposes `[ 🔒 Finalize & Lock Order ]`.
+- Dated drafts with a concrete time generate planning schedules and appear in the main Dispatch Planner tables. Time TBD drafts and dated orders without complete schedules use the **Incomplete Drafts & Needs Attention** panel. Drafts stay out of Live Floor, the TV Board and freezer reservations.
+- Turning Draft off validates the target time, item list and required delivery address. Finalization updates the kitchen clock, creates carcass reservations and records the transition in the order audit.
 
 ##### Non-Lechon / Extras-Only POS Mode
 

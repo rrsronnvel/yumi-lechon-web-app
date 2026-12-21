@@ -30,6 +30,7 @@ interface KitchenViewTabProps {
   canEdit?: boolean;
   isOwner?: boolean;
   canAssignRiders?: boolean;
+  riderOnly?: boolean;
   branch?: string;
   rowStart?: number | null;
   rowEnd?: number | null;
@@ -46,6 +47,7 @@ export function KitchenViewTab({
   canEdit = true,
   isOwner,
   canAssignRiders = canEdit,
+  riderOnly = false,
   branch,
   rowStart,
   rowEnd,
@@ -145,6 +147,7 @@ export function KitchenViewTab({
               resolvedIsOwner={resolvedIsOwner}
               effectiveScheduleDate={effectiveScheduleDate}
               canAssignRiders={canAssignRiders}
+              riderOnly={riderOnly}
               jumpTarget={mode === "edit" && jumpTargets}
               spotlight={Boolean(mode === "edit" && jumpTargets && spotlightSet.has(kitchenRowKey(row.item)))}
               wholeHeads={wholeHeadsByOrder.get(row.item.orderId) ?? 0}
@@ -205,6 +208,7 @@ interface KitchenRosterRowProps extends RenderedKitchenRow {
   resolvedIsOwner: boolean;
   effectiveScheduleDate: string;
   canAssignRiders: boolean;
+  riderOnly: boolean;
   jumpTarget: boolean;
   spotlight: boolean;
   wholeHeads: number;
@@ -223,7 +227,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
   item, pairedHostPriority, pairedBellyPriority, isLockedHost, isLockedBelly, bellyPolePosition,
   priority, isEarlyHostMod, mode, isEdit, isClean, globalRowIndex, resolvedIsOwner, effectiveScheduleDate,
   canAssignRiders, jumpTarget, spotlight, wholeHeads, isSecondOfTwo, ovenWave, registeredOptions, savingHeadRider,
-  savingOrderRider, assignHeadRider, assignOrderRider, onEditRiders, handleCellClick,
+  savingOrderRider, assignHeadRider, assignOrderRider, onEditRiders, handleCellClick, riderOnly,
 }: KitchenRosterRowProps) {
   const hasPriorityTahi = !!item.tahiStartTime;
   const showModBadge = Boolean(item.isManualOverride || isEarlyHostMod);
@@ -267,7 +271,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
     return {
       borderTop: isFirstInPole ? `2px solid ${polePalette.hex}` : `1.5px dashed ${polePalette.seamHex}`,
       borderBottom: isLastInPole ? `2px solid ${polePalette.hex}` : `1.5px dashed ${polePalette.seamHex}`,
-      ...(edge === "left" ? { borderLeft: `6px solid ${polePalette.hex}` } : {}),
+      ...(edge === "left" && !item.isDraft ? { borderLeft: `6px solid ${polePalette.hex}` } : {}),
       ...(edge === "right" ? { borderRight: `2px solid ${polePalette.hex}` } : {}),
     };
   };
@@ -292,7 +296,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
   const lead = namedRider(item.riderName);
   const support = namedRider(item.supportRiderName);
   const headRider = getHeadRider(item);
-  const editRiders = mode === "edit" && canAssignRiders && !isStorePickup && !isLalamove;
+  const editRiders = mode === "edit" && canAssignRiders && !item.isDraft && !isStorePickup && !isLalamove;
   const isWholeHead = hasTahi && !isTimeTbd && minW > 0 && !item.isBelly && !/belly/i.test(item.categoryName || item.size || "");
   const piggybackHosts = item.suggestedPiggybackHosts
     ?? (item.suggestedPiggybackHost ? [item.suggestedPiggybackHost] : []);
@@ -302,6 +306,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
   const hasBellyGroup = Boolean(item.bellyPoleGroup);
   const showEditPicker =
     isEdit &&
+    !item.isDraft &&
     Boolean(item.isBelly) &&
     !hasLockedLink &&
     !hasBellyGroup &&
@@ -314,7 +319,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
     !showEditPicker &&
     piggybackHosts.length > 0;
   const editHead = Boolean(editRiders && lead && isWholeHead && (support || isSecondOfTwo));
-  const showSplit = editRiders && Boolean(support || canSplitMoto(wholeHeads));
+  const showSplit = editRiders && !riderOnly && Boolean(support || canSplitMoto(wholeHeads));
   const riderOptions = editHead ? [
     { name: lead, label: `${lead} (Lead)` },
     ...(support
@@ -342,9 +347,11 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
       data-capacity-spotlight={spotlight ? "" : undefined}
       data-export-row-index={globalRowIndex}
       data-export-group-key={kitchenPoleKey({ item, isLockedHost, isLockedBelly, bellyPolePosition })}
-      style={polePalette ? { backgroundColor: polePalette.tintBgHex } : undefined}
+      style={polePalette && !item.isDraft ? { backgroundColor: polePalette.tintBgHex } : undefined}
       className={`${
-        polePalette
+        item.isDraft
+          ? "bg-amber-50/90 border-l-4 border-amber-500"
+          : polePalette
           ? ""
           : needsDpConfirmation
           ? "bg-amber-50 border-l-4 border-l-amber-500"
@@ -358,7 +365,9 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
         style={rowCellStyle("left")}
         className="px-2 py-2 text-center text-slate-800 border-r border-slate-300 text-xs min-w-[115px] whitespace-nowrap font-mono font-bold"
       >
-        #{item.orderReference || item.orderId || item.id}
+        {item.isDraft && orderId && mode === "edit" && !riderOnly ? (
+          <a href={`/orders?openOrderId=${orderId}`} className="text-amber-900 underline">#{reference}</a>
+        ) : `#${reference}`}
       </td>
 
       {/* 2. Tahi */}
@@ -596,6 +605,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
       >
         <div className="flex flex-wrap items-center gap-1">
           <span>{item.customerName || "-"}</span>
+          {item.isDraft && <span className="rounded border border-amber-500 bg-amber-200 px-1.5 py-0.5 text-[9px] font-black text-amber-950">DRAFT</span>}
           <WalkInBadge
             source={item.source}
             customerName={item.customerName}
@@ -605,7 +615,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
           <PersonalFbBadge source={item.source} clean={isClean} />
           {needsDpConfirmation && (
             <span className="rounded border border-amber-500 bg-amber-100 px-1.5 py-0.5 text-[9px] font-black text-amber-950">
-              [⚠️ NO DP - CONFIRM FIRST]
+              {item.isDraft ? "NO DP" : "[⚠️ NO DP - CONFIRM FIRST]"}
             </span>
           )}
         </div>
@@ -655,7 +665,7 @@ const KitchenRosterRow = memo(function KitchenRosterRow({
               options={riderOptions}
               disabled={editHead ? savingHeadRider : savingOrderRider}
               editLabel={editHead ? "⚙️ Edit Order Riders / Split..." : "⚙️ Split / Custom Rider..."}
-              onEditOrder={openOrderRiders}
+              onEditOrder={riderOnly ? undefined : openOrderRiders}
               onSelect={(name) => editHead
                 ? assignHeadRider({ scheduleId: item.id, assignedRiderName: sameRider(name, lead) ? null : name })
                 : assignOrderRider({ orderId, riderName: name })}

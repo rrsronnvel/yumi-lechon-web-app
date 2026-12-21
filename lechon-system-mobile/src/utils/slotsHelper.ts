@@ -4,7 +4,7 @@ import type {
   KitchenDayZeroPitBellyOpening,
   KitchenHourlyLoad,
 } from '../hooks/useKitchenCapacity';
-import type { OrderCalendarDay } from '../hooks/useOrderCalendar';
+import type { OrderCalendarDay, OrderCalendarSlot } from '../hooks/useOrderCalendar';
 import { formatKitchenClock } from './kitchenCapacity.ts';
 
 export type SizeFilterKey =
@@ -179,6 +179,28 @@ export function getBatchZeroPitBellySlots(
 }
 
 export type SlotDisplayStatus = 'OPEN' | 'LIMITED' | 'FULL';
+
+export function getCalendarSlotAvailability(slot: OrderCalendarSlot) {
+  const remaining = slot.remainingPits ?? Math.max(0, slot.totalPits - slot.usedPits);
+  const status = remaining === 0 ? 'full' : remaining <= 2 || slot.status !== 'open' ? 'limited' : 'open';
+  const ovenRemaining = slot.ovenRemaining ?? Math.max(0, slot.ovenCapacityBellies - slot.ovenUsedBellies);
+  return {
+    label: `${slot.label} · ${remaining === 0 ? 'FULL (0 left)' : `${remaining} left`}`,
+    status,
+    ovenLabel: slot.peakOvenEnabled ? `♨️ Oven · ${ovenRemaining} left` : null,
+  };
+}
+
+export function getDaySlotPitAvailability(batch: KitchenBatch) {
+  const used = batch.peakPitsDuringSlot ?? batch.usedPits;
+  const remaining = Math.max(0, batch.maxPits - used);
+  return {
+    remaining,
+    label: remaining === 0 ? 'FULL (0 left)' : `${remaining} ${remaining === 1 ? 'pit' : 'pits'} left`,
+    bookedLabel: `${used}/${batch.maxPits} pits booked`,
+  };
+}
+
 export type SlotFitTone = 'emerald' | 'amber' | 'red' | 'teal';
 
 export interface BatchSizeEvaluation {

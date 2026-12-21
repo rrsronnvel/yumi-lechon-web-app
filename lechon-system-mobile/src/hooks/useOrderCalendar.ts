@@ -19,9 +19,13 @@ export interface OrderCalendarSlot {
   status: 'open' | 'limited' | 'full';
   usedPits: number;
   totalPits: number;
+  remainingPits?: number;
   peakOvenEnabled: boolean;
   ovenUsedBellies: number;
   ovenCapacityBellies: number;
+  ovenUsed?: number | null;
+  ovenTotal?: number | null;
+  ovenRemaining?: number | null;
 }
 
 export interface OrderCalendarDay {
@@ -31,6 +35,7 @@ export interface OrderCalendarDay {
   heavyweightCount: number;
   orderCount: number;
   draftCount: number;
+  timeTbdCount?: number;
   isPeakHoliday: boolean;
   fullSlotCount?: number;
   totalSlotCount?: number;

@@ -12,7 +12,7 @@ namespace LechonSystem.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[Authorize(Roles = AppRoles.Dispatch)]
+[Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
 public class SchedulesController : ControllerBase
 {
     private readonly ISchedulingService _schedulingService;
@@ -25,6 +25,7 @@ public class SchedulesController : ControllerBase
     }
 
     [HttpGet("roster")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     public async Task<IActionResult> GetDailyRoster([FromQuery] DateTime? date = null)
     {
         var targetDate = (date ?? PhilippineTime.Today).Date;
@@ -33,6 +34,7 @@ public class SchedulesController : ControllerBase
     }
 
     [HttpGet("daily-sheets")]
+    [HttpGet("daily-sheet")]
     [HttpGet("daily")]
     [ProducesResponseType(typeof(DailySheetsResponseDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<DailySheetsResponseDto>> GetDailySheetsAsync([FromQuery] DateTime? date = null)
@@ -42,6 +44,7 @@ public class SchedulesController : ControllerBase
     }
 
     [HttpGet("freebies-prep")]
+    [Authorize(Roles = AppRoles.Dispatch)]
     [ProducesResponseType(typeof(FreebiesPrepResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<FreebiesPrepResponseDto>> GetFreebiesPrepAsync([FromQuery] DateTime? date = null)
@@ -241,6 +244,11 @@ public class SchedulesController : ControllerBase
     [HttpPatch("{scheduleId:int}")]
     public async Task<IActionResult> AssignHeadRider(int scheduleId, AssignScheduleRiderRequest request)
     {
+        if (User.IsInRole(AppRoles.Cashier) && request.AdditionalFields is { Count: > 0 })
+            return Forbid();
+        if (!request.AssignedRiderNameSpecified)
+            return BadRequest(new { message = "AssignedRiderName is required." });
+
         try
         {
             var schedule = await _splitRiders.AssignHeadAsync(

@@ -127,7 +127,7 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPatch("{id}/confirm-delivery")]
-        [Authorize(Roles = AppRoles.Dispatch)]
+        [Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
         public async Task<IActionResult> ConfirmDelivery(int id)
         {
             var success = await _orderService.ConfirmDeliveryDetailsAsync(id);
@@ -257,9 +257,14 @@ namespace LechonSystem.Api.Controllers
         }
 
         [HttpPut("{id:int}/riders")]
-        [Authorize(Roles = AppRoles.Dispatch)]
+        [Authorize(Policy = AppRoles.RiderAssignmentPolicy)]
         public async Task<IActionResult> AssignOrderRiders(int id, AssignOrderRidersRequest request)
         {
+            if (User.IsInRole(AppRoles.Cashier) &&
+                (request.SupportRiderNameSpecified || request.SupportRiderHeads.HasValue ||
+                 request.SupportRiderFee.HasValue || request.AdditionalFields is { Count: > 0 }))
+                return Forbid();
+
             try
             {
                 await _splitRiders.AssignOrderRidersAsync(id, request, UserIdentityHelper.ResolveDisplayName(User));

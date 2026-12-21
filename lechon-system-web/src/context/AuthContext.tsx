@@ -1,7 +1,7 @@
 import { hasRole, roleAccess } from "@/utils/roles";
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
-import {
+import apiClient, {
   ApiEnvironment,
   getApiEnvironment,
   getApiBaseUrl,
@@ -84,6 +84,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const token = session?.token ?? null;
   const user = session?.user ?? null;
+  const role = user?.role;
+
+  useEffect(() => {
+    if (!token || role !== "Cashier") return;
+    let request: AbortController | undefined;
+
+    const refreshPermissions = async () => {
+      request?.abort();
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const { data } = await apiClient.get<UserProfile>("/auth/me", { signal: controller.signal });
+        const current = readAuthState().session;
+        if (!controller.signal.aborted && current?.token === token &&
+            current.user.canAssignRiders !== data.canAssignRiders) {
+          saveAuthSession(token, { ...current.user, canAssignRiders: data.canAssignRiders });
+          syncSession();
+        }
+      } catch {
+        // The API enforces the current permission even when the profile refresh fails.
+      }
+    };
+
+    void refreshPermissions();
+    window.addEventListener("focus", refreshPermissions);
+    return () => {
+      request?.abort();
+      window.removeEventListener("focus", refreshPermissions);
+    };
+  }, [apiEnv, role, syncSession, token]);
+
   const isAuthenticated = session !== null;
   const isOwner = hasRole(user?.role, roleAccess.owner);
 

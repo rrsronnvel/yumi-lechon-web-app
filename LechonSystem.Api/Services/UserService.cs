@@ -32,6 +32,7 @@ public class UserService : IUserService
                 Username = u.Username,
                 FullName = u.FullName,
                 Role = u.Role,
+                CanAssignRiders = AppRoles.CanAssignRiders(u.Role, u.CanAssignRiders),
                 IsActive = u.IsActive,
                 CreatedAt = u.CreatedAt
             })
@@ -78,6 +79,7 @@ public class UserService : IUserService
             FullName = request.FullName.Trim(),
             PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
             Role = normalizedRole,
+            CanAssignRiders = normalizedRole == AppRoles.Cashier && request.CanAssignRiders,
             IsActive = true,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow
@@ -86,15 +88,7 @@ public class UserService : IUserService
         _context.Users.Add(newUser);
         await _context.SaveChangesAsync();
 
-        return new UserListItemDto
-        {
-            Id = newUser.Id,
-            Username = newUser.Username,
-            FullName = newUser.FullName,
-            Role = newUser.Role,
-            IsActive = newUser.IsActive,
-            CreatedAt = newUser.CreatedAt
-        };
+        return ToListItem(newUser);
     }
 
     public async Task<UserListItemDto> UpdateUserAsync(int userId, UpdateUserRequest request, string currentUsername, bool actorIsOwner)
@@ -125,19 +119,13 @@ public class UserService : IUserService
         }
 
         user.FullName = request.FullName.Trim();
+        if (user.Role != normalizedRole)
+            user.CanAssignRiders = false;
         user.Role = normalizedRole;
         user.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
 
-        return new UserListItemDto
-        {
-            Id = user.Id,
-            Username = user.Username,
-            FullName = user.FullName,
-            Role = user.Role,
-            IsActive = user.IsActive,
-            CreatedAt = user.CreatedAt
-        };
+        return ToListItem(user);
     }
 
     public async Task UpdatePasswordAsync(int userId, string newPassword, bool actorIsOwner)
@@ -191,16 +179,33 @@ public class UserService : IUserService
 
         await _context.SaveChangesAsync();
 
-        return new UserListItemDto
-        {
-            Id = user.Id,
-            Username = user.Username,
-            FullName = user.FullName,
-            Role = user.Role,
-            IsActive = user.IsActive,
-            CreatedAt = user.CreatedAt
-        };
+        return ToListItem(user);
     }
+
+    public async Task<UserListItemDto> UpdatePermissionsAsync(int userId, bool canAssignRiders, bool actorIsOwner)
+    {
+        var user = await _context.Users.FindAsync(userId)
+            ?? throw new KeyNotFoundException($"User with ID {userId} was not found.");
+        ProtectOwnerAccount(user.Role, actorIsOwner);
+        if (user.Role != AppRoles.Cashier)
+            throw new ArgumentException("Assign Riders can only be changed for Cashier accounts.");
+
+        user.CanAssignRiders = canAssignRiders;
+        user.UpdatedAt = DateTime.UtcNow;
+        await _context.SaveChangesAsync();
+        return ToListItem(user);
+    }
+
+    private static UserListItemDto ToListItem(User user) => new()
+    {
+        Id = user.Id,
+        Username = user.Username,
+        FullName = user.FullName,
+        Role = user.Role,
+        CanAssignRiders = AppRoles.CanAssignRiders(user.Role, user.CanAssignRiders),
+        IsActive = user.IsActive,
+        CreatedAt = user.CreatedAt
+    };
 
     private static void ProtectOwnerAccount(string targetRole, bool actorIsOwner)
     {

@@ -119,7 +119,8 @@ namespace LechonSystem.Api.Services
 
         public async Task SynchronizeItemSchedulesAsync(OrderItem item, Order order, ItemCategory category)
         {
-            var unitTotal = category.MinimumWeightKg <= 0 || item.Quantity <= 0
+            var unitTotal = category.MinimumWeightKg <= 0 || item.Quantity <= 0 || order.IsTimeTbd ||
+                order.IsCancelled || !order.TargetDeliveryTime.HasValue
                 ? 0
                 : item.Quantity;
             var schedules = item.OrderItemSchedules.ToDictionary(schedule => schedule.UnitIndex);
@@ -226,11 +227,11 @@ namespace LechonSystem.Api.Services
 
         public async Task<object> GetDailyRosterAsync(DateTime targetDate)
         {
-            var dailySheets = await GetDailySheetsAsync(targetDate);
+            var dailySheets = await GetDailySheetsAsync(targetDate, includeDrafts: false);
             return dailySheets.Items;
         }
 
-        public async Task<DailySheetsResponseDto> GetDailySheetsAsync(DateTime? date = null)
+        public async Task<DailySheetsResponseDto> GetDailySheetsAsync(DateTime? date = null, bool includeDrafts = true)
         {
             var targetDate = (date ?? PhilippineTime.Today).Date;
             var includeNextDayOvenDepartures = KitchenPiggybackMatcher.IsPeakWaveDay(targetDate);
@@ -246,11 +247,15 @@ namespace LechonSystem.Api.Services
                     .ThenInclude(oi => oi!.FulfilledItemCategory)
                 .Where(s => s.OrderItem != null
                          && s.OrderItem.ItemCategory != null
-                         && s.OrderItem.ItemCategory.MinimumWeightKg > 0
+                         && (s.OrderItem.FulfilledItemCategory != null
+                             ? s.OrderItem.FulfilledItemCategory.MinimumWeightKg : s.OrderItem.ItemCategory.MinimumWeightKg) > 0
                          && s.OrderItem.Order != null
-                         && !s.OrderItem.Order.IsDraft
+                         && (includeDrafts || !s.OrderItem.Order.IsDraft)
                          && !s.OrderItem.Order.IsTimeTbd
                          && !s.OrderItem.Order.IsCancelled
+                         && s.TahiStartTime > DateTime.MinValue
+                         && s.SalangStartTime > DateTime.MinValue
+                         && s.PackagingStartTime > DateTime.MinValue
                          && s.OrderItem.Order.TargetDeliveryTime.HasValue
                          && (s.OrderItem.Order.TargetDeliveryTime.Value.Date == targetDate ||
                              (includeNextDayOvenDepartures && s.OrderItem.Order.TargetDeliveryTime.Value.Date == nextDate &&
@@ -264,6 +269,7 @@ namespace LechonSystem.Api.Services
                     id = s.Id,
                     orderItemId = s.OrderItemId,
                     orderId = s.OrderItem!.OrderId,
+                    isDraft = s.OrderItem.Order!.IsDraft,
                     kitchenBranch = s.OrderItem.Order!.KitchenBranch,
                     unitIndex = s.UnitIndex,
                     unitTotal = s.UnitTotal,
@@ -422,6 +428,7 @@ namespace LechonSystem.Api.Services
                     SupportRiderExpenseLogged = s.supportRiderExpenseLogged,
                     Status = s.status,
                     IsManualOverride = s.isManualOverride,
+                    IsDraft = s.isDraft,
                     CookingStationOverride = s.cookingStationOverride,
                     IsTimeTbd = false
                 };
@@ -484,7 +491,7 @@ namespace LechonSystem.Api.Services
                     var from = branchSheets.Min(sheet => sheet.Rows.Key!.Value);
                     peakRosters.Add(branchSheets.Key, await _kitchenCapacity.GetPeakKitchenRosterAsync(peakBranch,
                         from < targetDate ? from : targetDate, targetDate,
-                        _httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None));
+                        _httpContextAccessor.HttpContext?.RequestAborted ?? CancellationToken.None, includeDrafts));
                 }
             }
 
@@ -820,16 +827,17 @@ namespace LechonSystem.Api.Services
 
                 var unusedHosts = allowPiggyback
                     ? orderedBranch
-                        .Where(r => !r.IsBelly && r.PiggybackLink == null && r.SalangStartTime.HasValue && r.TahiStartTime.HasValue
+                        .Where(r => !r.IsDraft && !r.IsBelly && r.PiggybackLink == null && r.SalangStartTime.HasValue && r.TahiStartTime.HasValue
                             && KitchenPiggybackMatcher.IsEligibleHostSize(r.Size))
                         .ToList()
                     : new List<DailySheetItemDto>();
 
                 var singleUngroupedBellies = orderedBranch
-                    .Where(r => r.IsBelly && r.PiggybackLink == null && r.BellyPoleGroup == null
+                    .Where(r => !r.IsDraft && r.IsBelly && r.PiggybackLink == null && r.BellyPoleGroup == null
                                 && baseSalangById.GetValueOrDefault(r.Id).HasValue
                                 && baseTahiById.GetValueOrDefault(r.Id).HasValue)
                     .ToList();
+                var draftOrderIds = orderedBranch.Where(row => row.IsDraft).Select(row => row.OrderId).ToHashSet();
 
                 BellyPoleMemberDto ToBaselineMemberDto(DailySheetItemDto r) => new(
                     r.OrderId,
@@ -853,7 +861,7 @@ namespace LechonSystem.Api.Services
 
                 foreach (var row in orderedBranch)
                 {
-                    if (!row.IsBelly || row.PiggybackLink != null)
+                    if (row.IsDraft || !row.IsBelly || row.PiggybackLink != null)
                         continue;
 
                     var rowBaseSalang = baseSalangById.GetValueOrDefault(row.Id);
@@ -913,7 +921,8 @@ namespace LechonSystem.Api.Services
                     if (row.BellyPoleGroup != null)
                     {
                         // Inside an existing Belly-Only Pole: suggest nearby ungrouped bellies to add (up to 4/4 squeeze)
-                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap)
+                        if (row.BellyPoleGroup.MemberCount < squeezeBellyCap &&
+                            row.BellyPoleGroup.Members.All(member => !draftOrderIds.Contains(member.OrderId)))
                         {
                             foreach (var other in singleUngroupedBellies)
                             {
@@ -951,7 +960,8 @@ namespace LechonSystem.Api.Services
                     {
                         // Ungrouped / opted-out belly: suggest nearby Belly-Only Poles with room OR combining with another single belly
                         var selfMember = ToBaselineMemberDto(row);
-                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap))
+                        foreach (var pole in allBellyPoleDtos.Where(p => p.MemberCount < squeezeBellyCap &&
+                            p.Members.All(member => !draftOrderIds.Contains(member.OrderId))))
                         {
                             var combinedMembers = pole.Members
                                 .Concat([selfMember])
@@ -1036,6 +1046,7 @@ namespace LechonSystem.Api.Services
                 .Include(o => o.OrderItems).ThenInclude(item => item.ItemCategory)
                 .Include(o => o.OrderItems).ThenInclude(item => item.FulfilledItemCategory)
                 .Where(o => !o.IsCancelled
+                         && (includeDrafts || !o.IsDraft)
                          && o.TargetDeliveryTime.HasValue
                          && o.TargetDeliveryTime.Value.Date == targetDate)
                 .ToListAsync();
@@ -1107,7 +1118,8 @@ namespace LechonSystem.Api.Services
             var scheduledOrderIds = result.Select(item => item.OrderId).ToHashSet();
             var needsAttentionDrafts = datedOrders
                 .Where(order => !scheduledOrderIds.Contains(order.Id)
-                    && (order.IsDraft || order.IsTimeTbd || OrderAttention.IsMissingLocation(order)))
+                    && (order.IsDraft || order.IsTimeTbd || OrderAttention.IsMissingLocation(order) ||
+                        order.OrderItems.Any(item => (item.FulfilledItemCategory ?? item.ItemCategory)?.MinimumWeightKg > 0)))
                 .Select(order => CreateAttentionDraft(order, financials[order.Id]))
                 .OrderByDescending(order => order.HasJumboOrSJumbo)
                 .ThenBy(order => order.OrderReference)

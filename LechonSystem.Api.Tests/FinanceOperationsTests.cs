@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LechonSystem.Api.Common;
@@ -389,12 +390,14 @@ public class FinanceOperationsTests
         public LechonDbContext OpenDb() => new ZeroPitBellyMaximizerTests.TestSqliteDbContext(
             new DbContextOptionsBuilder<LechonDbContext>().UseSqlite(connection).Options);
 
-        public static async Task<TestApi> StartAsync()
+        public static async Task<TestApi> StartAsync(bool verifyStaffSessions = false)
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
-            var key = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32));
+            var testSigningKey = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(testSigningKey));
             var builder = WebApplication.CreateBuilder();
+            builder.Configuration["Jwt:Key"] = testSigningKey;
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Services.AddControllers().AddApplicationPart(typeof(ExpensesController).Assembly)
@@ -405,8 +408,10 @@ public class FinanceOperationsTests
                 {
                     IssuerSigningKey = key, ValidateIssuerSigningKey = true, ValidateIssuer = false, ValidateAudience = false
                 };
+                if (verifyStaffSessions)
+                    options.Events = new JwtBearerEvents { OnTokenValidated = StaffAuthorization.ValidateSessionAsync };
             });
-            builder.Services.AddAuthorization();
+            builder.Services.AddStaffAuthorization();
             builder.Services.AddHttpContextAccessor();
             builder.Services.AddScoped<LechonDbContext>(_ => new ZeroPitBellyMaximizerTests.TestSqliteDbContext(
                 new DbContextOptionsBuilder<LechonDbContext>().UseSqlite(connection).Options));
@@ -416,6 +421,9 @@ public class FinanceOperationsTests
             builder.Services.AddScoped<KitchenCapacityService>();
             builder.Services.AddScoped<IInventoryService, InventoryService>();
             builder.Services.AddScoped<ISchedulingService, SchedulingService>();
+            builder.Services.AddScoped<IDashboardService, DashboardService>();
+            builder.Services.AddScoped<IUserService, UserService>();
+            builder.Services.AddScoped<IAuthService, AuthService>();
             builder.Services.AddScoped<INotificationSender, SmsNotificationService>();
             builder.Services.AddScoped<IOrderService, OrderService>();
             builder.Services.AddScoped<PaymentService>();

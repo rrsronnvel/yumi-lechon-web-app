@@ -99,6 +99,10 @@ namespace LechonSystem.Api.Services
         public DateTime? RiderDepartureTime { get; set; }
         public bool IsTrustedCustomer { get; set; }
         public bool IsRushDefrost { get; set; }
+        public bool IsDraft { get; set; }
+        public bool HasNoDownpayment { get; set; }
+        public bool HasScheduledTahi { get; set; }
+        public bool IsTimeTbd { get; set; }
         public string DeliveryAddress { get; set; } = string.Empty;
         public int Fulfillment { get; set; }
         public decimal GrandTotal { get; set; }
@@ -116,6 +120,7 @@ namespace LechonSystem.Api.Services
         IReadOnlyList<OrderCalendarBellySizeDto>? BellySizeBreakdown = null)
     {
         public IReadOnlyList<OrderCalendarSlotDto> SlotStatuses { get; init; } = [];
+        public int TimeTbdCount { get; init; }
         public int FullSlotCount => SlotStatuses.Count(slot => slot.Status == "full");
         public int TotalSlotCount => SlotStatuses.Count;
         public bool HasFullSlot => FullSlotCount > 0;
@@ -123,7 +128,13 @@ namespace LechonSystem.Api.Services
     }
 
     public sealed record OrderCalendarSlotDto(string Label, string Status, long UsedPits, int TotalPits,
-        bool PeakOvenEnabled, int OvenUsedBellies, int OvenCapacityBellies);
+        bool PeakOvenEnabled, int OvenUsedBellies, int OvenCapacityBellies)
+    {
+        public long RemainingPits => Math.Max(0, TotalPits - UsedPits);
+        public int? OvenUsed => PeakOvenEnabled ? OvenUsedBellies : null;
+        public int? OvenTotal => PeakOvenEnabled ? OvenCapacityBellies : null;
+        public int? OvenRemaining => PeakOvenEnabled ? Math.Max(0, OvenCapacityBellies - OvenUsedBellies) : null;
+    }
 
     public sealed record OrderCalendarDto(IReadOnlyList<OrderCalendarDayDto> Days,
         long TotalWholeHeads, long TotalBellies, long TotalHeavyweight, int TotalOrders,
@@ -165,10 +176,10 @@ namespace LechonSystem.Api.Services
             var bookings = await calendarOrders.Select(order => new
             {
                 Date = order.TargetDeliveryTime!.Value,
-                IsTentative = order.IsDraft || order.IsTimeTbd
+                IsTentative = order.IsDraft || order.IsTimeTbd,
+                order.IsTimeTbd
             }).ToListAsync(cancellationToken);
             var roasts = await (from order in calendarOrders
-                    where !order.IsDraft && !order.IsTimeTbd
                     join item in _context.OrderItems.AsNoTracking() on order.Id equals item.OrderId
                     where item.Quantity > 0
                     select new
@@ -236,10 +247,11 @@ namespace LechonSystem.Api.Services
                     .ToList();
 
                 return new OrderCalendarDayDto(date, wholeHeads, bellies, heavyweights,
-                    orders.Count(order => !order.IsTentative), orders.Count(order => order.IsTentative),
+                    orders.Count(), orders.Count(order => order.IsTentative),
                     PromoDateRules.IsPeakHoliday(date), wholeBreakdown, bellyBreakdown)
                 {
-                    SlotStatuses = slotsByDate.GetValueOrDefault(date) ?? []
+                    SlotStatuses = slotsByDate.GetValueOrDefault(date) ?? [],
+                    TimeTbdCount = orders.Count(order => order.IsTimeTbd)
                 };
             }).ToList();
 
@@ -425,31 +437,33 @@ namespace LechonSystem.Api.Services
         {
             var tomorrow = PhilippineTime.Tomorrow;
 
-            var schedules = await _context.OrderItemSchedules
+            var dayEnd = tomorrow.AddDays(1);
+            var items = await _context.OrderItems
                 .AsNoTracking()
-                .Include(s => s.OrderItem)
-                    .ThenInclude(oi => oi!.ItemCategory)
-                .Include(s => s.OrderItem)
-                    .ThenInclude(oi => oi!.FulfilledItemCategory)
-                .Include(s => s.OrderItem)
-                    .ThenInclude(oi => oi!.Order)
-                .Where(s => s.OrderItem != null 
-                         && s.OrderItem.ItemCategory != null
-                         && s.OrderItem.ItemCategory.MinimumWeightKg > 0
-                         && s.OrderItem.Order != null 
-                         && !s.OrderItem.Order.IsDraft
-                         && !s.OrderItem.Order.IsCancelled 
-                         && s.TahiStartTime.Date == tomorrow)
-                .OrderBy(s => s.TahiStartTime)
+                .Include(item => item.ItemCategory)
+                .Include(item => item.FulfilledItemCategory)
+                .Include(item => item.Order)
+                .Include(item => item.OrderItemSchedules.Where(schedule =>
+                    schedule.TahiStartTime >= tomorrow && schedule.TahiStartTime < dayEnd))
+                .Where(item => item.Quantity > 0 && item.Order != null && !item.Order.IsCancelled
+                    && item.Order.TargetDeliveryTime > DateTime.MinValue && item.ItemCategory != null
+                    && (item.FulfilledItemCategory != null
+                        ? item.FulfilledItemCategory.MinimumWeightKg : item.ItemCategory.MinimumWeightKg) > 0
+                    && ((!item.Order.IsTimeTbd && item.OrderItemSchedules.Any(schedule =>
+                            schedule.TahiStartTime >= tomorrow && schedule.TahiStartTime < dayEnd))
+                        || (item.Order.TargetDeliveryTime >= tomorrow && item.Order.TargetDeliveryTime < dayEnd
+                            && (item.Order.IsTimeTbd || !item.OrderItemSchedules.Any(schedule =>
+                                schedule.TahiStartTime > DateTime.MinValue)))))
                 .ToListAsync();
 
-            return schedules.GroupBy(schedule => schedule.OrderItemId).Select(itemSchedules =>
+            return items.Select(item =>
             {
-                var s = itemSchedules.First();
-                var order = s.OrderItem!.Order!;
-                var effectiveCategory = s.OrderItem.FulfilledItemCategory ?? s.OrderItem.ItemCategory;
+                var order = item.Order!;
+                var schedule = order.IsTimeTbd ? null : item.OrderItemSchedules.MinBy(s => s.TahiStartTime);
+                var tahi = schedule?.TahiStartTime ?? tomorrow;
+                var effectiveCategory = item.FulfilledItemCategory ?? item.ItemCategory;
                 var catName = effectiveCategory?.Name ?? "Lechon";
-                var itemCatId = s.OrderItem.FulfilledItemCategoryId ?? s.OrderItem.ItemCategoryId;
+                var itemCatId = item.FulfilledItemCategoryId ?? item.ItemCategoryId;
                 var minWeight = effectiveCategory?.MinimumWeightKg ?? 0m;
                 var maxWeight = effectiveCategory?.MaximumWeightKg ?? 0m;
                 var weightRange = (minWeight > 0 || maxWeight > 0)
@@ -457,32 +471,28 @@ namespace LechonSystem.Api.Services
                         ? $"{minWeight:0.##}"
                         : $"{minWeight:0.##}-{maxWeight:0.##}")
                     : string.Empty;
-                if (!string.IsNullOrWhiteSpace(s.CustomWeightDisplay))
+                var customWeight = schedule?.CustomWeightDisplay?.Trim();
+                if (!string.IsNullOrWhiteSpace(customWeight))
                 {
-                    weightRange = s.CustomWeightDisplay.Trim();
+                    weightRange = customWeight;
                 }
 
-                var rushCutoff = s.TahiStartTime.Date.AddDays(-1).AddHours(12);
-                if (s.TahiStartTime.Hour >= 12)
-                {
-                    rushCutoff = s.TahiStartTime.Date.AddHours(12);
-                }
-                bool isRush = order.CreatedAt >= rushCutoff;
+                var rushCutoff = tahi.Date.AddDays(tahi.Hour >= 12 ? 0 : -1).AddHours(12);
 
                 return new DefrostRosterDto
                 {
-                    Id = s.OrderItemId,
+                    Id = item.Id,
                     OrderId = order.Id,
                     OrderReference = order.OrderReference,
                     ItemCategoryId = itemCatId,
                     WeightCategory = catName,
                     CategoryName = catName,
                     WeightRange = weightRange,
-                    CustomWeightDisplay = string.IsNullOrWhiteSpace(s.CustomWeightDisplay) ? null : s.CustomWeightDisplay.Trim(),
+                    CustomWeightDisplay = string.IsNullOrWhiteSpace(customWeight) ? null : customWeight,
                     MinimumWeightKg = minWeight,
                     MaximumWeightKg = maxWeight,
-                    Quantity = s.UnitTotal > 1 ? itemSchedules.Count() : s.OrderItem.Quantity,
-                    TahiStartTime = s.TahiStartTime,
+                    Quantity = schedule is { UnitTotal: > 1 } ? item.OrderItemSchedules.Count : item.Quantity,
+                    TahiStartTime = tahi,
                     CustomerName = order.CustomerName,
                     FacebookName = order.FacebookName,
                     Source = order.Source,
@@ -491,14 +501,18 @@ namespace LechonSystem.Api.Services
                     TargetDeliveryTime = order.TargetDeliveryTime ?? DateTime.MinValue,
                     RiderDepartureTime = order.RiderDepartureTime,
                     IsTrustedCustomer = order.IsTrustedCustomer,
-                    IsRushDefrost = isRush,
+                    IsRushDefrost = schedule != null && order.CreatedAt >= rushCutoff,
+                    IsDraft = order.IsDraft,
+                    HasNoDownpayment = order.Downpayment <= 0m,
+                    HasScheduledTahi = schedule != null,
+                    IsTimeTbd = order.IsTimeTbd,
                     Fulfillment = (int)order.Fulfillment,
                     DeliveryAddress = order.DeliveryAddress ?? string.Empty,
                     GrandTotal = order.GrandTotal,
                     Downpayment = order.Downpayment,
                     BalanceDue = order.GrandTotal - order.Downpayment
                 };
-            }).ToList();
+            }).OrderByDescending(item => item.HasScheduledTahi).ThenBy(item => item.TahiStartTime).ToList();
         }
 
         public async Task<List<RenegotiationTaskDto>> GetRenegotiationTasksAsync()

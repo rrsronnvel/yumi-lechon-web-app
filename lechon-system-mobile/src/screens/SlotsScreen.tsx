@@ -22,6 +22,8 @@ import {
   formatHourPillLabel,
   formatShortMonthDay,
   formatSlotsHeaderDate,
+  getCalendarSlotAvailability,
+  getDaySlotPitAvailability,
   getNextOpenHint,
   getQuickDateChips,
   getVisibleHourlyLoads,
@@ -99,11 +101,12 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
         whole: dayVolumeEntry.wholeHeadsCount,
         bellies: dayVolumeEntry.bellyCount,
         drafts: dayVolumeEntry.draftCount,
+        timeTbd: dayVolumeEntry.timeTbdCount ?? 0,
       };
     }
     const whole = batches.reduce((sum, batch) => sum + (batch.wholeCount ?? 0), 0);
     const bellies = batches.reduce((sum, batch) => sum + (batch.bellyCount ?? 0), 0);
-    return { whole, bellies, drafts: 0 };
+    return { whole, bellies, drafts: 0, timeTbd: 0 };
   }, [batches, dayVolumeEntry]);
 
   const maxBranchPits = dayData?.branch.totalPits ?? batches[0]?.maxPits ?? 14;
@@ -295,9 +298,14 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
             <View style={styles.volumeStrip}>
               <Text style={styles.volumeMainText}>
                 {volumeCounts.whole} Whole · {volumeCounts.bellies}{' '}
-                {volumeCounts.bellies === 1 ? 'Belly' : 'Bellies'} · {volumeCounts.drafts}{' '}
-                {volumeCounts.drafts === 1 ? 'Draft' : 'Drafts'}
+                {volumeCounts.bellies === 1 ? 'Belly' : 'Bellies'}
+                {volumeCounts.drafts > 0 && ` (incl. ${volumeCounts.drafts} draft${volumeCounts.drafts === 1 ? '' : 's'})`}
               </Text>
+              {volumeCounts.timeTbd > 0 && (
+                <Text style={styles.timeTbdNote}>
+                  +{volumeCounts.timeTbd} Time TBD draft{volumeCounts.timeTbd === 1 ? '' : 's'} counted in day total (no wave assigned yet)
+                </Text>
+              )}
               <View style={styles.volumeMetaRow}>
                 <View
                   style={[
@@ -377,6 +385,7 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
             ) : (
               <View style={styles.slotsList}>
                 {batches.map((batch) => {
+                  const pits = getDaySlotPitAvailability(batch);
                   const evaluation = evaluateBatchForSizeFilter(
                     batch,
                     dayData,
@@ -445,10 +454,11 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
                       </View>
 
                       <Text style={styles.slotPitsHeadline}>
-                        <Text style={styles.slotPitsBold}>{evaluation.pitsFree} pits left</Text>
+                        <Text style={[styles.slotPitsBold, pits.remaining === 0 && styles.calSlotChipTextFull,
+                          pits.remaining > 0 && pits.remaining <= 2 && styles.calSlotChipTextLimited]}>{pits.label}</Text>
                         <Text style={styles.slotPitsSub}>
                           {' '}
-                          ({evaluation.usedPits}/{evaluation.maxPits} used)
+                          ({pits.bookedLabel})
                         </Text>
                       </Text>
 
@@ -747,10 +757,9 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
                   <Text style={styles.selectedDayMeta}>
                     {selectedCalendarDay.wholeHeadsCount} Whole · {selectedCalendarDay.bellyCount}{' '}
                     {selectedCalendarDay.bellyCount === 1 ? 'Belly' : 'Bellies'}
-                    {selectedCalendarDay.draftCount > 0
-                      ? ` · ${selectedCalendarDay.draftCount} ${selectedCalendarDay.draftCount === 1 ? 'Draft' : 'Drafts'}`
-                      : ''}
                     {` · ${selectedCalendarDay.orderCount} ${selectedCalendarDay.orderCount === 1 ? 'order' : 'orders'}`}
+                    {selectedCalendarDay.draftCount > 0 &&
+                      ` (incl. ${selectedCalendarDay.draftCount} draft${selectedCalendarDay.draftCount === 1 ? '' : 's'})`}
                   </Text>
                 </View>
 
@@ -758,39 +767,44 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
                   <View style={styles.selectedSection}>
                     <Text style={styles.selectedSectionHeading}>SLOT AVAILABILITY</Text>
                     <View style={styles.wrapChips}>
-                      {selectedCalendarDay.slotStatuses.map((slot, idx) => (
-                        <View
-                          key={`${slot.label}-${idx}`}
-                          style={[
-                            styles.calSlotChip,
-                            slot.status === 'open' && styles.calSlotChipOpen,
-                            slot.status === 'limited' && styles.calSlotChipLimited,
-                            slot.status === 'full' && styles.calSlotChipFull,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.calSlotChipText,
-                              slot.status === 'open' && styles.calSlotChipTextOpen,
-                              slot.status === 'limited' && styles.calSlotChipTextLimited,
-                              slot.status === 'full' && styles.calSlotChipTextFull,
-                            ]}
-                          >
-                            {slot.label} · {slot.status.toUpperCase()}
-                            {slot.peakOvenEnabled
-                              ? ` · ♨️ Oven ${slot.ovenUsedBellies}/${slot.ovenCapacityBellies}`
-                              : ''}
-                          </Text>
-                        </View>
-                      ))}
+                      {selectedCalendarDay.slotStatuses.map((slot) => {
+                        const availability = getCalendarSlotAvailability(slot);
+                        return (
+                          <View key={slot.label} style={styles.wrapChips}>
+                            <View style={[
+                              styles.calSlotChip,
+                              availability.status === 'open' && styles.calSlotChipOpen,
+                              availability.status === 'limited' && styles.calSlotChipLimited,
+                              availability.status === 'full' && styles.calSlotChipFull,
+                            ]}>
+                              <Text style={[
+                                styles.calSlotChipText,
+                                availability.status === 'open' && styles.calSlotChipTextOpen,
+                                availability.status === 'limited' && styles.calSlotChipTextLimited,
+                                availability.status === 'full' && styles.calSlotChipTextFull,
+                              ]}>{availability.label}</Text>
+                            </View>
+                            {availability.ovenLabel && (
+                              <View style={styles.ovenBadge}>
+                                <Text style={styles.ovenBadgeText}>{availability.ovenLabel}</Text>
+                              </View>
+                            )}
+                          </View>
+                        );
+                      })}
                     </View>
                   </View>
+                )}
+                {(selectedCalendarDay.timeTbdCount ?? 0) > 0 && (
+                  <Text style={styles.timeTbdNote}>
+                    +{selectedCalendarDay.timeTbdCount} Time TBD draft{selectedCalendarDay.timeTbdCount === 1 ? '' : 's'} counted in day total (no wave assigned yet)
+                  </Text>
                 )}
 
                 {selectedCalendarDay.wholeHeadsCount === 0 &&
                 selectedCalendarDay.bellyCount === 0 ? (
                   <Text style={styles.emptySizesText}>
-                    No committed whole lechon or belly orders on this date.
+                    No whole lechon or belly orders on this date.
                   </Text>
                 ) : (
                   <View style={styles.selectedSection}>
@@ -872,6 +886,7 @@ export default function SlotsScreen({ isActive = true, onBookSlot }: SlotsScreen
 }
 
 const styles = StyleSheet.create({
+  timeTbdNote: { color: '#92400E', fontSize: 11, fontWeight: '600' },
   screen: {
     flex: 1,
     backgroundColor: '#FAF6F4',
