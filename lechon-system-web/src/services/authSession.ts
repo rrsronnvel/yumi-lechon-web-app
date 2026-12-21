@@ -5,6 +5,8 @@ export const AUTH_SESSION_CHANGED_EVENT = "lechon-auth-session-changed";
 
 const SESSION_RECORD_PREFIX = `${ACTIVE_SESSION_STORAGE_KEY}:`;
 const REJECTED_SESSION = "rejected";
+const DEFAULT_TTL_MS = 12 * 60 * 60 * 1000;
+const LEGACY_EXPIRY_GRACE_MS = 24 * 60 * 60 * 1000;
 
 export interface UserProfile {
   id?: number;
@@ -17,11 +19,14 @@ export interface UserProfile {
 interface AuthSession {
   token: string;
   user: UserProfile;
+  signedInAtLocalMs?: number;
+  ttlMs?: number;
 }
 
 interface AuthState {
   session: AuthSession | null;
   rejectedByServer: boolean;
+  expiredLocally?: boolean;
 }
 
 function decodeJwtPart(part: string) {
@@ -29,20 +34,21 @@ function decodeJwtPart(part: string) {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 }
 
-function hasJwtFormat(token: string): boolean {
+function readJwtTiming(token: string): { exp: number; iat?: number } | null {
   const parts = token.split(".");
   if (parts.length !== 3 || !parts.every((part) => /^[A-Za-z0-9_-]+$/.test(part) && part.length % 4 !== 1)) {
-    return false;
+    return null;
   }
 
   try {
     const header = decodeJwtPart(parts[0]);
     const payload = decodeJwtPart(parts[1]);
-    // The API validates the JWT lifetime against its own clock.
     return typeof header?.alg === "string" && !!header.alg && header.alg.toLowerCase() !== "none" &&
-      typeof payload?.exp === "number" && Number.isFinite(payload.exp * 1000);
+      typeof payload?.exp === "number" && Number.isFinite(payload.exp * 1000)
+      ? { exp: payload.exp, iat: typeof payload.iat === "number" ? payload.iat : undefined }
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -63,13 +69,9 @@ function parseStoredJson<T>(value: string | null): T | null {
   }
 }
 
-function validateSession(token: unknown, user: UserProfile | null): AuthSession | null {
-  if (typeof token === "string" && hasJwtFormat(token) && user &&
-      typeof user.username === "string" && user.username &&
-      typeof user.fullName === "string" && typeof user.role === "string" && user.role) {
-    return { token, user };
-  }
-  return null;
+function hasValidProfile(user?: UserProfile | null): boolean {
+  return Boolean(user && typeof user.username === "string" && user.username &&
+    typeof user.fullName === "string" && typeof user.role === "string" && user.role);
 }
 
 export function readAuthState(storage: Storage = localStorage): AuthState {
@@ -85,7 +87,25 @@ export function readAuthState(storage: Storage = localStorage): AuthState {
   const stored = activeSignature === null
     ? { token: legacyToken, user: parseStoredJson<UserProfile>(legacyProfile) }
     : parseStoredJson<AuthSession>(record);
-  return { session: validateSession(stored?.token, stored?.user ?? null), rejectedByServer: false };
+  const timing = typeof stored?.token === "string" ? readJwtTiming(stored.token) : null;
+  if (!stored?.token || !timing || !hasValidProfile(stored.user)) {
+    return { session: null, rejectedByServer: false };
+  }
+
+  const { token, user, signedInAtLocalMs, ttlMs } = stored as AuthSession;
+  const now = Date.now();
+  const expired = signedInAtLocalMs !== undefined && Number.isFinite(signedInAtLocalMs) &&
+    ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0
+    ? now - signedInAtLocalMs >= Math.max(0, ttlMs - 30_000)
+    : now - timing.exp * 1000 > LEGACY_EXPIRY_GRACE_MS;
+  if (expired) {
+    // Remove only the record read by this tab. Keep the pointer as a tombstone.
+    if (activeSignature) storage.removeItem(SESSION_RECORD_PREFIX + activeSignature);
+    else if (storage.getItem(TOKEN_STORAGE_KEY) === token) clearLegacySession(storage);
+    return { session: null, rejectedByServer: false, expiredLocally: true };
+  }
+
+  return { session: { token, user, signedInAtLocalMs, ttlMs }, rejectedByServer: false };
 }
 
 export function readAuthSession(storage: Storage = localStorage): AuthSession | null {
@@ -98,19 +118,37 @@ function clearLegacySession(storage: Storage) {
 }
 
 export function saveAuthSession(token: string, user: UserProfile, storage: Storage = localStorage) {
-  const session = validateSession(token, user);
-  if (!session) throw new Error("The server returned an invalid shift session.");
+  const timing = readJwtTiming(token);
+  if (!timing || !hasValidProfile(user)) throw new Error("The server returned an invalid shift session.");
+
+  const lifetime = timing.iat === undefined ? DEFAULT_TTL_MS : (timing.exp - timing.iat) * 1000;
+  const session: AuthSession = {
+    token, user, signedInAtLocalMs: Date.now(),
+    ttlMs: Number.isFinite(lifetime) && lifetime > 0 ? lifetime : DEFAULT_TTL_MS,
+  };
 
   const previousToken = storage.getItem(TOKEN_STORAGE_KEY);
   const previousSignature = storage.getItem(ACTIVE_SESSION_STORAGE_KEY) ??
     (previousToken ? tokenSignature(previousToken) : null);
-  const signature = tokenSignature(token);
+  const signature = tokenSignature(session.token);
   storage.setItem(SESSION_RECORD_PREFIX + signature, JSON.stringify(session));
   storage.setItem(ACTIVE_SESSION_STORAGE_KEY, signature);
   if (previousSignature && previousSignature !== signature) {
     storage.removeItem(SESSION_RECORD_PREFIX + previousSignature);
   }
   clearLegacySession(storage);
+}
+
+export function updateAuthSessionUser(token: string, user: UserProfile, storage: Storage = localStorage) {
+  const current = readAuthSession(storage);
+  if (current?.token !== token) return;
+  // Upgrade legacy storage without assigning a new lifetime to an old token.
+  const signature = tokenSignature(token);
+  storage.setItem(SESSION_RECORD_PREFIX + signature, JSON.stringify({ ...current, user }));
+  if (storage.getItem(ACTIVE_SESSION_STORAGE_KEY) === null && storage.getItem(TOKEN_STORAGE_KEY) === token) {
+    storage.setItem(ACTIVE_SESSION_STORAGE_KEY, signature);
+    clearLegacySession(storage);
+  }
 }
 
 export function clearAuthSession(storage: Storage = localStorage) {
@@ -120,7 +158,9 @@ export function clearAuthSession(storage: Storage = localStorage) {
 }
 
 export function rejectAuthSession(requestToken: string, storage: Storage = localStorage): boolean {
-  if (readAuthSession(storage)?.token !== requestToken) return false;
+  const state = readAuthState(storage);
+  if (state.expiredLocally) return true;
+  if (state.session?.token !== requestToken) return false;
 
   // Invalidate the request token's record so a concurrent login keeps its own record.
   storage.setItem(SESSION_RECORD_PREFIX + tokenSignature(requestToken), REJECTED_SESSION);

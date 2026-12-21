@@ -59,6 +59,8 @@ import {
 } from '../utils/deliveryDateWarnings';
 import PaymentChannelPills from '../components/orders/PaymentChannelPills';
 import KitchenCapacityField from '../components/orders/KitchenCapacityField';
+import { ScheduleGuardWarning, confirmScheduleWarning } from '../components/orders/ScheduleGuardWarning';
+import { getScheduleWarning } from '../utils/scheduleGuardHelper';
 import { useAuth } from '../context/AuthContext';
 import { useKitchenCapacity, type KitchenBatch } from '../hooks/useKitchenCapacity';
 import { getKitchenBatchSlot, getKitchenTiming, type CapacitySlot } from '../utils/kitchenCapacity';
@@ -240,6 +242,11 @@ export default function PosScreen({ onNavigateToOrders, prefillSlot }: PosScreen
     capacityDate, to24HourTime(targetTime, targetPeriod),
     to24HourTime(riderDepartureTimeStr, riderDeparturePeriod), fulfillment,
   );
+  const scheduleWarning = getScheduleWarning({
+    targetDeliveryTime: capacityTiming?.targetTime,
+    riderDepartureTime: isNonLechonMode ? null : capacityTiming?.riderDepartureTime,
+    isTimeTbd, fulfillment,
+  });
   const capacityEnabled = !isEffectiveDraft && !isNonLechonMode;
   const capacity = useKitchenCapacity({
     enabled: capacityEnabled, isOwner, date: capacityDate, timing: capacityTiming,
@@ -1652,6 +1659,8 @@ export default function PosScreen({ onNavigateToOrders, prefillSlot }: PosScreen
       if (!shouldContinue) return;
     }
 
+    if (scheduleWarning.hasWarning && !await confirmScheduleWarning(scheduleWarning)) return;
+
     const formattedItems = cartItems.map((item) => ({
       itemCategoryId: item.itemCategoryId,
       quantity: item.quantity,
@@ -2528,6 +2537,10 @@ export default function PosScreen({ onNavigateToOrders, prefillSlot }: PosScreen
             )}
           </View>}
 
+          <ScheduleGuardWarning warning={scheduleWarning} onSwitch={(fix) => applyCapacitySlot({
+            targetTime: fix.targetDeliveryTime, riderDepartureTime: fix.riderDepartureTime,
+            date: fix.targetDeliveryTime.slice(0, 10), batchCode: null, label: fix.label,
+          })} />
           {capacityEnabled && <KitchenCapacityField
             capacity={capacity}
             isOwner={isOwner}

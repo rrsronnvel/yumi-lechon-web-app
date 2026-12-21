@@ -43,12 +43,13 @@ import {
   replaceDeliveryDateYear,
   setDeliveryDateToPhilippineToday,
   shiftRelatedScheduleWithTargetDate,
-  syncDatePart,
 } from "@/utils/dateNormalizer";
 import FreebiesSelector from "./FreebiesSelector";
 import PromoPackageSelector from "./PromoPackageSelector";
 import type { PromoPackage } from "@/hooks/usePromos";
 import { KitchenCapacityGuard } from "./KitchenCapacityGuard";
+import { ScheduleGuardWarning } from "./ScheduleGuardWarning";
+import { getScheduleWarning } from "@/utils/scheduleGuardHelper";
 import type { PaymentChannel } from "./PaymentChannelPills";
 import {
   applyPromoCustomCounts,
@@ -550,9 +551,16 @@ export default function EditOrderForm({
       ? [{ itemCategoryId, quantity, orderItemId: Number(item.id) || 0, fulfilledItemCategoryId: Number(item.fulfilledItemCategoryId) || null }]
       : [];
   });
+  const departureTime = form.watch("riderDepartureTime");
+  const scheduleWarning = getScheduleWarning({
+    targetDeliveryTime,
+    riderDepartureTime: isNonLechonMode ? null : getCapacityDepartureTime(targetDeliveryTime ?? "", departureTime, Number(fulfillment)),
+    isTimeTbd: watchedIsTimeTbd,
+    fulfillment,
+  });
   const capacity = useKitchenCapacityBooking({
     targetTime: targetDeliveryTime ?? "",
-    riderDepartureTime: form.watch("riderDepartureTime"),
+    riderDepartureTime: departureTime,
     fulfillment: Number(fulfillment),
     items: capacityItems,
     isDraft: Boolean(form.watch("isDraft") || watchedIsTimeTbd),
@@ -1037,15 +1045,7 @@ export default function EditOrderForm({
     const fulfillmentNum = Number(data.fulfillment);
 
     data.targetDeliveryTime = normalizedTargetDeliveryTime;
-    data.riderDepartureTime =
-      normalizedTargetDeliveryTime && normalizedRiderDepartureTime
-        ? fulfillmentNum === 2
-          ? normalizedRiderDepartureTime
-          : syncDatePart(
-            normalizedRiderDepartureTime,
-            normalizedTargetDeliveryTime.slice(0, 10),
-          )
-        : normalizedRiderDepartureTime;
+    data.riderDepartureTime = normalizedRiderDepartureTime;
     const isDraft = Boolean(form.watch("isDraft") || form.watch("isTimeTbd"));
     const validLechonItems = (data.items || []).flatMap((item: any) => {
       const itemCategoryId = Number(item.itemCategoryId);
@@ -1245,6 +1245,11 @@ export default function EditOrderForm({
       : data.isTimeTbd || isNonLechonMode
         ? null
         : getCapacityDepartureTime(data.targetDeliveryTime ?? "", data.riderDepartureTime, fulfillmentNum) || null;
+    const scheduleCheck = getScheduleWarning({
+      ...data,
+      riderDepartureTime: formatLocalDateTimeInput(effectiveRiderDeparture),
+    });
+    if (scheduleCheck.hasWarning && !window.confirm(scheduleCheck.confirmation)) return;
 
     const primaryPhone = (data.contactNumber || "").split(",")[0].trim();
     const secondaryPhone =
@@ -1839,6 +1844,10 @@ export default function EditOrderForm({
               )}
             />}
 
+            {scheduleWarning.hasWarning && <div className="sm:col-span-2">
+              <ScheduleGuardWarning warning={scheduleWarning} onSwitch={(fix) =>
+                applyCapacitySlot(fix.targetDeliveryTime, isNonLechonMode ? "" : fix.riderDepartureTime)} />
+            </div>}
             {capacity.enabled && <div className="sm:col-span-2">
               <KitchenCapacityGuard capacity={capacity} onScheduleChange={applyCapacitySlot} />
             </div>}

@@ -6,6 +6,11 @@
 
 ---
 
+## December 21, 2026 Shift sign-in and schedule checks
+
+- Web checks elapsed local shift time before protected routes mount. Fresh logins derive the lifetime from JWT timestamps and store the device sign-in time synchronously. Older tokens qualify for silent cleanup after a 24-hour grace period.
+- Web and Mobile POS and Edit flag 11:00 PM through 4:59 AM and earlier-day Delivery departures. The 10 PM hour and Time TBD stay quiet. The AM/PM action preserves the date and departure gap. Staff can confirm and save unusual schedules.
+
 ## December 21, 2026 Draft-aware planning and rider assignment
 
 - Defrost includes dated drafts and zero-deposit bookings. Web and Mobile display **DRAFT** and mark the copied Messenger lines. The calendar counts both timed and Time TBD drafts in day totals. Only timed drafts reserve capacity and receive backward roast schedules.

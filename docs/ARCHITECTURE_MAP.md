@@ -1,5 +1,10 @@
 # Codebase Architecture Map
 
+### December 21 Shift sign-in and schedule checks
+
+- Web `services/authSession.ts` stores the local sign-in timestamp and token lifetime in the active session record. The first auth read removes expired credentials with a 30-second buffer. Cashier permission refreshes retain the original lifetime.
+- Both clients use `utils/scheduleGuardHelper.ts` for the same wall-clock cutoffs, previous-day comparison and AM/PM flip. POS and Edit use the effective departure schedule for their banner and pre-save confirmation.
+
 ### December 21 Draft-aware planning and rider assignment
 
 - `OrderService` and `SchedulingService` synchronize timed draft roast units. `OrderScheduleStartupRepair` backfills missing units under the kitchen lock during database startup. `KitchenCapacityService` includes timed drafts in wave and hourly workloads. The legacy kitchen roster and `LiveFloorService` use the confirmed-only scheduling projection, including confirmed-only Peak Oven and pole allocation.

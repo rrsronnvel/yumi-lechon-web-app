@@ -37,6 +37,8 @@ import FreebiesSelector from './FreebiesSelector';
 import { AssistedByAdminField } from './AssistedByAdminField';
 import PromoPackageSelector from './PromoPackageSelector';
 import KitchenCapacityField from './KitchenCapacityField';
+import { ScheduleGuardWarning, confirmScheduleWarning } from './ScheduleGuardWarning';
+import { getScheduleWarning } from '../../utils/scheduleGuardHelper';
 import { parsePromoItems, PromoPackageDto, usePromosForDate } from '../../hooks/usePromos';
 import {
   isStorePickupAddressPlaceholder,
@@ -204,7 +206,7 @@ export default function EditOrderModal({
   const freebiesEdited = useRef(false);
   const promoEdited = useRef(false);
   const targetEdited = useRef(false);
-  const departureEdited = useRef(false);
+  const [departureEdited, setDepartureEdited] = useState(false);
   const assistedByAdminEdited = useRef(false);
   const [isDraft, setIsDraft] = useState(false);
   const [isTimeTbd, setIsTimeTbd] = useState(false);
@@ -216,6 +218,13 @@ export default function EditOrderModal({
     capacityDate, to24HourTime(targetTime, targetPeriod),
     to24HourTime(riderDepartureTimeStr, riderDeparturePeriod), fulfillment,
   );
+  const scheduleWarning = getScheduleWarning({
+    targetDeliveryTime: capacityTiming?.targetTime,
+    riderDepartureTime: isNonLechonMode ? null : departureEdited
+      ? capacityTiming?.riderDepartureTime
+      : order?.riderDepartureTime,
+    isTimeTbd, fulfillment,
+  });
   const capacityEnabled = visible && Boolean(order) && !isEffectiveDraft && !isNonLechonMode;
   const capacity = useKitchenCapacity({
     enabled: capacityEnabled, isOwner, date: capacityDate, timing: capacityTiming,
@@ -225,7 +234,7 @@ export default function EditOrderModal({
 
   const applyCapacitySlot = (slot: CapacitySlot) => {
     targetEdited.current = true;
-    departureEdited.current = true;
+    setDepartureEdited(true);
     const nextTarget = to12HourParts(slot.targetTime.slice(11, 16));
     const nextDeparture = to12HourParts(slot.riderDepartureTime.slice(11, 16));
     setTargetDate(slot.date);
@@ -308,7 +317,7 @@ export default function EditOrderModal({
     freebiesEdited.current = false;
     promoEdited.current = false;
     targetEdited.current = false;
-    departureEdited.current = false;
+    setDepartureEdited(false);
     assistedByAdminEdited.current = false;
 
     setValidationError(null);
@@ -506,7 +515,7 @@ export default function EditOrderModal({
     const isoTarget = `${targetDate.trim()}T${targetTime24}:00`;
     const parsedTarget = new Date(isoTarget);
     if (!isNaN(parsedTarget.getTime())) {
-      departureEdited.current = true;
+      setDepartureEdited(true);
       const nudged = new Date(parsedTarget.getTime() + offsetMinutes * 60 * 1000);
       const departureParts = to12HourParts(formatLocalHM(nudged));
       setRiderDepartureTimeStr(departureParts.time);
@@ -516,7 +525,7 @@ export default function EditOrderModal({
 
   const handleSelectFulfillment = (mode: number) => {
     if (mode === fulfillment) return;
-    departureEdited.current = true;
+    setDepartureEdited(true);
     setFulfillment(mode);
     if ((mode === 1 || mode === 2) && isStorePickupAddressPlaceholder(deliveryAddress)) {
       setDeliveryAddress('');
@@ -543,7 +552,7 @@ export default function EditOrderModal({
 
   const handleTargetChange = (date: string, time: string, period: Meridiem) => {
     targetEdited.current = true;
-    departureEdited.current = true;
+    setDepartureEdited(true);
     capacity.selectBatch(null);
     setTargetDate(date);
     setTargetTime(time);
@@ -722,7 +731,7 @@ export default function EditOrderModal({
   const handleOrderTypeChange = (nonLechon: boolean) => {
     if (isNonLechonMode === nonLechon) return;
     setIsNonLechonMode(nonLechon);
-    departureEdited.current = true;
+    setDepartureEdited(true);
     if (!nonLechon) {
       setActiveCategoryFilter('whole');
       return;
@@ -1297,6 +1306,8 @@ export default function EditOrderModal({
       if (!shouldContinue) return;
     }
 
+    if (scheduleWarning.hasWarning && !await confirmScheduleWarning(scheduleWarning)) return;
+
     const resolvedAddress =
       sanitizeAddressForFulfillment(trimmedAddress, fulfillment) ||
       (fulfillment === 0 ? 'Store Pickup' : '');
@@ -1338,7 +1349,7 @@ export default function EditOrderModal({
         landmark: landmark.trim() || undefined,
         remarks: remarks.trim(),
         targetDeliveryTime: targetEdited.current ? isoTargetTime : order.targetDeliveryTime ?? null,
-        riderDepartureTime: departureEdited.current ? isoDepartureTime : order.riderDepartureTime ?? null,
+        riderDepartureTime: departureEdited ? isoDepartureTime : order.riderDepartureTime ?? null,
         fulfillment,
         price: isNonLechonMode ? cartSubtotal : roastSubtotal,
         addOns: addOnsSummaryText || undefined,
@@ -1822,7 +1833,7 @@ export default function EditOrderModal({
                   value={isTimeTbd}
                   onValueChange={(value) => {
                     targetEdited.current = true;
-                    departureEdited.current = true;
+                    setDepartureEdited(true);
                     setIsTimeTbd(value);
                     if (value) {
                       setIsDraft(true);
@@ -1937,7 +1948,7 @@ export default function EditOrderModal({
                   editable={fulfillment !== 0 && !isTimeTbd}
                   value={riderDepartureTimeStr}
                   onChangeText={(value) => {
-                    departureEdited.current = true;
+                    setDepartureEdited(true);
                     setRiderDepartureTimeStr(value);
                   }}
                   placeholder={isTimeTbd ? 'TBD' : '11:00'}
@@ -1952,7 +1963,7 @@ export default function EditOrderModal({
                         disabled={fulfillment === 0}
                         style={[styles.meridiemButton, activePeriod === period && styles.meridiemButtonActive]}
                         onPress={() => {
-                          departureEdited.current = true;
+                          setDepartureEdited(true);
                           setRiderDeparturePeriod(period);
                         }}
                       >
@@ -1977,6 +1988,10 @@ export default function EditOrderModal({
               )}
             </View>}
 
+            <ScheduleGuardWarning warning={scheduleWarning} onSwitch={(fix) => applyCapacitySlot({
+              targetTime: fix.targetDeliveryTime, riderDepartureTime: fix.riderDepartureTime,
+              date: fix.targetDeliveryTime.slice(0, 10), batchCode: null, label: fix.label,
+            })} />
             {capacityEnabled && <KitchenCapacityField
               capacity={capacity}
               isOwner={isOwner}

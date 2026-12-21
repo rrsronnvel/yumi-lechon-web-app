@@ -15,6 +15,7 @@ import {
   isAuthStorageKey,
   readAuthState,
   saveAuthSession,
+  updateAuthSessionUser,
   type UserProfile,
 } from "@/services/authSession";
 export type { UserProfile } from "@/services/authSession";
@@ -99,7 +100,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const current = readAuthState().session;
         if (!controller.signal.aborted && current?.token === token &&
             current.user.canAssignRiders !== data.canAssignRiders) {
-          saveAuthSession(token, { ...current.user, canAssignRiders: data.canAssignRiders });
+          updateAuthSessionUser(token, { ...current.user, canAssignRiders: data.canAssignRiders });
           syncSession();
         }
       } catch {

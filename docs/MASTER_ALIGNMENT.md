@@ -8,6 +8,11 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 21 Shift sign-in and schedule checks
+
+- Web expires stored shifts before opening the Dashboard using elapsed device time and the JWT's own lifetime. This gives clock-skewed tablets a full shift after sign-in. Legacy tokens get a 24-hour grace period beyond the JWT expiry before silent cleanup, and a server rejection of the active session still shows the sign-in message.
+- Web and Mobile POS and Edit flag scheduled times from 11:00 PM through 4:59 AM and Delivery departures on an earlier calendar date. The 10 PM hour is a normal evening window. Time TBD skips the check. The quick fix flips the target on the same date and carries the departure offset forward. Staff can confirm an intentional overnight booking before saving.
+
 ### December 21 Draft-aware planning and rider assignment
 
 - The defrost roster includes dated Whole Lechon and Belly from active drafts and bookings with zero downpayment. The fulfilled category and custom weight take precedence. Scheduled items follow their Philippine Tahi date. Dated orders without a Tahi clock appear on their delivery date with a **Time TBD** prep label. Web and Mobile mark draft rows **DRAFT** and append `(Draft)` in Messenger copy.

@@ -82,7 +82,7 @@ function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: str
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-it("books Precy Reyes with the correct promo totals and shows a copyable success dialog", async () => {
+it("corrects a midnight booking, keeps Precy Reyes's promo totals, and shows a copyable success dialog", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   notifyManager.setScheduler((cb) => cb());
   const jwt = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 60 })).replace(/=+$/, "");
@@ -172,10 +172,29 @@ it("books Precy Reyes with the correct promo totals and shows a copyable success
     await act(async () => setInputValue(container.querySelector<HTMLTextAreaElement>('[name="remarks"]')!, "Kitchen-only prep note"));
 
     const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const [target, departure] = container.querySelectorAll<HTMLInputElement>('input[type="datetime-local"]');
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await act(async () => setInputValue(target, "2099-12-26T22:59"));
+    expect(target.value).toBe("2099-12-26T22:59");
+    expect(container.textContent).not.toContain("AM/PM CHECK");
+    await act(async () => setInputValue(target, "2099-12-26T00:00"));
+    await act(async () => setInputValue(departure, "2099-12-25T23:30"));
+    expect(container.textContent).toContain("previous day (Dec 25, 11:30 PM");
+    await act(async () => submitBtn.click());
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Dec 25, 11:30 PM"));
+    expect(postOrder).not.toHaveBeenCalled();
+
+    const flip = [...container.querySelectorAll("button")].find(button => button.textContent?.includes("Switch to 12:00 PM (Noon)"))!;
+    await act(async () => flip.click());
+    expect(target.value).toBe("2099-12-26T12:00");
+    expect(departure.value).toBe("2099-12-26T11:30");
     await act(async () => submitBtn.click());
 
     await act(async () => vi.waitFor(() => expect(postOrder).toHaveBeenCalled()));
     const submitted = postOrder.mock.calls[0][0];
+    expect(submitted.targetDeliveryTime).toBe("2099-12-26T12:00");
+    expect(submitted.riderDepartureTime).toBe("2099-12-26T11:30");
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(submitted.promoPackageCode).toBe("MIXED_SPLIT");
     expect(submitted.discount).toBe(2400);
     expect(submitted.grandTotal).toBe(24925);
@@ -219,6 +238,7 @@ it("books Precy Reyes with the correct promo totals and shows a copyable success
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
     notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
 });
