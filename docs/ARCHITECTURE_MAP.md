@@ -1,5 +1,10 @@
 # Codebase Architecture Map
 
+### December 22 Isolated Shift & Tahi Planner
+
+- **Backend (`Models/ShiftPlannerModels.cs`, `Data/ShiftPlannerSchema.cs`, `DTOs/ShiftPlannerDtos.cs`, `Services/ShiftPlannerService.cs`, `Controllers/ShiftPlannerController.cs`, `LechonDbContext.cs`, `Program.cs`):** Idempotent startup DDL (`ShiftPlannerSchema.InitializeAsync` under `!SkipDatabaseStartup`) creates `DispatchCrewMembers`, `DailyShiftSettings`, `DailyShiftBlocks`, and `DailyShiftAssignments`. `ShiftPlannerController` (`[Authorize(Roles = AppRoles.Dispatch)]`) exposes `GET /api/shift-planner/day`, `PUT /api/shift-planner/day/settings`, `POST /api/shift-planner/day/preset`, `POST /api/shift-planner/day/copy-from`, shift/assignment CRUD, and case-insensitive deduplicated crew CRUD. `ShiftPlannerService` combines `ISchedulingService.GetDailySheetsAsync`, `KitchenCapacityService.GetDayAsync`, and `ISchedulingService.GetFreebiesPrepSheetAsync` to compute signed-offset hourly Tahi bottlenecks, wave Tahi rollups, *Saluhan* overlaps, and per-shift workloads with zero financial fields.
+- **Web (`hooks/useShiftPlanner.ts`, `utils/shiftPlannerHelpers.ts`, `components/schedules/ShiftTahiPlannerTab.tsx`, `TahiBottleneckVisualizer.tsx`, `ShiftRosterCard.tsx`, `ShiftBlockFormModal.tsx`, `pages/DailySheetsPage.tsx`):** Mounts the `👥 Shift & Tahi` tab inside `DailySheetsPage.tsx` strictly for `roleAccess.dispatch` (`Owner`, `Admin`, `Manager`), integrating Clean View, Print/PDF, 4K PNG export, native `<dialog>` shift/copy modals, inline crew assignment/creation, and zero-peso `formatMessengerShiftSchedule` clipboard export.
+
 ### December 21 Shift sign-in and schedule checks
 
 - Web `services/authSession.ts` stores the local sign-in timestamp and token lifetime in the active session record. The first auth read removes expired credentials with a 30-second buffer. Cashier permission refreshes retain the original lifetime.

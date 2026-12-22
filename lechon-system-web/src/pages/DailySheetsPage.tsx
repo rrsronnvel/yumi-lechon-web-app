@@ -14,6 +14,7 @@ import { KitchenCapacityMonitor } from "@/components/daily-sheets/KitchenCapacit
 import { DispatchAttentionPanel } from "@/components/daily-sheets/DispatchAttentionPanel";
 import { RiderViewTab } from "@/components/daily-sheets/RiderViewTab";
 import { FreebiesPrepViewTab } from "@/components/daily-sheets/FreebiesPrepViewTab";
+import { ShiftTahiPlannerTab } from "@/components/schedules/ShiftTahiPlannerTab";
 import { StorePalutoModal } from "@/components/daily-sheets/StorePalutoModal";
 import { ExportSheetsModal } from "@/components/daily-sheets/ExportSheetsModal";
 import { Button } from "@/components/ui/button";
@@ -44,6 +45,7 @@ import {
   Sparkles,
   Truck,
   Tv,
+  Users,
   UtensilsCrossed,
 } from "lucide-react";
 
@@ -156,6 +158,7 @@ export default function DailySheetsPage() {
   const canAssignRiders = canUseRiderAssignment(user);
   const riderOnly = user?.role === "Cashier";
   const canUseLiveFloor = hasRole(user?.role, roleAccess.dispatch);
+  const canAccessShiftPlanner = hasRole(user?.role, roleAccess.dispatch);
   const [mode, setMode] = useState<"edit" | "clean" | "live">("edit");
   const [activeTab, setActiveTab] = useState<string>("kitchen");
   const [isStorePalutoOpen, setIsStorePalutoOpen] = useState(false);
@@ -183,7 +186,7 @@ export default function DailySheetsPage() {
   const { data: dailySheets } = useDailySheets(selectedDate);
   const attentionDrafts = dailySheets?.targetDate === selectedDate ? dailySheets.needsAttentionDrafts ?? [] : [];
   const peakDate = /-12-(24|25|31)$/.test(selectedDate);
-  const showCapacity = mode !== "live" && (mode === "edit" || activeTab === "kitchen" || activeTab === "oven");
+  const showCapacity = mode !== "live" && activeTab !== "shifts" && (mode === "edit" || activeTab === "kitchen" || activeTab === "oven");
   const defaultCapacity = useKitchenCapacityDay(selectedDate, undefined, showCapacity || peakDate);
   const activeBranches = defaultCapacity.data?.activeBranches ?? [];
   const alternateBranch = activeBranches.find((branch) => branch.code === selectedBranch && !branch.isDefault)?.code;
@@ -223,7 +226,10 @@ export default function DailySheetsPage() {
     if (activeTab === "oven" && (!peakDate || (capacity.data?.date === selectedDate && !showOven))) {
       setActiveTab("kitchen");
     }
-  }, [activeTab, peakDate, capacity.data?.date, selectedDate, showOven]);
+    if (activeTab === "shifts" && !canAccessShiftPlanner) {
+      setActiveTab("kitchen");
+    }
+  }, [activeTab, canAccessShiftPlanner, peakDate, capacity.data?.date, selectedDate, showOven]);
 
   const ovenProps = { rows: ovenRows, waves: ovenWaves, date: selectedDate, branch: kitchenBranch ?? "CARMONA" };
   const kitchenRows = useMemo(() => getKitchenRosterRows(
@@ -313,20 +319,33 @@ export default function DailySheetsPage() {
     }
   };
 
-  const tabSlug = activeTab === "freebies" ? "Freebies-Prep" : activeTab === "oven" ? "Oven" : activeTab;
+  const tabSlug =
+    activeTab === "freebies"
+      ? "Freebies-Prep"
+      : activeTab === "oven"
+      ? "Oven"
+      : activeTab === "shifts"
+      ? "Shift-Tahi-Planner"
+      : activeTab;
   const sheetTitle =
     activeTab === "kitchen"
       ? "Kitchen Production Roster"
-      : activeTab === "oven" ? "Peak Oven Production Roster"
+      : activeTab === "oven"
+      ? "Peak Oven Production Roster"
       : activeTab === "rider"
       ? "Rider Logistics & Settlement Manifest"
+      : activeTab === "shifts"
+      ? "Staff Shift & Tahi Schedule"
       : "Freebies & Sides Prep Sheet";
   const sheetCopyLabel =
     activeTab === "kitchen"
       ? "Roasting Pit Copy"
-      : activeTab === "oven" ? "Oven Copy · Belly Only"
+      : activeTab === "oven"
+      ? "Oven Copy · Belly Only"
       : activeTab === "rider"
       ? "Logistics Settlement Copy"
+      : activeTab === "shifts"
+      ? "Operations & Crew Roster Copy"
       : "Kitchen Prep & Packing Copy";
 
   const captureNodeToPngDownload = async (node: HTMLDivElement, fileName: string, waitForFonts = true) => {
@@ -601,6 +620,17 @@ export default function DailySheetsPage() {
                 >
                   <Gift className="h-3.5 w-3.5" /> Freebies Sheet
                 </button>}
+                {canAccessShiftPlanner && <button
+                  type="button"
+                  onClick={() => setActiveTab("shifts")}
+                  className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-bold transition-all ${
+                    activeTab === "shifts"
+                      ? "border border-stone-200 bg-white text-stone-900 shadow-xs"
+                      : "text-stone-600 hover:text-stone-900"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" /> Shift &amp; Tahi
+                </button>}
               </div>
             )}
 
@@ -799,7 +829,7 @@ export default function DailySheetsPage() {
         ) : (
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           {mode === "edit" && (
-            <TabsList className={`mx-auto mb-4 grid w-full min-w-0 max-w-4xl items-stretch ${showOven && !riderOnly ? "grid-cols-2 sm:grid-cols-4" : showOven || !riderOnly ? "grid-cols-3" : "grid-cols-2"} gap-1 rounded-xl bg-stone-200/60 p-2 sm:gap-2`}>
+            <TabsList className={`mx-auto mb-4 grid w-full min-w-0 ${showOven && canAccessShiftPlanner ? "max-w-5xl grid-cols-2 sm:grid-cols-5" : (showOven && !riderOnly) || canAccessShiftPlanner ? "max-w-4xl grid-cols-2 sm:grid-cols-4" : showOven || !riderOnly ? "max-w-4xl grid-cols-3" : "max-w-4xl grid-cols-2"} items-stretch gap-1 rounded-xl bg-stone-200/60 p-2 sm:gap-2`}>
               <TabsTrigger value="kitchen" className={dispatchTabClass}>
                 <UtensilsCrossed className="h-3.5 w-3.5" /> <span className="min-w-0">Kitchen View (Timings)</span>
               </TabsTrigger>
@@ -813,6 +843,9 @@ export default function DailySheetsPage() {
               </TabsTrigger>
               {!riderOnly && <TabsTrigger value="freebies" className={dispatchTabClass}>
                 <Gift className="h-3.5 w-3.5" /> <span className="min-w-0">🎁 Freebies & Prep Sheet</span>
+              </TabsTrigger>}
+              {canAccessShiftPlanner && <TabsTrigger value="shifts" className={dispatchTabClass}>
+                <Users className="h-3.5 w-3.5" /> <span className="min-w-0">👥 Shift &amp; Tahi</span>
               </TabsTrigger>}
             </TabsList>
           )}
@@ -854,6 +887,14 @@ export default function DailySheetsPage() {
               selectedDate={selectedDate}
               canEdit={canEditSchedule}
               onAddStorePaluto={() => setIsStorePalutoOpen(true)}
+            />
+          </TabsContent>}
+
+          {canAccessShiftPlanner && <TabsContent value="shifts" className="mt-0 focus-visible:outline-none">
+            <ShiftTahiPlannerTab
+              mode={mode}
+              selectedDate={selectedDate}
+              branch={kitchenBranch}
             />
           </TabsContent>}
         </Tabs>
@@ -903,6 +944,8 @@ export default function DailySheetsPage() {
               <OvenViewTab {...ovenProps} />
             ) : activeTab === "rider" ? (
               <RiderViewTab mode="clean" selectedDate={selectedDate} canEdit={false} riderOnly={riderOnly} />
+            ) : activeTab === "shifts" ? (
+              <ShiftTahiPlannerTab mode="clean" selectedDate={selectedDate} branch={kitchenBranch} />
             ) : (
               <FreebiesPrepViewTab mode="clean" selectedDate={selectedDate} canEdit={false} />
             )}

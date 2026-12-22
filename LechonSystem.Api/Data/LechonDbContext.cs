@@ -43,6 +43,10 @@ public class LechonDbContext : DbContext
     public DbSet<BellyPoleGroupMember> BellyPoleGroupMembers => Set<BellyPoleGroupMember>();
     public DbSet<BellyAutoGroupOptOut> BellyAutoGroupOptOuts => Set<BellyAutoGroupOptOut>();
     public DbSet<DailyFloorTagLock> DailyFloorTagLocks => Set<DailyFloorTagLock>();
+    public DbSet<DispatchCrewMember> DispatchCrewMembers => Set<DispatchCrewMember>();
+    public DbSet<DailyShiftSetting> DailyShiftSettings => Set<DailyShiftSetting>();
+    public DbSet<DailyShiftBlock> DailyShiftBlocks => Set<DailyShiftBlock>();
+    public DbSet<DailyShiftAssignment> DailyShiftAssignments => Set<DailyShiftAssignment>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -272,5 +276,38 @@ public class LechonDbContext : DbContext
         floorTagLock.HasIndex(entity => new { entity.ScheduleDate, entity.BranchId })
             .HasDatabaseName("UQ_DailyFloorTagLocks_Date_Branch")
             .IsUnique();
+
+        var dispatchCrew = modelBuilder.Entity<DispatchCrewMember>();
+        dispatchCrew.Property(entity => entity.FullName).IsUnicode().HasMaxLength(100);
+        dispatchCrew.Property(entity => entity.DefaultStation).IsUnicode().HasMaxLength(40);
+        dispatchCrew.Property(entity => entity.DefaultSubGroup).IsUnicode().HasMaxLength(40);
+
+        var shiftSetting = modelBuilder.Entity<DailyShiftSetting>();
+        shiftSetting.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        shiftSetting.HasIndex(entity => entity.ScheduleDate)
+            .HasDatabaseName("UQ_DailyShiftSettings_ScheduleDate")
+            .IsUnique();
+
+        var shiftBlock = modelBuilder.Entity<DailyShiftBlock>();
+        shiftBlock.Property(entity => entity.ScheduleDate).HasColumnType("date");
+        shiftBlock.Property(entity => entity.Label).IsUnicode().HasMaxLength(80);
+        shiftBlock.Property(entity => entity.Notes).IsUnicode().HasMaxLength(250);
+        shiftBlock.HasIndex(entity => new { entity.ScheduleDate, entity.SortOrder })
+            .HasDatabaseName("IX_DailyShiftBlocks_ScheduleDate");
+
+        var shiftAssignment = modelBuilder.Entity<DailyShiftAssignment>();
+        shiftAssignment.Property(entity => entity.Station).IsUnicode().HasMaxLength(40);
+        shiftAssignment.Property(entity => entity.SubGroup).IsUnicode().HasMaxLength(40);
+        shiftAssignment.Property(entity => entity.CustomTimeNote).IsUnicode().HasMaxLength(60);
+        shiftAssignment.HasOne(entity => entity.ShiftBlock)
+            .WithMany(block => block.Assignments)
+            .HasForeignKey(entity => entity.ShiftBlockId)
+            .OnDelete(DeleteBehavior.Cascade);
+        shiftAssignment.HasOne(entity => entity.CrewMember)
+            .WithMany()
+            .HasForeignKey(entity => entity.CrewMemberId)
+            .OnDelete(DeleteBehavior.Restrict);
+        shiftAssignment.HasIndex(entity => new { entity.ShiftBlockId, entity.Station, entity.SortOrder })
+            .HasDatabaseName("IX_DailyShiftAssignments_ShiftBlockId");
     }
 }

@@ -8,6 +8,13 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 22 Isolated Shift & Tahi Planner (Daily Dispatch)
+
+- **Strictly Isolated Dispatch Crew & Shift Roster (`DispatchCrewMembers`, `DailyShiftSettings`, `DailyShiftBlocks`, `DailyShiftAssignments`):** Lightweight dispatch-only tables (zero wage, rate, biometrics, or payroll fields) keep zero schema or naming collision with Payroll while leaving Live Kitchen Floor, TV Board, POS, and existing Daily Sheets tabs untouched.
+- **Live `Taga-Tahi` Bottleneck Visualizer:** Extracts every scheduled non-cancelled timed roast (Charcoal + Peak Oven, including timed drafts with `(incl. N drafts)`) using effective `SyncedTahiTime ?? TahiStartTime` mapped to signed minute offsets relative to `ScheduleDate 00:00` PH time (`Prev 11 PM = -60`, avoiding midnight-wrap bugs). Compares hourly workload (`default 15m/whole`, `5m/belly`, editable per date) against scheduled `Taga-Tahi` headcount across overlapping shifts (`Idle`, `Unstaffed`, `Balanced`, `Tight >85%`, `Bottleneck >100%`), provides click-to-inspect `P#` queues, and summarizes wave Tahi windows (`7 AM`..`8 PM`) for `Taga-Chop` fillings prep.
+- **Standardized 5-Station Shift Roster & Sharing:** Supports 1-click **2-Shift Peak Standard** (`Prev 11:00 PM – 9:00 AM` & `8:00 AM – 6:00/8:00 PM` with `8:00–9:00 AM` *Saluhan* overlap), **Copy From Date** (e.g., Dec 24 → Dec 31), automatic per-shift workload pills (Tahi load, peak pits/oven, freebies, orders to pack), 5 station lanes (`Taga-Chop`, `Taga-Tahi`, `Taga-Lechon [Pit 1–7 / Pit 8–14 / Oven]`, `Kitchen / Freebies`, `Taga-Pack`), instant inline crew creation/assignment, zero-peso Messenger GC text copy, Clean View, Print/PDF, and 4K PNG export.
+- **Strict Role Guard:** Available exclusively to `Owner`, `Admin`, and `Manager` (`AppRoles.Dispatch`); hidden and returns `403 Forbidden` for `Cashier` (even with `canAssignRiders = true`) and `Accountant`.
+
 ### December 21 Shift sign-in and schedule checks
 
 - Web expires stored shifts before opening the Dashboard using elapsed device time and the JWT's own lifetime. This gives clock-skewed tablets a full shift after sign-in. Legacy tokens get a 24-hour grace period beyond the JWT expiry before silent cleanup, and a server rejection of the active session still shows the sign-in message.

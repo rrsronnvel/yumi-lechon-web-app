@@ -28,6 +28,7 @@ builder.Services.AddDbContext<LechonDbContext>(options =>
 builder.Services.AddScoped<IOrderService, OrderService>();
 builder.Services.AddScoped<ISchedulingService, SchedulingService>();
 builder.Services.AddScoped<ILiveFloorService, LiveFloorService>();
+builder.Services.AddScoped<IShiftPlannerService, ShiftPlannerService>();
 builder.Services.AddScoped<SplitRiderService>();
 builder.Services.AddScoped<KitchenCapacityService>();
 builder.Services.AddScoped<IInventoryService, InventoryService>();
@@ -162,6 +163,7 @@ if (!builder.Configuration.GetValue<bool>("SkipDatabaseStartup"))
     await SplitRiderSchema.InitializeAsync(context);
     await PiggybackSchema.InitializeAsync(context);
     await LiveFloorSchema.InitializeAsync(context);
+    await ShiftPlannerSchema.InitializeAsync(context);
 
     // Additive expense-ledger schema. Every guard is idempotent so startup can
     // safely upgrade an existing database without deleting or replacing records.

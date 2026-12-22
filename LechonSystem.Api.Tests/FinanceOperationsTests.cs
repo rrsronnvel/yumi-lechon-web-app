@@ -421,6 +421,7 @@ public class FinanceOperationsTests
             builder.Services.AddScoped<KitchenCapacityService>();
             builder.Services.AddScoped<IInventoryService, InventoryService>();
             builder.Services.AddScoped<ISchedulingService, SchedulingService>();
+            builder.Services.AddScoped<IShiftPlannerService, ShiftPlannerService>();
             builder.Services.AddScoped<IDashboardService, DashboardService>();
             builder.Services.AddScoped<IUserService, UserService>();
             builder.Services.AddScoped<IAuthService, AuthService>();

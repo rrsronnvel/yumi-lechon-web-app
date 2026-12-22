@@ -6,6 +6,12 @@
 
 ---
 
+## December 22, 2026 Isolated Shift & Tahi Planner
+
+- `ShiftPlannerModels.cs`, `ShiftPlannerSchema.cs`, `ShiftPlannerService.cs`, and `ShiftPlannerController.cs` (`AppRoles.Dispatch` — `Owner,Admin,Manager` only; `403` for `Cashier` even with `CanAssignRiders` and `Accountant`) add isolated dispatch-only tables (`DispatchCrewMembers`, `DailyShiftSettings`, `DailyShiftBlocks`, `DailyShiftAssignments`) with zero payroll/peso fields and zero collision with Payroll or Live Floor/TV Board.
+- Uses signed minute offsets relative to `ScheduleDate 00:00` PH time (`Prev 11 PM = -60`) over effective `SyncedTahiTime ?? TahiStartTime` (Charcoal + Peak Oven, incl. timed drafts) to calculate hourly `Taga-Tahi` bottlenecks (`15m/whole`, `5m/belly` editable per date) across overlapping shifts, wave prep rollups (`7 AM`..`8 PM`), and per-shift workload pills.
+- `DailySheetsPage.tsx` adds the **`👥 Shift & Tahi`** tab (`ShiftTahiPlannerTab.tsx`, `TahiBottleneckVisualizer.tsx`, `ShiftRosterCard.tsx`, `ShiftBlockFormModal.tsx`) featuring 1-click **2-Shift Peak Standard** (`8:00–9:00 AM` *Saluhan* overlap), **Copy From Date**, 5 stations (`Taga-Chop`, `Taga-Tahi`, `Taga-Lechon [Pit 1–7 / Pit 8–14 / Oven]`, `Kitchen / Freebies`, `Taga-Pack`), inline `+ New Crew Name` quick-assign, zero-peso Messenger schedule copy, Clean View, Print/PDF, and 4K PNG export.
+
 ## December 21, 2026 Shift sign-in and schedule checks
 
 - Web checks elapsed local shift time before protected routes mount. Fresh logins derive the lifetime from JWT timestamps and store the device sign-in time synchronously. Older tokens qualify for silent cleanup after a 24-hour grace period.
