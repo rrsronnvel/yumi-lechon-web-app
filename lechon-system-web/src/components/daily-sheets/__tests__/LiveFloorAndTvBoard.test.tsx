@@ -380,6 +380,7 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     container.remove();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("LiveFloorControllerTab advances stages, opens Pit Picker with pole batch toggle, locks tags, and renders zero peso figures", async () => {
@@ -649,6 +650,7 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
   it("TV Board uses full-width cards through four, pins urgent tiles and advances eight compact tiles every eight seconds", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(PH_SEVEN_AM);
+    vi.stubGlobal("innerHeight", 900);
     const tahi = Array.from({ length: 4 }, (_, index) => ({
       ...sampleResponse.items[6],
       scheduleId: 800 + index,
@@ -684,6 +686,91 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     await click(packing.querySelector("button[aria-label='Resume auto-paging']")!);
     await tick(8_000);
     expect(packing.textContent).toContain("Page 1/2");
+  });
+
+  it("fits nine and ten tiles on one 1080p page and pages fifteen as ten plus five", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    vi.stubGlobal("innerHeight", 1080);
+    const tahi = packingFixtures(9).map((item) => ({
+      ...item, scheduleId: item.scheduleId + 100, floorStage: "Tahi" as const,
+    }));
+    const waiting = packingFixtures(10).map((item) => ({
+      ...item, scheduleId: item.scheduleId + 200, floorStage: "WaitingForSalang" as const,
+    }));
+    mockFloor([...packingFixtures(15), ...tahi, ...waiting]);
+    await mount(<LiveTvBoardView selectedDate={PEAK_DATE} />);
+
+    expect(tvTags(stationPanel("Tahi"))).toHaveLength(9);
+    expect(tvTags(stationPanel("WaitingForSalang"))).toHaveLength(10);
+    expect(stationPanel("Tahi").textContent).not.toContain("Page");
+    expect(stationPanel("WaitingForSalang").textContent).not.toContain("Page");
+    const packing = stationPanel("Packing");
+    expect(tvTags(packing)).toHaveLength(10);
+    expect(packing.textContent).toContain("Page 1/2");
+    await tick(8_000);
+    expect(tvTags(packing)).toEqual(["P10", "P11", "P12", "P13", "P14"]);
+    expect(packing.textContent).toContain("Page 2/2");
+    expect(tvTags(stationPanel("Tahi"))).toHaveLength(9);
+    expect(tvTags(stationPanel("WaitingForSalang"))).toHaveLength(10);
+  });
+
+  it("groups matching timers on a shared pit and pins cooked units first in a two-column timer grid", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    const pitRoasts = (pit: number, offsets: number[]) => offsets.map((minutes, index) => ({
+      ...sampleResponse.items[3],
+      scheduleId: pit * 100 + index,
+      tagCode: `P${pit * 10 + index + 1}`,
+      isBelly: true,
+      sizeName: `Belly ${index + 2}kg`,
+      poleLabel: `POLE ${pit}`,
+      assignedPitNumber: pit,
+      estimatedPullTime: new Date(PH_SEVEN_AM.getTime() + minutes * 60_000).toISOString(),
+    }));
+    mockFloor([...pitRoasts(6, [27, 27, 27]), ...pitRoasts(7, [7, -3, 25, 40])]);
+    await mount(<LiveTvBoardView selectedDate={PEAK_DATE} />);
+
+    const matching = container.querySelector('[data-tv-pit="6"]')!;
+    expect(matching.textContent).toContain("P61 · P62 · P63");
+    expect(matching.textContent?.match(/27m left/g)).toHaveLength(1);
+    expect(matching.textContent).toContain("All 3 · 27m left");
+    const staggered = container.querySelector('[data-tv-pit="7"]')!;
+    expect(staggered.textContent).toContain("P72 COOKED — PULL NOW");
+    const tiles = staggered.querySelector(".grid-cols-2")!.children;
+    expect(Array.from(tiles, (tile) => tile.getAttribute("title"))).toEqual([
+      "P72: PULL NOW +3m", "P71: 7m left", "P73: 25m left", "P74: 40m left",
+    ]);
+  });
+
+  it.each([5, 8, 9])("shows %i oven bellies in two columns and enables scrolling at nine", async (count) => {
+    const loadingOven = packingFixtures(count).map((item) => ({
+      ...item, floorStage: "Salang" as const, isPeakOvenFloor: true, sizeName: "Belly 3kg",
+    }));
+    mockFloor(loadingOven);
+    await mount(<LiveTvBoardView selectedDate={PEAK_DATE} />);
+    const oven = container.querySelector("[data-salang-oven-card]")!;
+    const grid = oven.querySelector(".grid-cols-2")!;
+    expect(grid.children).toHaveLength(count);
+    expect(grid.classList.contains("overflow-y-auto")).toBe(count >= 9);
+  });
+
+  it("keeps peso amounts out of Live View, TV packing tiles and the expanded station", async () => {
+    const packing = packingFixtures(5).map((item, index) => ({
+      ...item,
+      freebiesSummary: index === 0 ? "Option 3 (Less ₱2k)" : "2x Sarsa • 🚫 Less ₱2,000 (1p)",
+    }));
+    mockFloor(packing);
+    await mount(<><LiveFloorControllerTab selectedDate={PEAK_DATE} /><LiveTvBoardView selectedDate={PEAK_DATE} /></>);
+
+    expect(container.textContent).not.toContain("₱");
+    expect(container.querySelector("article")?.textContent).toContain("No Freebies (1× Sarsa)");
+    expect(stationPanel("Packing").textContent).toContain("No Freebies (1× Sarsa)");
+    await click(findButton(/PACKING.*⤢/)!);
+    const overlay = container.querySelector("dialog[open]")!;
+    expect(overlay.textContent).toContain("No Freebies (1× Sarsa)");
+    expect(overlay.textContent).toContain("2x Sarsa");
+    expect(overlay.innerHTML).not.toContain("₱");
   });
 
   it("expands all TV station orders, keeps cooked pits visible in the overlay and returns after 60 seconds of inactivity", async () => {

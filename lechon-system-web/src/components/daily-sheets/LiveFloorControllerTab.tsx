@@ -38,6 +38,7 @@ import {
   needsLiveFloorAction,
 } from "@/utils/liveFloorUrgency";
 import { getFloorWaveByScheduleId, getFloorWaveOptions, type WaveFilter } from "@/utils/liveFloorWaves";
+import { formatLiveFloorFreebies } from "@/utils/liveFloorFreebies";
 
 type StageFilter = "Active" | "ActionNeeded" | LiveFloorStage;
 const URGENCY_TICK_MS = 15_000;
@@ -706,6 +707,7 @@ export function LiveFloorControllerTab({
             const isWalkIn = isWalkInOrder({ source: item.source });
             const isPersonalFb = /personal\s*fb/i.test(item.source || "");
             const isBusy = stageMutation.isPending;
+            const freebies = formatLiveFloorFreebies(item.freebiesSummary);
             const urgency = urgencyById.get(item.scheduleId);
             const salangDue = urgency?.level === "due" && item.floorStage !== "Queued";
             const urgencyCardStyle = salangDue
@@ -823,9 +825,9 @@ export function LiveFloorControllerTab({
                   </div>
 
                   {/* Freebies & Remarks & Multi-unit Sibling */}
-                  {item.freebiesSummary && (
+                  {freebies && (
                     <div className="rounded-md border border-indigo-100 bg-indigo-50/70 px-2.5 py-1 text-xs font-bold text-indigo-950">
-                      🎁 {item.freebiesSummary}
+                      🎁 {freebies}
                     </div>
                   )}
                   {item.remarks && (

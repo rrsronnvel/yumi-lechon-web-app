@@ -3,6 +3,7 @@ import type { LiveFloorItem } from "@/hooks/useLiveFloor";
 import { countLiveFloorActions, getLiveFloorStageClock, type LiveFloorUrgency } from "@/utils/liveFloorUrgency";
 import { formatPhilippineTimestamp } from "@/utils/philippineTimestamp";
 import { getTvStationLayout, TV_STATION_PAGE_MS, TV_STATION_ROW_GAP_PX } from "@/utils/tvStationPaging";
+import { formatLiveFloorFreebies } from "@/utils/liveFloorFreebies";
 
 export type TvSideStation = Extract<LiveFloorItem["floorStage"], "Tahi" | "WaitingForSalang" | "Packing" | "Finished">;
 
@@ -68,10 +69,11 @@ function TvStationTile({ entry, station, compact = false, expanded = false }: {
     timeOnly: true,
     fallback: "--:--",
   });
+  const freebies = station === "Packing" ? formatLiveFloorFreebies(item.freebiesSummary) : null;
   const cue = prep
     ? item.poleLabel
     : station === "Packing"
-      ? item.freebiesSummary && `🎁 ${item.freebiesSummary}`
+      ? freebies && `🎁 ${freebies}`
       : riderLabel(item);
   const sibling = station === "Finished" ? item.orderSiblingSummary : null;
   const waitingForSiblings = item.orderFinishedOrOutUnits < item.orderTotalRoastUnits;
@@ -145,16 +147,20 @@ export function LiveTvStationPanel({ station, entries, onExpand, footer }: {
   const titleId = useId();
   const viewport = useRef<HTMLDivElement>(null);
   const [availableHeight, setAvailableHeight] = useState<number>();
+  const [viewportHeight, setViewportHeight] = useState(() => window.innerHeight);
   const [hovered, setHovered] = useState(false);
   const [manuallyPaused, setManuallyPaused] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const { compact, rowHeight, pageSize } = getTvStationLayout(entries.length, availableHeight);
+  const { compact, rowHeight, rows, pageSize } = getTvStationLayout(entries.length, availableHeight, viewportHeight);
   const pageCount = Math.max(1, Math.ceil(entries.length / pageSize));
   const page = Math.floor(elapsedMs / TV_STATION_PAGE_MS) % pageCount;
   const isPaging = pageCount > 1;
   const paused = hovered || manuallyPaused;
   const { title, empty, panel } = STATIONS[station];
   const urgentCount = countLiveFloorActions(entries.map(({ urgency }) => urgency));
+  const pageEntries = entries.slice(page * pageSize, (page + 1) * pageSize);
+  const stretch = compact && availableHeight !== undefined;
+  const gridRows = isPaging ? rows : Math.min(rows, Math.ceil(entries.length / 2));
 
   useEffect(() => {
     setElapsedMs(0);
@@ -164,12 +170,18 @@ export function LiveTvStationPanel({ station, entries, onExpand, footer }: {
     const element = viewport.current;
     if (!element || typeof ResizeObserver === "undefined") return;
     const widescreen = window.matchMedia("(min-width: 64rem)");
-    const measure = () => setAvailableHeight(widescreen.matches ? element.clientHeight : undefined);
+    const measure = () => {
+      setAvailableHeight(widescreen.matches ? element.clientHeight : undefined);
+      setViewportHeight(widescreen.matches ? window.innerHeight : 0);
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
+    measure();
+    window.addEventListener("resize", measure);
     widescreen.addEventListener("change", measure);
     return () => {
       observer.disconnect();
+      window.removeEventListener("resize", measure);
       widescreen.removeEventListener("change", measure);
     };
   }, []);
@@ -245,10 +257,14 @@ export function LiveTvStationPanel({ station, entries, onExpand, footer }: {
           <div className="py-6 text-center text-xs font-semibold text-stone-500">{empty}</div>
         ) : (
           <div
-            className={`grid ${compact ? "grid-cols-2" : "grid-cols-1"}`}
-            style={{ gridAutoRows: rowHeight, gap: TV_STATION_ROW_GAP_PX }}
+            className={`grid ${compact ? "grid-cols-2" : "grid-cols-1"} ${stretch ? "h-full" : ""}`}
+            style={{
+              gridTemplateRows: stretch ? `repeat(${gridRows}, minmax(0, 1fr))` : undefined,
+              gridAutoRows: rowHeight,
+              gap: TV_STATION_ROW_GAP_PX,
+            }}
           >
-            {entries.slice(page * pageSize, (page + 1) * pageSize).map((entry) => (
+            {pageEntries.map((entry) => (
               <TvStationTile key={entry.item.scheduleId} entry={entry} station={station} compact={compact} />
             ))}
           </div>

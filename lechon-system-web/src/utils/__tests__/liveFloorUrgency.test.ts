@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { LiveFloorStage } from "../../hooks/useLiveFloor";
 import { compareLiveFloorUrgency, countLiveFloorActions, getLiveFloorUrgency } from "../liveFloorUrgency";
-import { getTvStationLayout } from "../tvStationPaging";
 
 const date = "2026-12-24";
 const wallClock = `${date}T07:00:00`;
@@ -120,20 +119,5 @@ describe("PH Live Floor urgency", () => {
     assert.deepEqual(entries.sort(compareLiveFloorUrgency).map(({ item }) => item.tagCode), [
       "P11", "P5", "P2", "P10", "R1", "P7", "P6",
     ]);
-  });
-});
-
-describe("TV station page capacity", () => {
-  it("switches to eight two-column tiles after four cards", () => {
-    assert.equal(getTvStationLayout(4).compact, false);
-    assert.equal(getTvStationLayout(4).pageSize, 4);
-    assert.equal(getTvStationLayout(5).compact, true);
-    assert.equal(getTvStationLayout(5).pageSize, 8);
-  });
-
-  it("reduces the page size if the available height with gaps requires it", () => {
-    assert.equal(getTvStationLayout(20, 232).pageSize, 8);
-    assert.equal(getTvStationLayout(20, 231).pageSize, 6);
-    assert.equal(getTvStationLayout(20, 100).pageSize, 2);
   });
 });
