@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import apiClient from "@/services/apiClient";
 import { LiveFloorControllerTab } from "../LiveFloorControllerTab";
 import { LiveTvBoardView } from "../LiveTvBoardView";
+import LiveTvBoardPage from "@/pages/LiveTvBoardPage";
 import type { LiveFloorDayResponse } from "@/hooks/useLiveFloor";
 
 vi.mock("sonner", () => ({
@@ -299,19 +300,20 @@ let root: Root;
 async function flush() {
   for (let i = 0; i < 6; i++) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(1);
+      else await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
 }
 
-async function mount(node: ReactNode) {
+async function mount(node: ReactNode, initialUrl = "/") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <MemoryRouter>{node}</MemoryRouter>
+        <MemoryRouter initialEntries={[initialUrl]}>{node}</MemoryRouter>
       </QueryClientProvider>,
     );
   });
@@ -322,6 +324,40 @@ function findButton(label: RegExp): HTMLButtonElement | undefined {
   return Array.from(container.querySelectorAll("button")).find((btn) =>
     label.test(btn.textContent ?? ""),
   );
+}
+
+const PEAK_DATE = "2026-12-24";
+const PH_SEVEN_AM = new Date("2026-12-23T23:00:00Z");
+const phClock = (clock: string, date = PEAK_DATE) => `${date}T${clock}:00`;
+
+function mockFloor(items: LiveFloorDayResponse["items"], scheduleDate = PEAK_DATE) {
+  vi.mocked(apiClient.get).mockResolvedValue({ data: { ...sampleResponse, scheduleDate, items } });
+}
+
+function packingFixtures(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    ...sampleResponse.items[5],
+    scheduleId: 400 + index,
+    tagCode: `P${index + 1}`,
+    priorityIndex: index + 1,
+    scheduledDepartureTime: phClock(index === count - 1 ? "06:55" : "11:00"),
+  }));
+}
+
+function stationPanel(station: string) {
+  return container.querySelector<HTMLElement>(`[data-tv-station="${station}"]`)!;
+}
+
+function tvTags(element: Element) {
+  return Array.from(element.querySelectorAll("[data-tv-tag]"), (card) => card.getAttribute("data-tv-tag"));
+}
+
+async function tick(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+async function click(button: HTMLElement) {
+  await act(async () => button.click());
 }
 
 describe("LiveFloorControllerTab & LiveTvBoardView", () => {
@@ -342,6 +378,7 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -551,7 +588,171 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     expect(findButton(/5 PM \(2\)/i)).toBeTruthy();
   });
 
-  it("LiveTvBoardView renders 4x4 Salang grid with PIT 1-14 and col-span-2 Peak Oven, all stations, sibling-waiting badge, zero wave filters, zero edit controls, and zero peso figures", async () => {
+  it("Live View filters due and overdue roasts across all stages and waves, and updates from the local clock", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    const queued = { ...sampleResponse.items[0], scheduledTahiTime: phClock("07:00") };
+    mockFloor([
+      queued,
+      { ...sampleResponse.items[1], scheduledSalangTime: phClock("06:52") },
+      { ...sampleResponse.items[6], scheduledSalangTime: phClock("06:58") },
+      { ...sampleResponse.items[5], scheduledDepartureTime: phClock("06:44") },
+      { ...sampleResponse.items[4], scheduledDepartureTime: phClock("07:00") },
+      { ...queued, scheduleId: 490, tagCode: "P20", scheduledTahiTime: phClock("07:01") },
+      { ...queued, scheduleId: 491, tagCode: "P21", scheduledTahiTime: phClock("13:00") },
+      sampleResponse.items[3],
+    ]);
+    await mount(<LiveFloorControllerTab selectedDate={PEAK_DATE} />);
+
+    expect(container.textContent).toContain("Tahi in 1m");
+    expect(container.textContent).toContain("LATE SALANG (+8m)");
+    expect(container.textContent).toContain("SALANG NOW");
+    await click(findButton(/^7 AM/)!);
+    await click(findButton(/Action Needed \(5\)/)!);
+    const tags = () => Array.from(container.querySelectorAll("article"), (card) => card.querySelector("span")?.textContent);
+    expect(tags()).toEqual(["P6", "P2", "P14", "R1", "P1"]);
+    expect(findButton(/Action Needed \(5\)/)?.getAttribute("aria-pressed")).toBe("true");
+    const card = container.querySelector("article")!;
+    expect(card.className).toContain("ring-rose-500");
+    expect(card.querySelector("span.motion-safe\\:animate-pulse")?.textContent).toContain("LATE PACK (+16m)");
+
+    await tick(60_000);
+    expect(findButton(/Action Needed \(6\)/)).toBeTruthy();
+    expect(tags()).toEqual(["P6", "P2", "P14", "R1", "P1", "P20"]);
+    expect(container.textContent?.match(/TAHI NOW/g)).toHaveLength(2);
+    expect(container.textContent).not.toContain("₱");
+  });
+
+  it("shows preview guidance without Live View or TV stage badges on a non-today sheet", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    const preview = "2026-12-25";
+    mockFloor([
+      { ...sampleResponse.items[0], scheduledTahiTime: phClock("06:30") },
+      { ...sampleResponse.items[1], scheduledSalangTime: phClock("06:50") },
+      { ...sampleResponse.items[5], scheduledDepartureTime: phClock("06:30") },
+    ], preview);
+    await mount(
+      <>
+        <LiveFloorControllerTab selectedDate={preview} />
+        <LiveTvBoardView selectedDate={preview} />
+      </>,
+    );
+
+    expect(container.textContent).toContain("Preview Date · Live Clock Alerts Active on Today Only");
+    expect(findButton(/Action Needed/)).toBeUndefined();
+    expect(container.textContent).not.toMatch(/LATE (TAHI|SALANG|PACK)|NOW|\d+m left/);
+    const waves = container.querySelector<HTMLSelectElement>('select[aria-label="Station Wave"]')!;
+    expect(Array.from(waves.options, ({ value }) => value)).toEqual(["All", "7AM", "10AM", "2PM", "5PM"]);
+  });
+
+  it("TV Board uses full-width cards through four, pins urgent tiles and advances eight compact tiles every eight seconds", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    const tahi = Array.from({ length: 4 }, (_, index) => ({
+      ...sampleResponse.items[6],
+      scheduleId: 800 + index,
+      tagCode: `R${index + 1}`,
+      scheduledSalangTime: phClock("07:00"),
+    }));
+    mockFloor([...packingFixtures(9), ...tahi]);
+    await mount(<LiveTvBoardView selectedDate={PEAK_DATE} />);
+
+    const packing = stationPanel("Packing");
+    expect(packing.querySelector(".grid-cols-2")).toBeTruthy();
+    expect(stationPanel("Tahi").querySelector(".grid-cols-1")).toBeTruthy();
+    expect(stationPanel("Tahi").textContent).toContain("SALANG NOW");
+    expect(tvTags(packing)).toEqual(["P9", "P1", "P2", "P3", "P4", "P5", "P6", "P7"]);
+    expect(packing.textContent).toContain("LATE PACK");
+    expect(packing.textContent).toContain("Page 1/2");
+    await tick(7_900);
+    expect(packing.textContent).toContain("Page 1/2");
+    await tick(100);
+    expect(packing.textContent).toContain("Page 2/2");
+    expect(tvTags(packing)).toEqual(["P8"]);
+    expect(packing.textContent).toContain("🚨 1 Urgent");
+
+    const enter = new MouseEvent("pointerover", { bubbles: true });
+    Object.defineProperty(enter, "pointerType", { value: "mouse" });
+    await act(async () => { packing.dispatchEvent(enter); });
+    await tick(8_000);
+    expect(packing.textContent).toContain("Page 2/2");
+    await act(async () => { packing.dispatchEvent(new MouseEvent("pointerout", { bubbles: true })); });
+    await click(packing.querySelector("button[aria-label='Pause auto-paging']")!);
+    await tick(8_000);
+    expect(packing.textContent).toContain("Page 2/2");
+    await click(packing.querySelector("button[aria-label='Resume auto-paging']")!);
+    await tick(8_000);
+    expect(packing.textContent).toContain("Page 1/2");
+  });
+
+  it("expands all TV station orders, keeps cooked pits visible in the overlay and returns after 60 seconds of inactivity", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    mockFloor([
+      ...packingFixtures(9),
+      { ...sampleResponse.items[3], estimatedPullTime: new Date(PH_SEVEN_AM.getTime() + 2_000).toISOString() },
+    ]);
+    await mount(<LiveTvBoardView selectedDate={PEAK_DATE} />);
+    const expand = findButton(/PACKING.*⤢/)!;
+    await click(expand);
+    const dialog = () => container.querySelector("dialog[open]");
+    expect(dialog()?.querySelector(".md\\:grid-cols-4")).toBeTruthy();
+    expect(tvTags(dialog()!)).toHaveLength(9);
+    expect(dialog()?.textContent).not.toContain("COOKED — PULL NOW");
+    expect(dialog()?.textContent).toContain("Returning to full board in 60s");
+    await tick(2_000);
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("PIT 8 (P15) COOKED — PULL NOW!");
+    await click(findButton(/Back to Full Board/)!);
+    expect(dialog()).toBeNull();
+
+    await click(expand);
+    await click(findButton(/✕ Back to TV Board/)!);
+    expect(dialog()).toBeNull();
+    await click(expand);
+    await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(dialog()).toBeNull();
+
+    await click(expand);
+    await tick(30_000);
+    await act(async () => { dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); });
+    await tick(59_999);
+    expect(dialog()).toBeTruthy();
+    await tick(1);
+    expect(dialog()).toBeNull();
+  });
+
+  it("reads the peak Wave from the TV URL and filters station queues while preserving live pits and sibling cues", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(PH_SEVEN_AM);
+    mockFloor([
+      { ...sampleResponse.items[1], scheduledDepartureTime: phClock("07:00") },
+      { ...sampleResponse.items[2], scheduledDepartureTime: phClock("10:00") },
+      { ...sampleResponse.items[3], scheduledDepartureTime: phClock("10:00") },
+      { ...sampleResponse.items[4], scheduledDepartureTime: phClock("20:00") },
+    ]);
+    await mount(<LiveTvBoardPage />, `/daily-sheets/tv?date=${PEAK_DATE}&branch=CARMONA&wave=7%20am`);
+    const waves = container.querySelector<HTMLSelectElement>('select[aria-label="Station Wave"]')!;
+    expect(waves.value).toBe("7AM");
+    expect(tvTags(stationPanel("WaitingForSalang"))).toEqual(["P2", "P3"]);
+    expect(tvTags(stationPanel("Finished"))).toEqual([]);
+    expect(container.querySelector("[data-salang-grid]")?.textContent).toContain("P15");
+    await act(async () => {
+      waves.value = "8PM";
+      waves.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(tvTags(stationPanel("WaitingForSalang"))).toEqual([]);
+    expect(tvTags(stationPanel("Finished"))).toEqual(["P14"]);
+    expect(stationPanel("Finished").textContent).toContain("1/2 Ready · Waiting P15 (Pit 8)");
+    await act(async () => {
+      waves.value = "All";
+      waves.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(tvTags(stationPanel("WaitingForSalang"))).toEqual(["P2", "P3"]);
+    expect(tvTags(stationPanel("Finished"))).toEqual(["P14"]);
+  });
+
+  it("LiveTvBoardView renders 4x4 Salang grid with PIT 1-14 and col-span-2 Peak Oven, all stations, sibling-waiting badge, and zero edit controls or peso figures", async () => {
     await mount(<LiveTvBoardView selectedDate="2026-12-20" branch="CARMONA" />);
 
     expect(container.textContent).toContain("LIVE KITCHEN BOARD");
@@ -639,6 +840,7 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
   });
 
   it("LiveTvBoardView displays COOKED — PULL NOW banner + shared pole tag alert and toggles Web Audio Alarm ON/OFF", async () => {
+    vi.useFakeTimers();
     window.localStorage.removeItem("yumi.tvBoard.alarmEnabled");
     const overdueResponse: LiveFloorDayResponse = {
       ...sampleResponse,
@@ -719,6 +921,11 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     expect(findButton(/Alarm: ON/i)).toBeTruthy();
     expect(window.localStorage.getItem("yumi.tvBoard.alarmEnabled")).toBe("true");
     expect(startSpy).toHaveBeenCalled();
+    startSpy.mockClear();
+    await tick(29_000);
+    expect(startSpy).not.toHaveBeenCalled();
+    await tick(1_000);
+    expect(startSpy).toHaveBeenCalledTimes(3);
 
     // Toggle back OFF
     const alarmOnBtn = findButton(/Alarm: ON/i);
@@ -728,6 +935,9 @@ describe("LiveFloorControllerTab & LiveTvBoardView", () => {
     await flush();
     expect(findButton(/Alarm: OFF/i)).toBeTruthy();
     expect(window.localStorage.getItem("yumi.tvBoard.alarmEnabled")).toBe("false");
+    startSpy.mockClear();
+    await tick(30_000);
+    expect(startSpy).not.toHaveBeenCalled();
 
     vi.unstubAllGlobals();
   });

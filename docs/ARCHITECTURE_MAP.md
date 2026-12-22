@@ -1,5 +1,11 @@
 # Codebase Architecture Map
 
+### December 23 Web Live Floor alerts and TV station paging
+
+- `liveFloorUrgency.ts` uses an injectable epoch clock and the existing effective `scheduledTahiTime`, `scheduledSalangTime`, and `scheduledDepartureTime` from `/api/live-floor/day`. Timezone-less schedule timestamps are Philippine wall time, including previous-day prep. The Philippine date guard and 15-second sampling drive Live View alerts and TV side-station badges. The on-fire pull countdown and 30-second audio alarm keep their existing clock.
+- `liveFloorWaves.ts` shares pole-aware wave grouping between Live View and the peak TV switcher. `?wave=` scopes the TV station queues. `LiveTvStationPanel.tsx` uses `tvStationPaging.ts` to size pages to the available height, advance every eight seconds, and pause on hover or manual control. The native station dialog uses a 60-second inactivity timer and the same cooked roster as the center fire grid.
+- This upgrade ships with the Netlify Web build and uses the existing API contract.
+
 ### December 21 Shift sign-in and schedule checks
 
 - Web `services/authSession.ts` stores the local sign-in timestamp and token lifetime in the active session record. The first auth read removes expired credentials with a 30-second buffer. Cashier permission refreshes retain the original lifetime.

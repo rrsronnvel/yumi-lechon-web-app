@@ -62,6 +62,16 @@ export function parseUtcTimestampMs(
   return Number.isNaN(ms) ? null : ms;
 }
 
+export function parsePhilippineScheduleMs(value?: string | null): number | null {
+  const iso = value?.trim().replace(" ", "T");
+  if (!iso) return null;
+  if (NAIVE_ISO_DATETIME.test(iso)) return parseUtcTimestampMs(`${iso}+08:00`);
+  if (HAS_TIMEZONE_SUFFIX.test(iso) && NAIVE_ISO_DATETIME.test(iso.replace(HAS_TIMEZONE_SUFFIX, ""))) {
+    return parseUtcTimestampMs(iso);
+  }
+  return null;
+}
+
 function formatParts(
   year: number,
   monthIndex: number,

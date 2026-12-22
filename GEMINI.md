@@ -6,6 +6,12 @@
 
 ---
 
+## December 23, 2026 Live Floor alerts and TV station paging
+
+- Live View shows Philippine Today-only urgency badges and a floor-wide **🚨 Action Needed** filter. Tahi uses a 15-minute warning and 10-minute due window. Salang uses a 10-minute warning and 5-minute due window. Packing and handoff warn 15 and 10 minutes ahead and require action from the departure or pickup time.
+- TV stations switch from full-width cards to two-column tiles above four roasts, show up to eight per page, and page every eight seconds. The station overlay returns after 60 idle seconds and shows **COOKED — PULL NOW** for any cooked pit or oven roast. Peak `?wave=` filtering applies to station queues and defaults to All.
+- Netlify Web deployment uses the existing confirmed-only, peso-free projection and existing pull alarm.
+
 ## December 21, 2026 Shift sign-in and schedule checks
 
 - Web checks elapsed local shift time before protected routes mount. Fresh logins derive the lifetime from JWT timestamps and store the device sign-in time synchronously. Older tokens qualify for silent cleanup after a 24-hour grace period.

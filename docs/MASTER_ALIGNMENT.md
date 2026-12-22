@@ -8,6 +8,12 @@ Location: Cavite, Philippines
 
 Architecture Phase: Phase 5 (Advanced Logistics & Cash Reconciliation)
 
+### December 23 Live Floor alerts and TV station paging
+
+- Live View uses the Philippine clock and updates urgency every 15 seconds on today's sheet. Tahi warns 15 minutes ahead and turns late after 10 minutes. Salang warns 10 minutes ahead and turns late after 5 minutes. Packing warns 15 minutes before departure or pickup and handoff warns 10 minutes ahead. Both require action at the scheduled time. **🚨 Action Needed** opens a floor-wide list ordered by urgency. Other dates show a preview label.
+- The TV Board uses full-width cards through four roasts, then switches to two columns with up to eight tiles per page. Pages advance every eight seconds and the station header keeps the urgent count visible. The optional station overlay shows all tiles for the selected station and wave, returns after 60 seconds of inactivity, and displays cooked-pit and oven alerts while open.
+- Peak TV waves default to All. The wave switch narrows the station queues while the 14 pits and Peak Oven keep showing the full fire station. Deploy through Netlify using the existing confirmed-only, peso-free Live Floor feed.
+
 ### December 21 Shift sign-in and schedule checks
 
 - Web expires stored shifts before opening the Dashboard using elapsed device time and the JWT's own lifetime. This gives clock-skewed tablets a full shift after sign-in. Legacy tokens get a 24-hour grace period beyond the JWT expiry before silent cleanup, and a server rejection of the active session still shows the sign-in message.
