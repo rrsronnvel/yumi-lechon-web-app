@@ -30,37 +30,30 @@ import {
   getPhilippineClockParts,
   resolvePhilippineTimeInputToUtcMs,
 } from "@/utils/philippineTimestamp";
+import {
+  compareLiveFloorUrgency,
+  countLiveFloorActions,
+  getLiveFloorUrgency,
+  isLiveFloorToday,
+  needsLiveFloorAction,
+} from "@/utils/liveFloorUrgency";
+import { getFloorWaveByScheduleId, getFloorWaveOptions, type WaveFilter } from "@/utils/liveFloorWaves";
+import { formatLiveFloorFreebies } from "@/utils/liveFloorFreebies";
 
-type StageFilter = "Active" | LiveFloorStage;
-type WaveFilter = "All" | "7AM" | "10AM" | "2PM" | "5PM" | "8PM";
-type WaveBucket = Exclude<WaveFilter, "All">;
+type StageFilter = "Active" | "ActionNeeded" | LiveFloorStage;
+const URGENCY_TICK_MS = 15_000;
 
-const WAVE_OPTIONS: ReadonlyArray<{ key: WaveBucket; label: string }> = [
-  { key: "7AM", label: "7 AM" },
-  { key: "10AM", label: "10 AM" },
-  { key: "2PM", label: "2 PM" },
-  { key: "5PM", label: "5 PM" },
-  { key: "8PM", label: "8 PM" },
-];
+const URGENCY_CARD_STYLE = {
+  soon: "border-amber-200 bg-amber-50/80",
+  due: "border-amber-200 bg-amber-50 ring-2 ring-amber-400",
+  overdue: "border-rose-200 bg-rose-50/70 ring-2 ring-rose-500",
+};
 
-function resolveItemRawWave(iso: string | null | undefined, isDec25: boolean): WaveBucket {
-  if (!iso) return "7AM";
-  const match = iso.match(/T(\d{2}):(\d{2})/);
-  if (!match) return "7AM";
-  const hour = Number(match[1]);
-  if (hour < 10) return "7AM";
-  if (hour < 14) return "10AM";
-  if (hour < 17) return "2PM";
-  if (isDec25 || hour < 20) return "5PM";
-  return "8PM";
-}
-
-function departureSortKey(iso?: string | null): number {
-  if (!iso) return Number.MAX_SAFE_INTEGER;
-  const match = iso.match(/T(\d{2}):(\d{2})/);
-  if (!match) return Number.MAX_SAFE_INTEGER;
-  return Number(match[1]) * 60 + Number(match[2]);
-}
+const URGENCY_BADGE_STYLE = {
+  soon: "bg-amber-100 text-amber-950",
+  due: "bg-amber-300 text-amber-950 motion-safe:animate-pulse",
+  overdue: "bg-rose-700 text-white motion-safe:animate-pulse",
+};
 
 interface LiveFloorControllerTabProps {
   selectedDate: string;
@@ -95,14 +88,7 @@ function formatCookDuration(cookMinutes: number): string {
 }
 
 function formatClock(iso?: string | null): string {
-  if (!iso) return "--:--";
-  const match = iso.match(/T(\d{2}):(\d{2})/);
-  if (!match) return "--:--";
-  const hour24 = Number(match[1]);
-  const minute = match[2];
-  const suffix = hour24 >= 12 ? "PM" : "AM";
-  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  return `${hour12}:${minute} ${suffix}`;
+  return formatPhilippineTimestamp(iso, { timeOnly: true, fallback: "--:--", assumeUtcIfNoZone: false });
 }
 
 function formatCountdown(estimatedPullIso: string | null | undefined, nowMs: number) {
@@ -157,7 +143,7 @@ export function LiveFloorControllerTab({
   branch,
   isOwnerOrAdmin = false,
 }: LiveFloorControllerTabProps) {
-  const { data, isLoading, isError, dataUpdatedAt, refetch, isFetching } = useLiveFloorDay(
+  const { data, isLoading, isError, isPlaceholderData, dataUpdatedAt, refetch, isFetching } = useLiveFloorDay(
     selectedDate,
     branch,
     true,
@@ -207,44 +193,25 @@ export function LiveFloorControllerTab({
 
   const items = useMemo(() => data?.items ?? [], [data?.items]);
   const pitCount = data?.pitCount ?? 14;
-  const isDec25 = /-12-25$/.test(selectedDate);
-  const activeWaveFilter: WaveFilter = isDec25 && waveFilter === "8PM" ? "All" : waveFilter;
-  const visibleWaveOptions = useMemo(
-    () => (isDec25 ? WAVE_OPTIONS.filter((w) => w.key !== "8PM") : WAVE_OPTIONS),
-    [isDec25],
+  const visibleWaveOptions = getFloorWaveOptions(selectedDate);
+  const activeWaveFilter = visibleWaveOptions.some((wave) => wave.key === waveFilter) ? waveFilter : "All";
+  const waveByScheduleId = useMemo(
+    () => getFloorWaveByScheduleId(items, selectedDate),
+    [items, selectedDate],
   );
 
-  // Assign each roast a wave bucket, keeping locked-pole members grouped under their host / earliest member's wave
-  const waveByScheduleId = useMemo(() => {
-    const map = new Map<number, WaveBucket>();
-    const poleGroups = new Map<string, LiveFloorItem[]>();
-
-    for (const item of items) {
-      if (item.poleGroupKey) {
-        const list = poleGroups.get(item.poleGroupKey) ?? [];
-        list.push(item);
-        poleGroups.set(item.poleGroupKey, list);
-      } else {
-        map.set(item.scheduleId, resolveItemRawWave(item.scheduledDepartureTime, isDec25));
-      }
-    }
-
-    for (const members of poleGroups.values()) {
-      const sorted = [...members].sort((a, b) => {
-        if (a.isBelly !== b.isBelly) return a.isBelly ? 1 : -1;
-        return (
-          departureSortKey(a.scheduledDepartureTime) - departureSortKey(b.scheduledDepartureTime) ||
-          a.priorityIndex - b.priorityIndex
-        );
-      });
-      const canonicalWave = resolveItemRawWave(sorted[0]?.scheduledDepartureTime, isDec25);
-      for (const m of members) {
-        map.set(m.scheduleId, canonicalWave);
-      }
-    }
-
-    return map;
-  }, [items, isDec25]);
+  // Sample the existing countdown ticker at quarter-minute boundaries for floor urgency.
+  const urgencyNowMs = Math.floor(nowMs / URGENCY_TICK_MS) * URGENCY_TICK_MS;
+  const isToday = isLiveFloorToday(selectedDate, urgencyNowMs);
+  const activeStageFilter = !isToday && stageFilter === "ActionNeeded" ? "Active" : stageFilter;
+  const actionFilterSelected = pitFilter === null && activeStageFilter === "ActionNeeded";
+  const hasCurrentDayData = !isPlaceholderData && data?.scheduleDate === selectedDate;
+  const urgencyById = useMemo(() => new Map(
+    hasCurrentDayData && isToday
+      ? items.map((item) => [item.scheduleId, getLiveFloorUrgency(item, selectedDate, urgencyNowMs)] as const)
+      : [],
+  ), [hasCurrentDayData, isToday, items, selectedDate, urgencyNowMs]);
+  const actionCount = countLiveFloorActions(urgencyById.values());
 
   const waveActiveCounts = useMemo(() => {
     const counts: Record<WaveFilter, number> = {
@@ -348,6 +315,13 @@ export function LiveFloorControllerTab({
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    if (actionFilterSelected) {
+      return items
+        .map((item) => ({ item, urgency: urgencyById.get(item.scheduleId) ?? null }))
+        .filter(({ urgency }) => needsLiveFloorAction(urgency))
+        .sort(compareLiveFloorUrgency)
+        .map(({ item }) => item);
+    }
     // Anti-Lost-Order Guard: searching or tapping an occupied Pit bypasses active wave filtering
     const bypassWave = q.length > 0 || pitFilter !== null;
     return items.filter((item) => {
@@ -359,9 +333,9 @@ export function LiveFloorControllerTab({
         if (!(item.floorStage === "Salang" && item.isPeakOvenFloor)) return false;
       } else if (typeof pitFilter === "number") {
         if (!(item.floorStage === "Salang" && item.assignedPitNumber === pitFilter)) return false;
-      } else if (stageFilter === "Active") {
+      } else if (activeStageFilter === "Active") {
         if (item.floorStage === "Out") return false;
-      } else if (item.floorStage !== stageFilter) {
+      } else if (item.floorStage !== activeStageFilter) {
         return false;
       }
 
@@ -374,7 +348,7 @@ export function LiveFloorControllerTab({
         (item.assignedRiderName ?? "").toLowerCase().includes(q)
       );
     });
-  }, [activeWaveFilter, items, pitFilter, searchQuery, stageFilter, waveByScheduleId]);
+  }, [actionFilterSelected, activeStageFilter, activeWaveFilter, items, pitFilter, searchQuery, urgencyById, waveByScheduleId]);
 
   const secondsSinceUpdate = dataUpdatedAt > 0 ? Math.max(0, Math.floor((nowMs - dataUpdatedAt) / 1000)) : 0;
 
@@ -507,7 +481,10 @@ export function LiveFloorControllerTab({
               <input
                 type="search"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (stageFilter === "ActionNeeded") setStageFilter("Active");
+                }}
                 placeholder="Jump to P#, R#, customer..."
                 aria-label="Search P#, R#, or customer"
                 className="h-9 w-full rounded-lg border border-stone-300 bg-stone-50 pr-3 pl-8 text-sm font-semibold text-stone-900 outline-none focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-200"
@@ -562,6 +539,7 @@ export function LiveFloorControllerTab({
                 onClick={() => {
                   setPitFilter(null);
                   setWaveFilter(wave.key);
+                  if (stageFilter === "ActionNeeded") setStageFilter("Active");
                 }}
                 className={`min-h-8 rounded-lg border px-2.5 py-1 text-xs font-extrabold transition-colors ${
                   active
@@ -579,7 +557,7 @@ export function LiveFloorControllerTab({
               onClick={() => setWaveFilter("All")}
               className="ml-1 inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-extrabold text-amber-900 hover:bg-amber-100"
             >
-              Wave: {WAVE_OPTIONS.find((w) => w.key === activeWaveFilter)?.label} · Clear
+              Wave: {visibleWaveOptions.find((w) => w.key === activeWaveFilter)?.label} · Clear
             </button>
           )}
         </div>
@@ -598,7 +576,7 @@ export function LiveFloorControllerTab({
               { key: "Out", label: `Out (${stageCounts.out})` },
             ] as const
           ).map((pill) => {
-            const active = pitFilter === null && stageFilter === pill.key;
+            const active = pitFilter === null && activeStageFilter === pill.key;
             return (
               <button
                 key={pill.key}
@@ -617,6 +595,29 @@ export function LiveFloorControllerTab({
               </button>
             );
           })}
+          {isToday ? (
+            <button
+              type="button"
+              aria-pressed={actionFilterSelected}
+              onClick={() => {
+                setPitFilter(null);
+                setSearchQuery("");
+                setWaveFilter("All");
+                setStageFilter(actionFilterSelected ? "Active" : "ActionNeeded");
+              }}
+              className={`min-h-9 rounded-lg border px-3 py-1.5 text-xs font-extrabold aria-pressed:ring-2 aria-pressed:ring-current ${
+                actionCount > 0
+                  ? "border-rose-300 bg-rose-100 text-rose-900 hover:bg-rose-200"
+                  : "border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100"
+              }`}
+            >
+              🚨 Action Needed ({actionCount})
+            </button>
+          ) : (
+            <span className="rounded-lg bg-stone-100 px-3 py-1.5 text-xs font-semibold text-stone-600">
+              Preview Date · Live Clock Alerts Active on Today Only
+            </span>
+          )}
         </div>
 
         {/* Compact Mini 14-Pit Bar */}
@@ -693,7 +694,9 @@ export function LiveFloorControllerTab({
       {/* Roast Cards Grid */}
       {filteredItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-stone-300 bg-white p-10 text-center text-sm font-semibold text-stone-500">
-          No roasts match this stage or search filter.
+          {actionFilterSelected
+            ? "No roasts need action right now."
+            : "No roasts match this stage or search filter."}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -704,19 +707,25 @@ export function LiveFloorControllerTab({
             const isWalkIn = isWalkInOrder({ source: item.source });
             const isPersonalFb = /personal\s*fb/i.test(item.source || "");
             const isBusy = stageMutation.isPending;
+            const freebies = formatLiveFloorFreebies(item.freebiesSummary);
+            const urgency = urgencyById.get(item.scheduleId);
+            const salangDue = urgency?.level === "due" && item.floorStage !== "Queued";
+            const urgencyCardStyle = salangDue
+              ? "border-orange-200 bg-orange-50 ring-2 ring-orange-400"
+              : urgency && URGENCY_CARD_STYLE[urgency.level];
 
             return (
               <article
                 key={item.scheduleId}
-                className={`flex flex-col justify-between rounded-xl border-2 bg-white p-3.5 shadow-xs transition-all ${
+                className={`flex flex-col justify-between rounded-xl border-2 p-3.5 shadow-xs transition-all ${urgencyCardStyle || (
                   item.floorStage === "Salang" && countdown?.tone === "overdue"
                     ? "border-red-500 bg-red-50/40"
                     : item.floorStage === "Salang"
-                      ? "border-amber-400"
+                      ? "border-amber-400 bg-white"
                       : item.floorStage === "Finished"
-                        ? "border-emerald-400"
-                        : "border-stone-200"
-                }`}
+                        ? "border-emerald-400 bg-white"
+                        : "border-stone-200 bg-white"
+                )}`}
               >
                 <div className="space-y-2">
                   {/* Top Row: Tag + Size + Pole + Pit/Stage */}
@@ -744,6 +753,13 @@ export function LiveFloorControllerTab({
                       {item.isPeakOvenPlanned && !item.isPeakOvenFloor && (
                         <span className="inline-flex items-center rounded-md border border-orange-300 bg-orange-50 px-1.5 py-0.5 text-[10px] font-extrabold text-orange-900">
                           ♨️ Planned Oven
+                        </span>
+                      )}
+                      {urgency && (
+                        <span className={`rounded-md px-2 py-1 text-xs font-black tabular-nums ${
+                          salangDue ? "bg-orange-300 text-orange-950 motion-safe:animate-pulse" : URGENCY_BADGE_STYLE[urgency.level]
+                        }`}>
+                          {urgency.badge}
                         </span>
                       )}
                     </div>
@@ -809,9 +825,9 @@ export function LiveFloorControllerTab({
                   </div>
 
                   {/* Freebies & Remarks & Multi-unit Sibling */}
-                  {item.freebiesSummary && (
+                  {freebies && (
                     <div className="rounded-md border border-indigo-100 bg-indigo-50/70 px-2.5 py-1 text-xs font-bold text-indigo-950">
-                      🎁 {item.freebiesSummary}
+                      🎁 {freebies}
                     </div>
                   )}
                   {item.remarks && (

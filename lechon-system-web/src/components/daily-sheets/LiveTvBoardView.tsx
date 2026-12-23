@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Maximize2, Minimize2, Volume2, VolumeX } from "lucide-react";
 import { useLiveFloorDay, type LiveFloorItem } from "@/hooks/useLiveFloor";
+import { compareLiveFloorUrgency, getLiveFloorUrgency } from "@/utils/liveFloorUrgency";
+import { getFloorWaveByScheduleId, getFloorWaveOptions, isPeakFloorWaveDate } from "@/utils/liveFloorWaves";
+import { LiveTvStationOverlay, LiveTvStationPanel, type TvSideStation, type TvStationEntry } from "./LiveTvStationPanel";
 
 const ALARM_STORAGE_KEY = "yumi.tvBoard.alarmEnabled";
 const ALARM_REPEAT_INTERVAL_MS = 30_000;
+
+const PULL_TONE_STYLE = {
+  overdue: "bg-red-700 text-white",
+  soon: "bg-amber-400 text-stone-950",
+  normal: "bg-emerald-900/80 text-emerald-200",
+};
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -88,34 +97,6 @@ function formatShortDate(isoDate: string): string {
   }).format(new Date(`${isoDate}T00:00:00Z`));
 }
 
-function formatWallClock(iso?: string | null): string {
-  if (!iso) return "--:--";
-  const match = iso.match(/T(\d{2}):(\d{2})/);
-  if (!match) return "--:--";
-  const hour24 = Number(match[1]);
-  const minute = match[2];
-  const suffix = hour24 >= 12 ? "PM" : "AM";
-  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  return `${hour12}:${minute} ${suffix}`;
-}
-
-function phWallClockToUtcMs(iso?: string | null): number | null {
-  if (!iso) return null;
-  // PH is UTC+08:00 year-round (no DST)
-  const hasZone = /[zZ]|[+-]\d{2}:\d{2}$/.test(iso);
-  const parsed = Date.parse(hasZone ? iso : `${iso}+08:00`);
-  return Number.isNaN(parsed) ? null : parsed;
-}
-
-function getUrgencyTone(phIso: string | null | undefined, nowMs: number): "normal" | "soon" | "overdue" {
-  const targetMs = phWallClockToUtcMs(phIso);
-  if (targetMs == null) return "normal";
-  const diffMin = (targetMs - nowMs) / 60_000;
-  if (diffMin <= 0) return "overdue";
-  if (diffMin <= 10) return "soon";
-  return "normal";
-}
-
 function getPullCountdown(estimatedPullIso: string | null | undefined, nowMs: number) {
   if (!estimatedPullIso) return { text: "--", tone: "normal" as const };
   const targetMs = Date.parse(estimatedPullIso);
@@ -135,8 +116,11 @@ function getPullCountdown(estimatedPullIso: string | null | undefined, nowMs: nu
 }
 
 export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) {
-  const { data, isLoading, isError } = useLiveFloorDay(selectedDate, branch, true);
+  const { data, isLoading, isError, isPlaceholderData } = useLiveFloorDay(selectedDate, branch, true);
+  const [searchParams, setSearchParams] = useSearchParams();
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [expandedStation, setExpandedStation] = useState<TvSideStation | null>(null);
+  const closeStation = useCallback(() => setExpandedStation(null), []);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [alarmEnabled, setAlarmEnabled] = useState<boolean>(() => readStoredAlarmEnabled());
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -268,26 +252,35 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
 
   const items = useMemo(() => data?.items ?? [], [data?.items]);
   const pitCount = data?.pitCount ?? 14;
+  const showWaves = isPeakFloorWaveDate(selectedDate);
+  const waveOptions = getFloorWaveOptions(selectedDate);
+  const requestedWave = searchParams.get("wave")?.replace(/\s+/g, "").toUpperCase();
+  const activeWave = (showWaves && waveOptions.find((wave) => wave.key === requestedWave)?.key) || "All";
+  const stationViewKey = `${selectedDate}-${branch ?? ""}-${activeWave}`;
 
-  const { queued, tahi, waiting, pitMap, ovenItems, packing, finished } = useMemo(() => {
+  const { queued, sideItems, pitMap, ovenItems } = useMemo(() => {
     const q: LiveFloorItem[] = [];
-    const t: LiveFloorItem[] = [];
-    const w: LiveFloorItem[] = [];
+    const side: Record<TvSideStation, LiveFloorItem[]> = {
+      Tahi: [],
+      WaitingForSalang: [],
+      Packing: [],
+      Finished: [],
+    };
     const pMap = new Map<number, LiveFloorItem[]>();
     const oven: LiveFloorItem[] = [];
-    const pack: LiveFloorItem[] = [];
-    const fin: LiveFloorItem[] = [];
+    const waveById = activeWave === "All" ? null : getFloorWaveByScheduleId(items, selectedDate);
 
     for (const item of items) {
+      const matchesWave = !waveById || waveById.get(item.scheduleId) === activeWave;
       switch (item.floorStage) {
         case "Queued":
-          q.push(item);
+          if (matchesWave) q.push(item);
           break;
         case "Tahi":
-          t.push(item);
-          break;
         case "WaitingForSalang":
-          w.push(item);
+        case "Packing":
+        case "Finished":
+          if (matchesWave) side[item.floorStage].push(item);
           break;
         case "Salang":
           if (item.isPeakOvenFloor) {
@@ -298,39 +291,25 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
             pMap.set(item.assignedPitNumber, list);
           }
           break;
-        case "Packing":
-          pack.push(item);
-          break;
-        case "Finished":
-          fin.push(item);
-          break;
-        default:
-          break;
       }
     }
 
-    w.sort((a, b) => {
-      const ta = phWallClockToUtcMs(a.scheduledSalangTime) ?? Number.MAX_SAFE_INTEGER;
-      const tb = phWallClockToUtcMs(b.scheduledSalangTime) ?? Number.MAX_SAFE_INTEGER;
-      return ta - tb || a.priorityIndex - b.priorityIndex;
-    });
+    return { queued: q, sideItems: side, pitMap: pMap, ovenItems: oven };
+  }, [activeWave, items, selectedDate]);
 
-    fin.sort((a, b) => {
-      const ta = phWallClockToUtcMs(a.scheduledDepartureTime) ?? Number.MAX_SAFE_INTEGER;
-      const tb = phWallClockToUtcMs(b.scheduledDepartureTime) ?? Number.MAX_SAFE_INTEGER;
-      return ta - tb || a.priorityIndex - b.priorityIndex;
-    });
-
+  const urgencyNowMs = Math.floor(nowMs / 15_000) * 15_000;
+  const hasCurrentDayData = !isPlaceholderData && data?.scheduleDate === selectedDate;
+  const stations = useMemo(() => {
+    const sortStation = (station: TvSideStation): TvStationEntry[] => sideItems[station]
+      .map((item) => ({ item, urgency: hasCurrentDayData ? getLiveFloorUrgency(item, selectedDate, urgencyNowMs) : null }))
+      .sort(compareLiveFloorUrgency);
     return {
-      queued: q,
-      tahi: t,
-      waiting: w,
-      pitMap: pMap,
-      ovenItems: oven,
-      packing: pack,
-      finished: fin,
+      Tahi: sortStation("Tahi"),
+      WaitingForSalang: sortStation("WaitingForSalang"),
+      Packing: sortStation("Packing"),
+      Finished: sortStation("Finished"),
     };
-  }, [items]);
+  }, [hasCurrentDayData, selectedDate, sideItems, urgencyNowMs]);
 
   const occupiedPitCount = pitMap.size;
 
@@ -382,15 +361,17 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
   }, [alarmEnabled, ensureAudioContext, nowMs, overdueRoasts]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-stone-950 text-stone-100 select-none">
+    <div className="flex h-dvh w-full flex-col overflow-x-hidden overflow-y-auto bg-stone-950 text-stone-100 select-none lg:overflow-hidden">
       {/* Compact Top Header Bar */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-stone-800 bg-stone-900/95 px-4 py-2">
         <div className="flex items-center gap-3">
-          <img
-            src="/yumi-logo.png"
-            alt="Yumi's Lechon Logo"
-            className="h-9 w-9 rounded-full object-cover ring-2 ring-amber-400"
-          />
+          <Link to="/" aria-label="Yumi's Lechon Dashboard">
+            <img
+              src="/yumi-logo.png"
+              alt="Yumi's Lechon Logo"
+              className="h-9 w-9 rounded-full object-cover ring-2 ring-amber-400"
+            />
+          </Link>
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-lg font-black tracking-wide text-amber-300 uppercase">
@@ -412,26 +393,46 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
         </div>
 
         {/* Active Summary Pills */}
-        <div className="hidden flex-wrap items-center gap-1.5 text-xs font-black xl:flex">
+        <div className="hidden flex-wrap items-center gap-1.5 text-xs font-black min-[1700px]:flex">
           <span className="rounded-md bg-sky-950/90 px-2.5 py-1 text-sky-200 ring-1 ring-sky-700/60">
-            {tahi.length} Tahi
+            {stations.Tahi.length} Tahi
           </span>
           <span className="rounded-md bg-indigo-950/90 px-2.5 py-1 text-indigo-200 ring-1 ring-indigo-700/60">
-            {waiting.length} Waiting
+            {stations.WaitingForSalang.length} Waiting
           </span>
           <span className="rounded-md bg-amber-950/90 px-2.5 py-1 text-amber-200 ring-1 ring-amber-600/70">
             {occupiedPitCount}/{pitCount} Pits
           </span>
           <span className="rounded-md bg-orange-950/90 px-2.5 py-1 text-orange-200 ring-1 ring-orange-700/60">
-            {packing.length} Packing
+            {stations.Packing.length} Packing
           </span>
           <span className="rounded-md bg-emerald-950/90 px-2.5 py-1 text-emerald-200 ring-1 ring-emerald-700/60">
-            {finished.length} Finished
+            {stations.Finished.length} Finished
           </span>
         </div>
 
         {/* Digital PH Clock + Controls */}
         <div className="flex items-center gap-2.5">
+          {showWaves && (
+            <label className="inline-flex items-center gap-1.5 text-xs font-bold text-stone-200">
+              Wave
+              <select
+                aria-label="Station Wave"
+                value={activeWave}
+                onChange={(event) => {
+                  const next = new URLSearchParams(searchParams);
+                  const wave = event.target.value;
+                  if (wave === "All") next.delete("wave");
+                  else next.set("wave", wave);
+                  setSearchParams(next, { replace: true });
+                }}
+                className="h-9 rounded-lg border border-stone-700 bg-stone-800 px-1.5 text-stone-100"
+              >
+                <option value="All">All</option>
+                {waveOptions.map((wave) => <option key={wave.key} value={wave.key}>{wave.label}</option>)}
+              </select>
+            </label>
+          )}
           <div
             aria-label="Philippine Time"
             className="rounded-lg border border-amber-500/40 bg-black/70 px-3 py-1 font-mono text-xl font-black tracking-wider text-amber-300 tabular-nums"
@@ -481,145 +482,33 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
           Unable to load Live Kitchen Board. Retrying automatically...
         </div>
       ) : (
-        <main className="grid min-h-0 flex-1 grid-cols-1 gap-2.5 p-2.5 lg:grid-cols-12">
-          {/* LEFT COLUMN (~25%): Prep & Staging */}
-          <section className="flex min-h-0 flex-col gap-2.5 lg:col-span-3">
-            {/* Top Half: ONGOING TAHI */}
-            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-sky-800/70 bg-stone-900/90 p-2.5">
-              <div className="mb-2 flex items-center justify-between border-b border-stone-800 pb-1.5">
-                <h2 className="text-sm font-black tracking-wide text-sky-300 uppercase">
-                  🔪 ONGOING TAHI
-                </h2>
-                <span className="rounded bg-sky-900/80 px-2 py-0.5 text-xs font-black text-sky-100">
-                  {tahi.length}
-                </span>
-              </div>
-              <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
-                {tahi.length === 0 ? (
-                  <div className="py-6 text-center text-xs font-semibold text-stone-500">
-                    No active Tahi
-                  </div>
-                ) : (
-                  tahi.map((item) => (
-                    <div
-                      key={item.scheduleId}
-                      className="rounded-lg border border-sky-700/50 bg-sky-950/40 px-2.5 py-2"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`rounded px-2 py-0.5 text-base font-black ${
-                              item.isRushTag ? "bg-red-600 text-white" : "bg-amber-400 text-stone-950"
-                            }`}
-                          >
-                            {item.tagCode}
-                          </span>
-                          <span className="rounded bg-stone-800 px-1.5 py-0.5 text-xs font-black text-stone-100">
-                            {item.sizeName}
-                          </span>
-                          {item.poleLabel && (
-                            <span className="rounded bg-teal-900 px-1.5 py-0.5 text-[10px] font-black text-teal-200">
-                              {item.poleLabel}
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-xs font-bold text-amber-300 tabular-nums">
-                          Salang {formatWallClock(item.scheduledSalangTime)}
-                        </span>
-                      </div>
-                      <div className="mt-1 truncate text-sm font-extrabold text-white">
-                        {item.customerFirstName}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Half: WAITING FOR SALANG */}
-            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-indigo-800/70 bg-stone-900/90 p-2.5">
-              <div className="mb-2 flex items-center justify-between border-b border-stone-800 pb-1.5">
-                <h2 className="text-sm font-black tracking-wide text-indigo-300 uppercase">
-                  ⏳ WAITING FOR SALANG
-                </h2>
-                <span className="rounded bg-indigo-900/80 px-2 py-0.5 text-xs font-black text-indigo-100">
-                  {waiting.length}
-                </span>
-              </div>
-              <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
-                {waiting.length === 0 ? (
-                  <div className="py-6 text-center text-xs font-semibold text-stone-500">
-                    None waiting for fire
-                  </div>
-                ) : (
-                  waiting.map((item) => {
-                    const tone = getUrgencyTone(item.scheduledSalangTime, nowMs);
-                    return (
-                      <div
-                        key={item.scheduleId}
-                        className={`rounded-lg border px-2.5 py-2 ${
-                          tone === "overdue"
-                            ? "border-red-500 bg-red-950/70"
-                            : tone === "soon"
-                              ? "border-amber-400 bg-amber-950/60"
-                              : "border-indigo-700/50 bg-indigo-950/40"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`rounded px-2 py-0.5 text-base font-black ${
-                                item.isRushTag ? "bg-red-600 text-white" : "bg-amber-400 text-stone-950"
-                              }`}
-                            >
-                              {item.tagCode}
-                            </span>
-                            <span className="rounded bg-stone-800 px-1.5 py-0.5 text-xs font-black text-stone-100">
-                              {item.sizeName}
-                            </span>
-                            {item.poleLabel && (
-                              <span className="rounded bg-teal-900 px-1.5 py-0.5 text-[10px] font-black text-teal-200">
-                                {item.poleLabel}
-                              </span>
-                            )}
-                          </div>
-                          <span
-                            className={`text-xs font-black tabular-nums ${
-                              tone === "overdue"
-                                ? "text-red-300 animate-pulse"
-                                : tone === "soon"
-                                  ? "text-amber-300"
-                                  : "text-indigo-200"
-                            }`}
-                          >
-                            {formatWallClock(item.scheduledSalangTime)}
-                          </span>
-                        </div>
-                        <div className="mt-1 truncate text-sm font-extrabold text-white">
-                          {item.customerFirstName}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-              <div className="mt-2 shrink-0 truncate rounded-md bg-stone-950/90 px-2.5 py-1.5 text-xs font-bold text-stone-400">
-                Queued (Not Tahi): <span className="text-stone-100">{queued.length}</span>
-                {queued.length > 0 && (
-                  <>
-                    {" · Next up: "}
-                    <span className="text-amber-300">
-                      {queued.slice(0, 4).map((q) => q.tagCode).join(", ")}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
+        <main className="grid shrink-0 grid-cols-1 gap-2.5 p-2.5 lg:min-h-0 lg:flex-1 lg:shrink lg:grid-cols-12 lg:grid-rows-1">
+          <section className="grid min-h-0 min-w-0 gap-2.5 lg:col-span-3 lg:grid-rows-2">
+            <LiveTvStationPanel
+              key={`Tahi-${stationViewKey}`}
+              station="Tahi"
+              entries={stations.Tahi}
+              onExpand={() => setExpandedStation("Tahi")}
+            />
+            <LiveTvStationPanel
+              key={`Waiting-${stationViewKey}`}
+              station="WaitingForSalang"
+              entries={stations.WaitingForSalang}
+              onExpand={() => setExpandedStation("WaitingForSalang")}
+              footer={
+                <div className="mt-0.5 shrink-0 truncate rounded-md bg-stone-950/90 px-1.5 py-0.5 text-[11px] leading-3 font-bold text-stone-400">
+                  Queued (Not Tahi): <span className="text-stone-100">{queued.length}</span>
+                  {queued.length > 0 && (
+                    <span className="text-amber-300">{" · Next up: "}{queued.slice(0, 4).map((item) => item.tagCode).join(", ")}</span>
+                  )}
+                </div>
+              }
+            />
           </section>
 
           {/* CENTER HERO (~50%): SALANG STATION (4x4 GRID: PIT 1..14 + PEAK OVEN) */}
           <section className="flex min-h-0 flex-col lg:col-span-6">
-            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-amber-700/70 bg-stone-900/90 p-3">
+            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-amber-700/70 bg-stone-900/90 p-3 [@media(max-height:950px)]:p-2">
               <div className="mb-2 flex items-center justify-between border-b border-stone-800 pb-1.5">
                 <h2 className="text-base font-black tracking-wide text-amber-300 uppercase">
                   🔥 SALANG STATION — {occupiedPitCount}/{pitCount} PITS ACTIVE
@@ -633,7 +522,7 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                 <div
                   role="alert"
                   data-testid="tv-ready-to-pull-strip"
-                  className="mb-2.5 rounded-xl border-2 border-red-400 bg-red-600 px-3 py-2 text-center text-sm font-black tracking-wide text-white shadow-lg animate-pulse"
+                  className="mb-2.5 rounded-xl border-2 border-red-400 bg-red-600 px-3 py-2 text-center text-sm font-black tracking-wide text-white shadow-lg animate-pulse [@media(max-height:950px)]:mb-1.5 [@media(max-height:950px)]:py-1 [@media(max-height:950px)]:text-xs"
                 >
                   🔔 READY TO PULL OFF FIRE:{" "}
                   {overdueRoasts
@@ -647,7 +536,7 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
 
               <div
                 data-salang-grid="4x4"
-                className="grid min-h-0 flex-1 grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-rows-4"
+                className="grid min-h-0 flex-1 grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-rows-4 [@media(max-height:950px)]:gap-1.5"
               >
                 {Array.from({ length: pitCount }, (_, idx) => idx + 1).map((pit) => {
                   const occupants = pitMap.get(pit) ?? [];
@@ -675,11 +564,28 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                   const hasOverdue = countdowns.some((c) => c.cd.tone === "overdue");
                   const hasSoon = countdowns.some((c) => c.cd.tone === "soon");
                   const poleLabel = occupants.find((o) => o.poleLabel)?.poleLabel;
+                  const crowded = occupants.length >= 3;
+                  const firstCountdown = countdowns[0].cd;
+                  const matchingCountdowns = crowded && countdowns.every(({ cd }) =>
+                    cd.tone === firstCountdown.tone && cd.text === firstCountdown.text,
+                  );
+                  const visibleCountdowns = crowded && hasOverdue
+                    ? [...countdowns].sort((a, b) => Number(b.cd.tone === "overdue") - Number(a.cd.tone === "overdue"))
+                    : countdowns;
+                  const tagStrip = occupants.map((o) => o.tagCode).join(crowded ? " · " : " + ");
+                  const names = occupants.map((o) => o.customerFirstName).join(" / ");
+                  const allBellies = occupants.every((o) => o.isBelly);
+                  const sizes = allBellies
+                    ? `Belly ${occupants.map((o) => o.sizeName.replace(/^Belly\s+/i, "")).join(" · ")}`
+                    : occupants.map((o) => o.sizeName).join(" · ");
 
                   return (
                     <div
                       key={pit}
-                      className={`flex flex-col justify-between rounded-xl border-2 p-2.5 shadow-md ${
+                      data-tv-pit={pit}
+                      className={`flex min-w-0 flex-col justify-between rounded-xl border-2 shadow-md ${
+                        crowded ? "gap-0.5 p-1.5 [@media(max-height:950px)]:gap-0" : "p-2.5 [@media(max-height:950px)]:gap-0.5 [@media(max-height:950px)]:p-1.5"
+                      } ${
                         hasOverdue
                           ? "border-red-500 bg-red-950/85 ring-2 ring-red-500/50"
                           : hasSoon
@@ -698,29 +604,39 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                         )}
                       </div>
 
-                      <div className="my-1 space-y-1">
-                        <div className="text-2xl font-black leading-none tracking-tight text-white">
-                          {occupants.map((o) => o.tagCode).join(" + ")}
+                      {crowded ? (
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm leading-none font-black tracking-tight text-white [@media(max-height:950px)]:text-xs">{tagStrip}</div>
+                          <div title={sizes} className="truncate text-[10px] leading-tight font-extrabold text-amber-200 [@media(max-height:950px)]:leading-[10px]">{sizes}</div>
+                          <div title={names} className="truncate text-[11px] leading-tight font-extrabold text-stone-100 [@media(max-height:950px)]:leading-[10px]">{names}</div>
                         </div>
-                        <div className="flex flex-wrap gap-1">
-                          {occupants.map((o) => (
-                            <span
-                              key={o.scheduleId}
-                              className="rounded bg-amber-400/20 px-1.5 py-0.5 text-xs font-extrabold text-amber-200"
-                            >
-                              {o.sizeName}
-                            </span>
-                          ))}
+                      ) : (
+                        <div className="my-1 space-y-1 [@media(max-height:950px)]:my-0 [@media(max-height:950px)]:space-y-0.5">
+                          <div className="text-2xl font-black leading-none tracking-tight text-white [@media(max-height:950px)]:text-base [@media(max-height:950px)]:leading-none">
+                            {tagStrip}
+                          </div>
+                          <div className="flex flex-wrap gap-1">
+                            {occupants.map((o) => (
+                              <span
+                                key={o.scheduleId}
+                                className="rounded bg-amber-400/20 px-1.5 py-0.5 text-xs font-extrabold text-amber-200 [@media(max-height:950px)]:py-0 [@media(max-height:950px)]:text-[10px]"
+                              >
+                                {o.sizeName}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="truncate text-sm font-extrabold text-stone-100 [@media(max-height:950px)]:text-xs">
+                            {names}
+                          </div>
                         </div>
-                        <div className="truncate text-sm font-extrabold text-stone-100">
-                          {occupants.map((o) => o.customerFirstName).join(" / ")}
-                        </div>
-                      </div>
+                      )}
 
-                      <div className="space-y-1">
+                      <div className="space-y-1 [@media(max-height:950px)]:space-y-0.5">
                         {hasOverdue && (
-                          <div className="rounded bg-red-600 px-2 py-1 text-center text-[11px] font-black tracking-wide text-white ring-1 ring-red-300 animate-pulse">
-                            🔔{" "}
+                          <div className={`rounded bg-red-600 text-center font-black text-white ring-1 ring-red-300 animate-pulse ${
+                            crowded ? "px-0.5 py-px text-[9px] leading-[10px] tracking-tight" : "px-2 py-1 text-[11px] tracking-wide [@media(max-height:950px)]:px-0.5 [@media(max-height:950px)]:py-px [@media(max-height:950px)]:text-[9px] [@media(max-height:950px)]:leading-tight [@media(max-height:950px)]:tracking-normal"
+                          }`}>
+                            {!crowded && "🔔 "}
                             {occupants.length > 1
                               ? `${countdowns
                                   .filter((c) => c.cd.tone === "overdue")
@@ -729,21 +645,36 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                               : "COOKED — PULL NOW"}
                           </div>
                         )}
-                        {countdowns.map(({ item, cd }) => (
-                          <div
-                            key={item.scheduleId}
-                            className={`rounded px-2 py-1 text-center text-xs font-black tabular-nums ${
-                              cd.tone === "overdue"
-                                ? "bg-red-700 text-white"
-                                : cd.tone === "soon"
-                                  ? "bg-amber-400 text-stone-950"
-                                  : "bg-emerald-900/80 text-emerald-200"
-                            }`}
-                          >
-                            {occupants.length > 1 ? `${item.tagCode}: ` : ""}
-                            {cd.text}
+                        {matchingCountdowns ? (
+                          <div className={`rounded px-1 py-0.5 text-center text-[11px] leading-tight font-black tabular-nums ${PULL_TONE_STYLE[firstCountdown.tone]}`}>
+                            All {occupants.length} · {firstCountdown.text}
                           </div>
-                        ))}
+                        ) : (
+                          <div className={crowded ? "grid grid-cols-2 gap-1 [@media(max-height:950px)]:gap-0.5" : "space-y-1 [@media(max-height:950px)]:space-y-0.5"}>
+                            {visibleCountdowns.map(({ item, cd }) => (
+                              <div
+                                key={item.scheduleId}
+                                title={crowded ? `${item.tagCode}: ${cd.text}` : undefined}
+                                className={`rounded text-center font-black tabular-nums ${PULL_TONE_STYLE[cd.tone]} ${
+                                  crowded
+                                    ? "flex min-w-0 items-center justify-between gap-0.5 px-1 py-px text-[10px] leading-tight [@media(max-height:950px)]:px-0.5 [@media(max-height:950px)]:text-[9px] [@media(max-height:950px)]:leading-[10px]"
+                                    : "px-2 py-1 text-xs [@media(max-height:950px)]:px-0.5 [@media(max-height:950px)]:py-px [@media(max-height:950px)]:text-[10px] [@media(max-height:950px)]:leading-none"
+                                }`}
+                              >
+                                {crowded ? (
+                                  <>
+                                    <span>{item.tagCode}</span>
+                                    <span className="whitespace-nowrap">
+                                      {cd.text.replace("PULL NOW +", "+").replace("PULL NOW", "NOW").replace("h ", "h").replace(/ left$/, "")}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>{occupants.length > 1 ? `${item.tagCode}: ` : ""}{cd.text}</>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -752,9 +683,9 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                 {/* Cells 15-16 (col-span-2 on Row 4): PEAK OVEN Card */}
                 <div
                   data-salang-oven-card="true"
-                  className="col-span-2 flex min-h-0 flex-col rounded-xl border border-orange-700/70 bg-stone-950/90 p-2.5"
+                  className="col-span-2 flex min-h-0 flex-col rounded-xl border border-orange-700/70 bg-stone-950/90 p-2.5 [@media(max-height:950px)]:p-1"
                 >
-                  <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 pb-1">
+                  <div className="mb-1.5 flex shrink-0 items-center justify-between gap-2 border-b border-stone-800 pb-1 [@media(max-height:950px)]:mb-0.5 [@media(max-height:950px)]:pb-0.5">
                     <h3 className="text-xs font-black tracking-wide text-orange-300 uppercase">
                       ♨️ PEAK OVEN ({ovenItems.length}/{data?.peakOvenCapacity ?? 10} BELLIES)
                     </h3>
@@ -769,13 +700,15 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                         : "Peak Oven standby · 0 bellies loaded"}
                     </div>
                   ) : (
-                    <div className="flex flex-1 flex-wrap content-start gap-1.5 overflow-y-auto pr-0.5">
+                    <div className={`grid min-h-0 flex-1 content-start gap-1.5 [@media(max-height:950px)]:gap-0.5 ${
+                      ovenItems.length >= 2 ? "grid-cols-2" : "grid-cols-1"
+                    } ${ovenItems.length >= 9 ? "overflow-y-auto pr-0.5" : ""}`}>
                       {ovenItems.map((item) => {
                         const cd = getPullCountdown(item.estimatedPullTime, nowMs);
                         return (
                           <div
                             key={item.scheduleId}
-                            className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${
+                            className={`min-w-0 rounded-lg border px-1.5 py-0.5 text-[11px] leading-tight [@media(max-height:950px)]:px-1 [@media(max-height:950px)]:py-0 [@media(max-height:950px)]:text-[9px] [@media(max-height:950px)]:leading-[10px] ${
                               cd.tone === "overdue"
                                 ? "border-red-500 bg-red-950/80"
                                 : cd.tone === "soon"
@@ -783,19 +716,13 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
                                   : "border-orange-700/60 bg-orange-950/50"
                             }`}
                           >
-                            <span className="text-sm font-black text-white">{item.tagCode}</span>
-                            <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[11px] font-bold text-orange-200">
-                              {item.sizeName}
-                            </span>
-                            <span className="text-xs font-bold text-stone-200">{item.customerFirstName}</span>
+                            <div className="flex min-w-0 items-center gap-1">
+                              <span className="shrink-0 font-black text-white">{item.tagCode}</span>
+                              <span title={item.sizeName} className="truncate rounded bg-stone-800 px-0.5 font-bold text-orange-200">{item.sizeName}</span>
+                              <span title={item.customerFirstName} className="truncate font-bold text-stone-200">{item.customerFirstName}</span>
+                            </div>
                             <span
-                              className={`rounded px-1.5 py-0.5 text-[11px] font-black tabular-nums ${
-                                cd.tone === "overdue"
-                                  ? "bg-red-600 text-white animate-pulse"
-                                  : cd.tone === "soon"
-                                    ? "bg-amber-400 text-stone-950"
-                                    : "bg-emerald-900/80 text-emerald-200"
-                              }`}
+                              className={`inline-block whitespace-nowrap rounded px-1 font-black tabular-nums ${PULL_TONE_STYLE[cd.tone]} ${cd.tone === "overdue" ? "animate-pulse" : ""}`}
                             >
                               {cd.tone === "overdue" ? "🔔 COOKED — PULL NOW" : cd.text}
                             </span>
@@ -809,153 +736,31 @@ export function LiveTvBoardView({ selectedDate, branch }: LiveTvBoardViewProps) 
             </div>
           </section>
 
-          {/* RIGHT COLUMN (~25%): Packing & Handoff */}
-          <section className="flex min-h-0 flex-col gap-2.5 lg:col-span-3">
-            {/* Top Half: PACKING */}
-            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-orange-800/70 bg-stone-900/90 p-2.5">
-              <div className="mb-2 flex items-center justify-between border-b border-stone-800 pb-1.5">
-                <h2 className="text-sm font-black tracking-wide text-orange-300 uppercase">
-                  📦 PACKING
-                </h2>
-                <span className="rounded bg-orange-900/80 px-2 py-0.5 text-xs font-black text-orange-100">
-                  {packing.length}
-                </span>
-              </div>
-              <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
-                {packing.length === 0 ? (
-                  <div className="py-6 text-center text-xs font-semibold text-stone-500">
-                    Packing table clear
-                  </div>
-                ) : (
-                  packing.map((item) => (
-                    <div
-                      key={item.scheduleId}
-                      className="rounded-lg border border-orange-700/60 bg-orange-950/40 px-2.5 py-2"
-                    >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`rounded px-2 py-0.5 text-base font-black ${
-                              item.isRushTag ? "bg-red-600 text-white" : "bg-amber-400 text-stone-950"
-                            }`}
-                          >
-                            {item.tagCode}
-                          </span>
-                          <span className="rounded bg-stone-800 px-1.5 py-0.5 text-xs font-black text-stone-100">
-                            {item.sizeName}
-                          </span>
-                        </div>
-                        <span className="truncate text-sm font-extrabold text-white">
-                          {item.customerFirstName}
-                        </span>
-                      </div>
-                      {item.freebiesSummary && (
-                        <div className="mt-1.5 rounded bg-indigo-950/90 px-2 py-1 text-xs font-extrabold text-indigo-200 ring-1 ring-indigo-700/60">
-                          🎁 {item.freebiesSummary}
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            {/* Bottom Half: FINISHED PRODUCT */}
-            <div className="flex min-h-0 flex-1 flex-col rounded-xl border border-emerald-800/70 bg-stone-900/90 p-2.5">
-              <div className="mb-2 flex items-center justify-between border-b border-stone-800 pb-1.5">
-                <h2 className="text-sm font-black tracking-wide text-emerald-300 uppercase">
-                  ✅ FINISHED PRODUCT
-                </h2>
-                <span className="rounded bg-emerald-900/80 px-2 py-0.5 text-xs font-black text-emerald-100">
-                  {finished.length}
-                </span>
-              </div>
-              <div className="flex-1 space-y-2 overflow-y-auto pr-0.5">
-                {finished.length === 0 ? (
-                  <div className="py-6 text-center text-xs font-semibold text-stone-500">
-                    No staged orders waiting
-                  </div>
-                ) : (
-                  finished.map((item) => {
-                    const depTone = getUrgencyTone(item.scheduledDepartureTime, nowMs);
-                    const waitingSiblings = item.orderFinishedOrOutUnits < item.orderTotalRoastUnits;
-                    return (
-                      <div
-                        key={item.scheduleId}
-                        className={`rounded-lg border px-2.5 py-2 ${
-                          depTone === "overdue"
-                            ? "border-red-500 bg-red-950/60"
-                            : depTone === "soon"
-                              ? "border-amber-400 bg-amber-950/50"
-                              : "border-emerald-700/60 bg-emerald-950/35"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`rounded px-2 py-0.5 text-base font-black ${
-                                item.isRushTag ? "bg-red-600 text-white" : "bg-emerald-400 text-stone-950"
-                              }`}
-                            >
-                              {item.tagCode}
-                            </span>
-                            <span className="truncate text-sm font-extrabold text-white">
-                              {item.customerFirstName}
-                            </span>
-                            <span className="rounded bg-stone-800 px-1.5 py-0.5 text-[11px] font-black text-stone-200">
-                              {item.sizeName}
-                            </span>
-                          </div>
-                          <span
-                            className={`shrink-0 text-xs font-black tabular-nums ${
-                              depTone === "overdue"
-                                ? "text-red-300 animate-pulse"
-                                : depTone === "soon"
-                                  ? "text-amber-300 animate-pulse"
-                                  : "text-emerald-200"
-                            }`}
-                          >
-                            {formatWallClock(item.scheduledDepartureTime)}
-                          </span>
-                        </div>
-
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`rounded px-2 py-0.5 text-xs font-black ${
-                              item.fulfillmentMethod === "Pickup"
-                                ? "bg-sky-900 text-sky-100"
-                                : item.fulfillmentMethod === "Lalamove"
-                                  ? "bg-orange-900 text-orange-100"
-                                  : "bg-amber-400 text-stone-950"
-                            }`}
-                          >
-                            {item.fulfillmentMethod === "Pickup"
-                              ? "🏪 STORE PICKUP"
-                              : item.fulfillmentMethod === "Lalamove"
-                                ? "📦 LALAMOVE"
-                                : `🛵 ${item.assignedRiderName || "Unassigned"}`}
-                          </span>
-                        </div>
-
-                        {item.orderSiblingSummary && (
-                          <div
-                            className={`mt-1.5 rounded px-2 py-0.5 text-[11px] font-black ${
-                              waitingSiblings
-                                ? "bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/60"
-                                : "bg-emerald-500/20 text-emerald-200"
-                            }`}
-                          >
-                            {item.orderSiblingSummary}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
+          <section className="grid min-h-0 min-w-0 gap-2.5 lg:col-span-3 lg:grid-rows-2">
+            <LiveTvStationPanel
+              key={`Packing-${stationViewKey}`}
+              station="Packing"
+              entries={stations.Packing}
+              onExpand={() => setExpandedStation("Packing")}
+            />
+            <LiveTvStationPanel
+              key={`Finished-${stationViewKey}`}
+              station="Finished"
+              entries={stations.Finished}
+              onExpand={() => setExpandedStation("Finished")}
+            />
           </section>
         </main>
+      )}
+      {expandedStation && (
+        <LiveTvStationOverlay
+          key={`${expandedStation}-${stationViewKey}`}
+          station={expandedStation}
+          entries={stations[expandedStation]}
+          overdueRoasts={overdueRoasts}
+          nowMs={nowMs}
+          onClose={closeStation}
+        />
       )}
     </div>
   );
